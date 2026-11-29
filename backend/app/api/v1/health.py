@@ -82,61 +82,91 @@ def readiness():
             version = db.execute(
                 text("SELECT version_num FROM public.alembic_version")
             ).scalar_one_or_none()
-            # The owner-approved Full schema is an additive successor to
-            # the Core schema. A Core-only process must remain usable
-            # during the protected Full Release cutover window, without
-            # claiming that any Study Abroad routes are deployed.
-            if version not in (
-                "b5e4a019dc72",
-                "d4ec2f9b7860",
-                "0bd6703bf8a4",  # reviewed additive Study Program Fit migration
-                "f6a9b2c4d8e1",  # additive Agent Harness trace/cost schema
-            ):
+            # This release requires the full Study Abroad, Study Fit, Agent
+            # Harness and persistent refresh-session schema. Older revisions
+            # must not report ready under an API that depends on these tables.
+            if version != "c6d4a91e2f70":
                 raise RuntimeError("Aqlyra database revision is not current")
-            if version in ("d4ec2f9b7860", "0bd6703bf8a4", "f6a9b2c4d8e1"):
-                check_stage = "schema_full_additive"
-                full_tables_ready = db.execute(
-                    text(
-                        "SELECT "
-                        "to_regclass('public.study_cases') IS NOT NULL "
-                        "AND to_regclass('public.study_case_documents') IS NOT NULL "
-                        "AND to_regclass('public.study_research_reports') IS NOT NULL "
-                        "AND to_regclass('public.study_universities') IS NOT NULL"
-                    )
-                ).scalar_one()
-                if not full_tables_ready:
-                    raise RuntimeError("Aqlyra additive schema tables are unavailable")
 
-            if version in ("0bd6703bf8a4", "f6a9b2c4d8e1"):
-                check_stage = "schema_study_fit"
-                fit_columns_ready = db.execute(
-                    text(
-                        "SELECT "
-                        "EXISTS (SELECT 1 FROM information_schema.columns "
-                        "WHERE table_schema = 'public' "
-                        "AND table_name = 'study_cases' "
-                        "AND column_name = 'applicant_facts') "
-                        "AND EXISTS (SELECT 1 FROM information_schema.columns "
-                        "WHERE table_schema = 'public' "
-                        "AND table_name = 'study_universities' "
-                        "AND column_name = 'requirements')"
-                    )
-                ).scalar_one()
-                if not fit_columns_ready:
-                    raise RuntimeError("Aqlyra study fit schema is unavailable")
+            check_stage = "schema_full_additive"
+            full_tables_ready = db.execute(
+                text(
+                    "SELECT "
+                    "to_regclass('public.study_cases') IS NOT NULL "
+                    "AND to_regclass('public.study_case_documents') IS NOT NULL "
+                    "AND to_regclass('public.study_research_reports') IS NOT NULL "
+                    "AND to_regclass('public.study_universities') IS NOT NULL"
+                )
+            ).scalar_one()
+            if not full_tables_ready:
+                raise RuntimeError("Aqlyra Study Abroad schema is unavailable")
 
-            if version == "f6a9b2c4d8e1":
-                check_stage = "schema_agent_harness"
-                agent_tables_ready = db.execute(
-                    text(
-                        "SELECT "
-                        "to_regclass('public.agent_runs') IS NOT NULL "
-                        "AND to_regclass('public.agent_steps') IS NOT NULL "
-                        "AND to_regclass('public.agent_daily_usage') IS NOT NULL"
-                    )
-                ).scalar_one()
-                if not agent_tables_ready:
-                    raise RuntimeError("Aqlyra Agent Harness schema is unavailable")
+            check_stage = "schema_study_fit"
+            fit_columns_ready = db.execute(
+                text(
+                    "SELECT "
+                    "EXISTS (SELECT 1 FROM information_schema.columns "
+                    "WHERE table_schema = 'public' "
+                    "AND table_name = 'study_cases' "
+                    "AND column_name = 'applicant_facts') "
+                    "AND EXISTS (SELECT 1 FROM information_schema.columns "
+                    "WHERE table_schema = 'public' "
+                    "AND table_name = 'study_universities' "
+                    "AND column_name = 'requirements')"
+                )
+            ).scalar_one()
+            if not fit_columns_ready:
+                raise RuntimeError("Aqlyra Study Fit schema is unavailable")
+
+            check_stage = "schema_agent_harness"
+            agent_tables_ready = db.execute(
+                text(
+                    "SELECT "
+                    "to_regclass('public.agent_runs') IS NOT NULL "
+                    "AND to_regclass('public.agent_steps') IS NOT NULL "
+                    "AND to_regclass('public.agent_daily_usage') IS NOT NULL"
+                )
+            ).scalar_one()
+            if not agent_tables_ready:
+                raise RuntimeError("Aqlyra Agent Harness schema is unavailable")
+
+            check_stage = "schema_refresh_sessions"
+            refresh_sessions_ready = db.execute(
+                text(
+                    "SELECT "
+                    "to_regclass('public.refresh_sessions') IS NOT NULL "
+                    "AND ("
+                    "  SELECT count(*) = 8 "
+                    "  FROM information_schema.columns "
+                    "  WHERE table_schema = 'public' "
+                    "  AND table_name = 'refresh_sessions' "
+                    "  AND column_name IN ("
+                    "    'session_id', 'generation', 'user_id', 'jti_hash', "
+                    "    'issued_at', 'expires_at', 'consumed_at', 'revoked_at'"
+                    "  )"
+                    ") "
+                    "AND EXISTS ("
+                    "  SELECT 1 FROM pg_constraint "
+                    "  WHERE conrelid = to_regclass('public.refresh_sessions') "
+                    "  AND conname = 'uq_refresh_sessions_jti_hash' "
+                    "  AND contype = 'u'"
+                    ") "
+                    "AND EXISTS ("
+                    "  SELECT 1 FROM pg_constraint "
+                    "  WHERE conrelid = to_regclass('public.refresh_sessions') "
+                    "  AND contype = 'p'"
+                    ") "
+                    "AND EXISTS ("
+                    "  SELECT 1 FROM pg_constraint "
+                    "  WHERE conrelid = to_regclass('public.refresh_sessions') "
+                    "  AND contype = 'f'"
+                    ") "
+                    "AND to_regclass('public.ix_refresh_sessions_user_id') IS NOT NULL "
+                    "AND to_regclass('public.ix_refresh_sessions_user_expires') IS NOT NULL"
+                )
+            ).scalar_one()
+            if not refresh_sessions_ready:
+                raise RuntimeError("Aqlyra refresh-session schema is unavailable")
 
             check_stage = "schema_core"
             core_schema_ready = db.execute(
