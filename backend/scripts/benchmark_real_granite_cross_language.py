@@ -2,8 +2,9 @@
 
 English evidence remains in the original ten Markdown documents. Japanese and
 Bengali questions are author-translated; Banglish questions are author-written
-code-switched prompts with IDs referencing the original evidence markers. Reports are retrieval scores, never answer
-accuracy, and never touch Neon production data or user uploads.
+code-switched prompts with IDs referencing the original evidence markers.
+Reports are retrieval scores, never answer accuracy, and never touch Neon
+production data or user uploads.
 """
 import argparse
 from datetime import datetime, timezone
@@ -90,7 +91,7 @@ def main():
             "mrr_at_5": round(1.0 / first_rank, 6) if first_rank and first_rank <= 5 else 0.0,
         })
     scores = {}
-    for language in ("en", "ja", "bn", "banglish", "all"): 
+    for language in ("en", "ja", "bn", "banglish", "all"):
         subset = [x for x in per_query if x["language"] == language or language == "all"]
         n = len(subset)
         scores[language] = {
