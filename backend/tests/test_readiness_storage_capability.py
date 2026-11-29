@@ -64,6 +64,7 @@ def test_readiness_does_not_claim_private_remote_artifacts_are_verified(
     monkeypatch.setattr(settings, "RATE_LIMIT_ENABLED", False)
     monkeypatch.setattr(settings, "UPLOAD_DIR", tmp_path)
     monkeypatch.setattr(settings, "ARTIFACT_REMOTE_STORAGE_ENABLED", True)
+    monkeypatch.setattr(settings, "PRIVATE_OBJECT_STORAGE_ENABLED", True)
     monkeypatch.setattr(health_module, "local_writes_permitted", lambda: False)
     monkeypatch.setattr(health_module, "artifact_writes_permitted", lambda: True)
 
