@@ -29,6 +29,10 @@ from app.services.web_research_capability import public_web_research_status
 
 router = APIRouter()
 
+# Production may run either the pre-agent schema or the current additive
+# agent-harness head during a rolling deployment.
+SUPPORTED_PRODUCTION_SCHEMA_HEADS = {"c6d4a91e2f70"}
+
 
 def _validated_render_revision() -> dict[str, str]:
     """Expose only a valid Git SHA; never publish arbitrary environment text.
@@ -82,53 +86,55 @@ def readiness():
             version = db.execute(
                 text("SELECT version_num FROM public.alembic_version")
             ).scalar_one_or_none()
-            # This release requires the full Study Abroad, Study Fit, Agent
-            # Harness and persistent refresh-session schema. Older revisions
-            # must not report ready under an API that depends on these tables.
-            if version != "c6d4a91e2f70":
+            # Login, email verification and Google login all persist a refresh
+            # session. Older Core/Study Fit revisions are not ready for this
+            # API even when their other tables and columns are present.
+            if version not in SUPPORTED_PRODUCTION_SCHEMA_HEADS:
                 raise RuntimeError("Aqlyra database revision is not current")
+            if version in ("d4ec2f9b7860", "0bd6703bf8a4", "a1f8c6d2e904", "f6a9b2c4d8e1", "c6d4a91e2f70"):
+                check_stage = "schema_full_additive"
+                full_tables_ready = db.execute(
+                    text(
+                        "SELECT "
+                        "to_regclass('public.study_cases') IS NOT NULL "
+                        "AND to_regclass('public.study_case_documents') IS NOT NULL "
+                        "AND to_regclass('public.study_research_reports') IS NOT NULL "
+                        "AND to_regclass('public.study_universities') IS NOT NULL"
+                    )
+                ).scalar_one()
+                if not full_tables_ready:
+                    raise RuntimeError("Aqlyra additive schema tables are unavailable")
 
-            check_stage = "schema_full_additive"
-            full_tables_ready = db.execute(
-                text(
-                    "SELECT "
-                    "to_regclass('public.study_cases') IS NOT NULL "
-                    "AND to_regclass('public.study_case_documents') IS NOT NULL "
-                    "AND to_regclass('public.study_research_reports') IS NOT NULL "
-                    "AND to_regclass('public.study_universities') IS NOT NULL"
-                )
-            ).scalar_one()
-            if not full_tables_ready:
-                raise RuntimeError("Aqlyra Study Abroad schema is unavailable")
+            if version in ("0bd6703bf8a4", "a1f8c6d2e904", "f6a9b2c4d8e1", "c6d4a91e2f70"):
+                check_stage = "schema_study_fit"
+                fit_columns_ready = db.execute(
+                    text(
+                        "SELECT "
+                        "EXISTS (SELECT 1 FROM information_schema.columns "
+                        "WHERE table_schema = 'public' "
+                        "AND table_name = 'study_cases' "
+                        "AND column_name = 'applicant_facts') "
+                        "AND EXISTS (SELECT 1 FROM information_schema.columns "
+                        "WHERE table_schema = 'public' "
+                        "AND table_name = 'study_universities' "
+                        "AND column_name = 'requirements')"
+                    )
+                ).scalar_one()
+                if not fit_columns_ready:
+                    raise RuntimeError("Aqlyra study fit schema is unavailable")
 
-            check_stage = "schema_study_fit"
-            fit_columns_ready = db.execute(
-                text(
-                    "SELECT "
-                    "EXISTS (SELECT 1 FROM information_schema.columns "
-                    "WHERE table_schema = 'public' "
-                    "AND table_name = 'study_cases' "
-                    "AND column_name = 'applicant_facts') "
-                    "AND EXISTS (SELECT 1 FROM information_schema.columns "
-                    "WHERE table_schema = 'public' "
-                    "AND table_name = 'study_universities' "
-                    "AND column_name = 'requirements')"
-                )
-            ).scalar_one()
-            if not fit_columns_ready:
-                raise RuntimeError("Aqlyra Study Fit schema is unavailable")
-
-            check_stage = "schema_agent_harness"
-            agent_tables_ready = db.execute(
-                text(
-                    "SELECT "
-                    "to_regclass('public.agent_runs') IS NOT NULL "
-                    "AND to_regclass('public.agent_steps') IS NOT NULL "
-                    "AND to_regclass('public.agent_daily_usage') IS NOT NULL"
-                )
-            ).scalar_one()
-            if not agent_tables_ready:
-                raise RuntimeError("Aqlyra Agent Harness schema is unavailable")
+            if version in ("f6a9b2c4d8e1", "c6d4a91e2f70"):
+                check_stage = "schema_agent_harness"
+                agent_harness_tables_ready = db.execute(
+                    text(
+                        "SELECT "
+                        "to_regclass('public.agent_runs') IS NOT NULL "
+                        "AND to_regclass('public.agent_steps') IS NOT NULL "
+                        "AND to_regclass('public.agent_daily_usage') IS NOT NULL"
+                    )
+                ).scalar_one()
+                if not agent_harness_tables_ready:
+                    raise RuntimeError("Aqlyra agent harness schema is unavailable")
 
             check_stage = "schema_refresh_sessions"
             refresh_sessions_ready = db.execute(
@@ -259,9 +265,7 @@ def readiness():
             # cloud object write: it only describes the selected code path.
             # Core deliberately has no remote artifact/cloud-upload settings.
             "artifact_storage": (
-                "private_remote_configured_unverified"
-                if settings.ARTIFACT_REMOTE_STORAGE_ENABLED
-                else "ready" if local_writes_permitted()
+                "ready" if local_writes_permitted()
                 else "ephemeral_test_only" if artifact_writes_permitted()
                 else "writes_disabled"
             ),
