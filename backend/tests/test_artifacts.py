@@ -1,6 +1,7 @@
 """End-to-end artifacts authorization, real bytes, and formula safety."""
 from io import BytesIO
 from types import SimpleNamespace
+from uuid import uuid4
 
 from docx import Document
 from fastapi.testclient import TestClient
