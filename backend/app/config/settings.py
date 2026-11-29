@@ -119,6 +119,8 @@ class Settings(BaseSettings):
 
     RATE_LIMIT_LOGIN_IP_LIMIT: int = 10
     RATE_LIMIT_LOGIN_IP_WINDOW_SECONDS: int = 60
+    RATE_LIMIT_REFRESH_IP_LIMIT: int = 30
+    RATE_LIMIT_REFRESH_IP_WINDOW_SECONDS: int = 3600
 
     RATE_LIMIT_LOGIN_IDENTITY_LIMIT: int = 10
     RATE_LIMIT_LOGIN_IDENTITY_WINDOW_SECONDS: int = 300
@@ -195,10 +197,9 @@ class Settings(BaseSettings):
     BROWSER_AGENT_HTML_CANARY_ON_STARTUP: bool = False
     BROWSER_AGENT_ALLOWED_HOSTS: str = ""
     WEB_RESEARCH_ENABLED: bool = False
-    # Knowledge research-agent harness stays off until provider pricing is explicitly configured.
+    # Knowledge research-agent harness stays off until per-model prices and
+    # a daily spend limit are explicitly configured in the deployment.
     AGENT_HARNESS_ENABLED: bool = False
-    # Immutable user UUIDs allowed to run the agent or view its traces; empty denies all.
-    AGENT_HARNESS_ALLOWED_USER_IDS: str = ""
     AGENT_DAILY_BUDGET_USD: float = Field(default=0.25, gt=0, le=100)
     AGENT_INPUT_PRICE_PER_1M_USD: float | None = Field(default=None, ge=0, le=1000)
     AGENT_OUTPUT_PRICE_PER_1M_USD: float | None = Field(default=None, ge=0, le=1000)
@@ -340,8 +341,6 @@ class Settings(BaseSettings):
     # Private Neon branch-scoped S3-compatible storage (opt-in; not routed
     # to browser uploads until durable finalization and deletion are tested).
     PRIVATE_OBJECT_STORAGE_ENABLED: bool = False
-    ARTIFACT_REMOTE_STORAGE_ENABLED: bool = False
-    ARTIFACT_METADATA_HMAC_KEY: str = ""
     # Keep browser direct-upload API off until staging security acceptance.
     CLOUD_UPLOAD_PUBLIC_ENABLED: bool = False
     # Small authenticated browser-proxy uploads; no S3 browser CORS needed.
@@ -858,10 +857,6 @@ class Settings(BaseSettings):
 
     @model_validator(mode="after")
     def validate_cloud_upload_gate(self) -> Self:
-        if self.ARTIFACT_REMOTE_STORAGE_ENABLED and not self.PRIVATE_OBJECT_STORAGE_ENABLED:
-            raise ValueError("Remote artifacts require private object storage")
-        if self.ARTIFACT_REMOTE_STORAGE_ENABLED and len(self.ARTIFACT_METADATA_HMAC_KEY.strip()) < 32:
-            raise ValueError("Remote artifacts require a stable metadata signing key")
         if (self.CLOUD_UPLOAD_PUBLIC_ENABLED or self.CLOUD_UPLOAD_PROXY_ENABLED) and not self.PRIVATE_OBJECT_STORAGE_ENABLED:
             raise ValueError("Cloud upload requires private object storage")
         return self
