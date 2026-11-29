@@ -1,8 +1,8 @@
 """Reproducible real Granite cross-language retrieval; public synthetic data only.
 
-English evidence remains in the original ten Markdown documents. Japanese
-and Bengali queries are author-translated with query IDs referencing the
-original exact evidence markers. Reports are retrieval scores, never answer
+English evidence remains in the original ten Markdown documents. Japanese and Bengali queries are author-translated, and Banglish queries
+are author-written code-switched prompts with IDs referencing the original
+evidence markers. Reports are retrieval scores, never answer
 accuracy, and never touch Neon production data or user uploads.
 """
 import argparse
@@ -38,7 +38,7 @@ def load_cross_language():
         })
     for item in rows:
         baseline, relevance = expected[item["query_id"]]
-        for language in ("ja", "bn"):
+        for language in ("ja", "bn", "banglish"): 
             text = item.get(language)
             if not isinstance(text, str) or len(text.strip()) < 8:
                 raise RuntimeError("Unreviewed or empty multilingual query")
@@ -88,7 +88,7 @@ def main():
             "mrr_at_5": round(1.0 / first_rank, 6) if first_rank and first_rank <= 5 else 0.0,
         })
     scores = {}
-    for language in ("en", "ja", "bn", "all"):
+    for language in ("en", "ja", "bn", "banglish", "all"): 
         subset = [x for x in per_query if x["language"] == language or language == "all"]
         n = len(subset)
         scores[language] = {
@@ -109,8 +109,8 @@ def main():
         "encode_seconds_ci_cpu": round(duration, 3),
         "scores_by_query_language": scores, "per_query": per_query,
         "limitations": [
-            "20 English, 20 Japanese, 20 Bengali author-translated synthetic queries over ten English documents.",
-            "Cross-language retrieval only; independent human translation review is outstanding.",
+            "20 queries in each of English, Japanese, Bengali and Banglish over ten English synthetic documents.",
+            "Cross-language/code-switched retrieval only; independent native-speaker review is outstanding.",
             "Offline dense cosine results; not live production retrieval, hybrid ranking, answer grounding or latency.",
             "No threshold tuning; no negative unanswerable queries; no private user data used.",
         ],
