@@ -2,7 +2,8 @@
 
 Uses actual pinned ONNX model and Aqlyra's own chunking against a PUBLIC,
 synthetic ten-document English corpus with 20 labeled queries in each of EN,
-JA, BN and Banglish. No Neon, production API, credentials or user document bytes.
+JA, BN and Banglish. No Neon, production API, credentials or user document
+bytes.
 """
 import argparse
 from hashlib import sha256
@@ -103,7 +104,7 @@ def main():
             "first_relevant_rank": rank,
         })
     scores = {}
-    for language in ("en", "ja", "bn", "banglish", "all"): 
+    for language in ("en", "ja", "bn", "banglish", "all"):
         selected = [x for x in per_case if language == "all" or x["language"] == language]
         n = len(selected)
         scores[language] = {
