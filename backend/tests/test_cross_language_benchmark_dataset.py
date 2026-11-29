@@ -41,6 +41,9 @@ def test_cross_language_dataset_has_aligned_four_language_labels() -> None:
         # Banglish is written in Latin-script romanized Bangla with technical
         # English vocabulary; it must not accidentally become a copy of EN.
         banglish = row["banglish"]
-        english = next(case["query"] for case in baseline if case["query_id"] == query_id)
+        english = next(
+            case["query"] for case in baseline
+            if case["query_id"] == query_id
+        )
         assert any("a" <= char.lower() <= "z" for char in banglish)
         assert banglish.casefold() != english.casefold()
