@@ -1,8 +1,8 @@
 """Read-only 512MiB production-weight semantic worker retrieval benchmark.
 
 Uses actual pinned ONNX model and Aqlyra's own chunking against a PUBLIC,
-synthetic ten-document English corpus with 20 each of EN + JA + BN + Banglish labeled
-queries. No Neon, production API, credentials or user document bytes.
+synthetic ten-document English corpus with 20 labeled queries in each of EN,
+JA, BN and Banglish. No Neon, production API, credentials or user document bytes.
 """
 import argparse
 from hashlib import sha256
@@ -61,6 +61,8 @@ def build_cases(root: Path):
                 "query_id": case["query_id"], "lang": language, "query": text,
                 "gold": set(relevance), "filename": case["document_filename"],
             })
+    if len(rows) != 80:
+        raise RuntimeError("Expected 80 EN/JA/BN/Banglish query-language pairs")
     return chunks, rows, digests
 
 
