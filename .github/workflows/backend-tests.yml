@@ -144,10 +144,9 @@ jobs:
           alembic upgrade head
           alembic current
 
-      # Simulate the live release line: the database was already stamped at
-      # the Agent Harness head before the persistent refresh table existed.
-      # This is the workflow's disposable PostgreSQL service only.
-      - name: Verify legacy Agent Harness head receives refresh-session bridge
+      # Simulate two legacy database states on this disposable PostgreSQL:
+      # a valid refresh_sessions table and the old Agent Harness head with it missing.
+      - name: Verify legacy Agent Harness schema refresh-session compatibility
         working-directory: backend
         run: |
           set -Eeuo pipefail
@@ -157,7 +156,62 @@ jobs:
 
           engine = create_engine(os.environ["DATABASE_URL"])
           with engine.begin() as db:
-              db.execute(text("DROP TABLE IF EXISTS public.refresh_sessions"))
+              db.execute(
+                  text(
+                      "UPDATE public.alembic_version "
+                      "SET version_num = 'f6a9b2c4d8e1'"
+                  )
+              )
+          engine.dispose()
+          PY
+          # Existing table must be validated, not recreated or discarded.
+          alembic upgrade head
+          python - <<'PY'
+          import os
+          from sqlalchemy import create_engine, text
+
+          def assert_schema():
+              engine = create_engine(os.environ["DATABASE_URL"])
+              with engine.connect() as db:
+                  revision = db.execute(
+                      text("SELECT version_num FROM public.alembic_version")
+                  ).scalar_one()
+                  ready = db.execute(
+                      text(
+                          "SELECT "
+                          "to_regclass('public.refresh_sessions') IS NOT NULL "
+                          "AND (SELECT count(*) = 8 FROM information_schema.columns "
+                          "WHERE table_schema = 'public' "
+                          "AND table_name = 'refresh_sessions') "
+                          "AND to_regclass('public.ix_refresh_sessions_user_id') IS NOT NULL "
+                          "AND to_regclass('public.ix_refresh_sessions_user_expires') IS NOT NULL "
+                          "AND EXISTS (SELECT 1 FROM pg_constraint "
+                          "WHERE conrelid = to_regclass('public.refresh_sessions') "
+                          "AND conname = 'uq_refresh_sessions_jti_hash' AND contype = 'u') "
+                          "AND EXISTS (SELECT 1 FROM pg_constraint "
+                          "WHERE conrelid = to_regclass('public.refresh_sessions') "
+                          "AND contype = 'p') "
+                          "AND EXISTS (SELECT 1 FROM pg_constraint "
+                          "WHERE conrelid = to_regclass('public.refresh_sessions') "
+                          "AND contype = 'f')"
+                      )
+                  ).scalar_one()
+                  assert revision == "c6d4a91e2f70", revision
+                  assert ready, "refresh_sessions schema is incomplete"
+              engine.dispose()
+
+          assert_schema()
+          print("CI_LEGACY_REFRESH_SESSION_EXISTING_TABLE=PASS")
+          PY
+          # Simulate the older deployed branch where f6a9 was stamped before
+          # the refresh-session migration existed. The bridge must restore it.
+          python - <<'PY'
+          import os
+          from sqlalchemy import create_engine, text
+
+          engine = create_engine(os.environ["DATABASE_URL"])
+          with engine.begin() as db:
+              db.execute(text("DROP TABLE public.refresh_sessions"))
               db.execute(
                   text(
                       "UPDATE public.alembic_version "
@@ -190,7 +244,7 @@ jobs:
               assert revision == "c6d4a91e2f70", revision
               assert ready, "refresh-session bridge did not restore the expected schema"
           engine.dispose()
-          print("CI_LEGACY_REFRESH_SESSION_BRIDGE=PASS")
+          print("CI_LEGACY_REFRESH_SESSION_MISSING_TABLE_REPAIR=PASS")
           PY
 
       - name: Run backend tests
