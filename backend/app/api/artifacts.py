@@ -247,10 +247,26 @@ def download(
     if result is None:
         raise HTTPException(status_code=404, detail="Artifact not found")
     path, item = result
+    headers = {
+        "Cache-Control": "private, no-store",
+        "X-Content-Type-Options": "nosniff",
+    }
+    if isinstance(path, bytes):
+        # Remote object storage returns verified bytes, not a local pathname.
+        # Keep local artifacts on FileResponse while serving remote artifacts
+        # directly without asking Starlette to stat() the byte payload.
+        headers["Content-Disposition"] = (
+            f'attachment; filename="{item["filename"]}"'
+        )
+        return Response(
+            content=path,
+            media_type=MIMES[item["format"]],
+            headers=headers,
+        )
     return FileResponse(
         path, media_type=MIMES[item["format"]], filename=item["filename"],
         content_disposition_type="attachment",
-        headers={"Cache-Control": "private, no-store", "X-Content-Type-Options": "nosniff"},
+        headers=headers,
     )
 
 
