@@ -243,3 +243,25 @@ def test_artifact_storage_quota_is_atomic(tmp_path, monkeypatch):
     assert results.count(True) == 2
     assert results.count(False) == 10
     assert len(artifact_storage.list_artifacts(user_id=owner)) == 2
+
+
+def test_remote_artifact_download_serves_bytes_without_file_response(
+    client: TestClient, monkeypatch,
+):
+    headers = _auth(client, "artifactremote")
+    artifact_id = str(uuid4())
+    item = {"filename": "remote-report.md", "format": "md"}
+    monkeypatch.setattr(
+        "app.api.artifacts.artifact_download",
+        lambda **kwargs: (b"# Verified remote artifact", item),
+    )
+
+    response = client.get(
+        f"/api/v1/artifacts/{artifact_id}/download", headers=headers,
+    )
+
+    assert response.status_code == 200
+    assert response.content == b"# Verified remote artifact"
+    assert response.headers["cache-control"] == "private, no-store"
+    assert response.headers["x-content-type-options"] == "nosniff"
+    assert 'attachment; filename="remote-report.md"' == response.headers["content-disposition"]
