@@ -1,12 +1,12 @@
-import { redirect } from "next/navigation";
+import type { Metadata } from "next";
 
-import { KnowledgeWorkspace } from "@/components/workspace/knowledge-workspace";
-import { Sidebar } from "@/components/workspace/sidebar";
+import { PublicHomePage } from "@/components/marketing/public-home";
+import { ResponsiveWorkspaceShell } from "@/components/workspace/responsive-workspace-shell";
+import { SessionServiceUnavailable } from "@/components/status/session-service-unavailable";
 import { backendUrl, readJson } from "@/lib/api/backend";
 import { getAccessToken, hasRefreshToken } from "@/lib/auth/session";
-import { SessionServiceUnavailable } from "@/components/status/session-service-unavailable";
 import { isValidUserIdentity } from "@/lib/auth/user-response";
-import { unauthenticatedLanding } from "@/lib/deployment/mode";
+
 import type {
   BackendError,
   UserResponse,
@@ -16,7 +16,11 @@ async function getCurrentUser(): Promise<UserResponse | null> {
   const token = await getAccessToken({ allowRefresh: false });
 
   if (!token) {
-    if (await hasRefreshToken()) throw new Error("Session renewal required");
+    // Do not render the public landing page for a still-authenticated user
+    // whose short-lived access token needs renewal.
+    if (await hasRefreshToken()) {
+      throw new Error("Session renewal required");
+    }
     return null;
   }
 
@@ -33,19 +37,70 @@ async function getCurrentUser(): Promise<UserResponse | null> {
       },
     );
 
-    if (response.status === 401 || response.status === 403) return null;
-    if (!response.ok) throw new Error("Aqlyra is temporarily unavailable");
+    if (response.status === 401 || response.status === 403) {
+      return null;
+    }
+    if (!response.ok) {
+      // An unavailable Render instance must not appear as a logout.
+      throw new Error("Aqlyra is temporarily unavailable. Please retry.");
+    }
 
     const data =
       await readJson<UserResponse | BackendError>(
         response,
       );
 
-    if (!isValidUserIdentity(data)) throw new Error("Invalid user response");
+    if (!isValidUserIdentity(data)) {
+      // Do not disguise a malformed 200 as sign-out, or render a
+      // private workspace with a missing user ID/disabled account.
+      throw new Error("Backend returned an invalid user profile");
+    }
+
     return data;
   } catch {
-    throw new Error("Aqlyra is temporarily unavailable");
+    // Keep HttpOnly cookies in place during a transient backend outage;
+    // treat 401 as auth failure, 5xx/network errors as temporary errors.
+    throw new Error("Aqlyra is temporarily unavailable. Please retry.");
   }
+}
+
+const PUBLIC_DESCRIPTION =
+  "Aqlyra AI is a multilingual knowledge workspace for private document RAG, source citations, AI conversation and supported web research.";
+
+export async function generateMetadata(): Promise<Metadata> {
+  // A session can display private workspace content at this same route.
+  // Never advertise the signed-in view to web crawlers.
+  let hasSession: boolean;
+  try {
+    const accessToken = await getAccessToken({ allowRefresh: false });
+    hasSession = Boolean(accessToken) || await hasRefreshToken();
+  } catch {
+    // An expired JWT plus a sleeping provider must not expose a private
+    // session to crawlers or turn an outage into a redirect.
+    return { robots: { index: false, follow: false } };
+  }
+  if (hasSession) {
+    return { robots: { index: false, follow: false } };
+  }
+
+  return {
+    title: "Aqlyra AI — Private Document RAG & Source-Grounded Chat",
+    description: PUBLIC_DESCRIPTION,
+    alternates: { canonical: "https://aqlyra-ai.vercel.app/" },
+    robots: { index: true, follow: true },
+    openGraph: {
+      type: "website",
+      url: "https://aqlyra-ai.vercel.app/",
+      siteName: "Aqlyra AI",
+      title: "Aqlyra AI — Private Document RAG & Source-Grounded Chat",
+      description: PUBLIC_DESCRIPTION,
+    },
+    twitter: {
+      card: "summary",
+      title: "Aqlyra AI — Document Search and Source-Grounded Chat",
+      description: PUBLIC_DESCRIPTION,
+    },
+  };
 }
 
 export default async function Home() {
@@ -57,15 +112,10 @@ export default async function Home() {
   }
 
   if (!user) {
-    // Portfolio-only builds redirect to the interactive preview, while the
-    // actual software takes unauthenticated visitors to real account sign-in.
-    redirect(unauthenticatedLanding(process.env.NEXT_PUBLIC_AQLYRA_DEMO_ONLY));
+    // Anonymous visitors see the real product landing page.
+    // Private workspace content still requires a verified session.
+    return <PublicHomePage />;
   }
 
-  return (
-    <main className="flex h-screen overflow-hidden bg-[var(--aq-bg)] text-[var(--aq-text)]">
-      <Sidebar user={user} />
-      <KnowledgeWorkspace user={user} />
-    </main>
-  );
+  return <ResponsiveWorkspaceShell user={user} />;
 }
