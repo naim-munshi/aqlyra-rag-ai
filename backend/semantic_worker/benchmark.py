@@ -1,7 +1,7 @@
 """Read-only 512MiB production-weight semantic worker retrieval benchmark.
 
 Uses actual pinned ONNX model and Aqlyra's own chunking against a PUBLIC,
-synthetic ten-document English corpus with 20 EN + 20 JA + 20 BN labeled
+synthetic ten-document English corpus with 20 each of EN + JA + BN + Banglish labeled
 queries. No Neon, production API, credentials or user document bytes.
 """
 import argparse
@@ -53,6 +53,7 @@ def build_cases(root: Path):
             ("en", case["query"]),
             ("ja", translated[case["query_id"]]["ja"]),
             ("bn", translated[case["query_id"]]["bn"]),
+            ("banglish", translated[case["query_id"]]["banglish"]),
         ):
             if not isinstance(text, str) or len(text.strip()) < 8:
                 raise RuntimeError("Invalid labeled query")
@@ -100,7 +101,7 @@ def main():
             "first_relevant_rank": rank,
         })
     scores = {}
-    for language in ("en", "ja", "bn", "all"):
+    for language in ("en", "ja", "bn", "banglish", "all"): 
         selected = [x for x in per_case if language == "all" or x["language"] == language]
         n = len(selected)
         scores[language] = {
@@ -120,7 +121,7 @@ def main():
         "encode_seconds_ci_cpu": round(encode_seconds, 3),
         "scores_by_language": scores, "per_query": per_case,
         "limitations": [
-            "Synthetic English source corpus; author-translated EN/JA/BN questions.",
+            "Synthetic English source corpus; author-written EN/JA/BN/Banglish questions.",
             "Real ONNX model weights and existing chunking, but OFFLINE dense cosine only.",
             "Not production HTTP/pgvector/hybrid pipeline, answer generation, hallucination or user E2E.",
             "Run as disposable 512MiB container; no access to real private documents.",
