@@ -1,8 +1,8 @@
 """Reproducible real Granite cross-language retrieval; public synthetic data only.
 
-English evidence remains in the original ten Markdown documents. Japanese and Bengali queries are author-translated, and Banglish queries
-are author-written code-switched prompts with IDs referencing the original
-evidence markers. Reports are retrieval scores, never answer
+English evidence remains in the original ten Markdown documents. Japanese and
+Bengali questions are author-translated; Banglish questions are author-written
+code-switched prompts with IDs referencing the original evidence markers. Reports are retrieval scores, never answer
 accuracy, and never touch Neon production data or user uploads.
 """
 import argparse
@@ -38,7 +38,7 @@ def load_cross_language():
         })
     for item in rows:
         baseline, relevance = expected[item["query_id"]]
-        for language in ("ja", "bn", "banglish"): 
+        for language in ("ja", "bn", "banglish"):
             text = item.get(language)
             if not isinstance(text, str) or len(text.strip()) < 8:
                 raise RuntimeError("Unreviewed or empty multilingual query")
@@ -47,6 +47,8 @@ def load_cross_language():
                 "query": text.strip(), "gold": relevance,
                 "source_doc": baseline["document_filename"],
             })
+    if len(cases) != 80:
+        raise RuntimeError("Expected 80 EN/JA/BN/Banglish query-language pairs")
     return cases, chunks, files, digests, sha256(raw).hexdigest()
 
 
