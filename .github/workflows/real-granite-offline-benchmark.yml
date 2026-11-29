@@ -16,7 +16,7 @@ permissions:
 
 jobs:
   granite-real-embeddings:
-    name: Real Granite 384D / 60 English-Japanese-Bengali synthetic queries
+    name: Real Granite 384D / 80 English-Japanese-Bengali-Banglish synthetic queries
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     env:
