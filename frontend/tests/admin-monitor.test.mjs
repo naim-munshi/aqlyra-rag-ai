@@ -4,10 +4,14 @@ import test from "node:test";
 
 const get = (path) => readFileSync(new URL(path, import.meta.url), "utf8");
 
-test("admin page authenticates before reading monitoring data", () => {
+test("admin page recovers refreshable sessions before redirecting", () => {
   const page = get("../src/app/admin/page.tsx");
-  assert.match(page, /getAccessToken\(/);
-  assert.match(page, /if \(!token\) redirect\("\/login"\)/);
+  assert.match(page, /getAccessToken\(\{\s*allowRefresh:\s*false\s*\}\)/);
+  assert.match(page, /hasRefreshToken\(\)/);
+  assert.match(page, /if \(await hasRefreshToken\(\)\) return <SessionServiceUnavailable \/>/);
+  assert.match(page, /redirect\("\/login"\)/);
+  assert.match(page, /SessionServiceUnavailable/);
+  assert.match(page, /response\.status === 401\) redirect\("\/login"\)/);
   assert.match(page, /response\.status === 403\) notFound\(/);
   assert.match(page, /cache: "no-store"/);
   assert.match(page, /index: false/);

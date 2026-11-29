@@ -1,13 +1,13 @@
 """Add owner-scoped research-agent traces and daily cost ledger.
 
 Revision ID: f6a9b2c4d8e1
-Revises: 0bd6703bf8a4
+Revises: a1f8c6d2e904
 """
 from alembic import op
 import sqlalchemy as sa
 
 revision = "f6a9b2c4d8e1"
-down_revision = "0bd6703bf8a4"
+down_revision = "a1f8c6d2e904"
 branch_labels = None
 depends_on = None
 
