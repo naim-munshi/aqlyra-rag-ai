@@ -41,7 +41,7 @@ jobs:
         run: |
           python backend/scripts/benchmark_real_granite_offline.py \
             --output backend/evaluation/reports/granite-97m-offline-ci.json
-      - name: Evaluate 60 labeled cross-language synthetic queries
+      - name: Evaluate 80 labeled EN/JA/BN/Banglish synthetic queries
         run: |
           python backend/scripts/benchmark_real_granite_cross_language.py \
             --output backend/evaluation/reports/granite-97m-cross-language-ci.json
