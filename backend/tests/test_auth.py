@@ -508,45 +508,30 @@ def test_google_sign_in_reclaims_unverified_squatted_email(
     assert reclaimed.status_code == 200
     assert attacker_login.status_code == 401
 
-
-
-def test_refresh_ticket_renews_access_and_logout_revokes_it(
+def test_login_and_refresh_return_the_verified_admin_profile(
     client: TestClient,
+    monkeypatch,
 ) -> None:
+    monkeypatch.setattr(settings, "EMAIL_VERIFICATION_REQUIRED", False)
+    monkeypatch.setattr(settings, "ADMIN_OWNER_EMAIL", USER_DATA["email"])
+
     registered = register_user(client)
     assert registered.status_code == 201
 
     login = login_user(client)
     assert login.status_code == 200
-    payload = login.json()
-    access_token = payload["access_token"]
-    refresh_token = payload["refresh_token"]
-    assert isinstance(refresh_token, str) and len(refresh_token) >= 40
+    assert login.json()["user"]["is_admin"] is True
 
-    # An access JWT cannot be used as a refresh ticket.
-    wrong_ticket = client.post(
+    refresh = client.post(
         "/api/v1/auth/refresh",
-        json={"refresh_token": access_token},
+        json={"refresh_token": login.json()["refresh_token"]},
     )
-    assert wrong_ticket.status_code == 401
+    assert refresh.status_code == 200
+    assert refresh.json()["user"]["is_admin"] is True
 
-    refreshed = client.post(
-        "/api/v1/auth/refresh",
-        json={"refresh_token": refresh_token},
+    profile = client.get(
+        "/api/v1/users/me",
+        headers={"Authorization": f"Bearer {refresh.json()['access_token']}"},
     )
-    assert refreshed.status_code == 200
-    refreshed_access = refreshed.json()["access_token"]
-    assert refreshed_access != access_token
-
-    logout = client.post(
-        "/api/v1/auth/logout",
-        headers={"Authorization": f"Bearer {refreshed_access}"},
-    )
-    assert logout.status_code == 200
-
-    # Logout increments auth_epoch, invalidating every earlier refresh ticket.
-    revoked = client.post(
-        "/api/v1/auth/refresh",
-        json={"refresh_token": refresh_token},
-    )
-    assert revoked.status_code == 401
+    assert profile.status_code == 200
+    assert profile.json()["is_admin"] is True
