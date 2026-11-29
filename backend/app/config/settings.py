@@ -200,6 +200,8 @@ class Settings(BaseSettings):
     # Knowledge research-agent harness stays off until per-model prices and
     # a daily spend limit are explicitly configured in the deployment.
     AGENT_HARNESS_ENABLED: bool = False
+    # Empty means deny all users; never silently widen a production canary.
+    AGENT_HARNESS_ALLOWED_USER_IDS: str = ""
     AGENT_DAILY_BUDGET_USD: float = Field(default=0.25, gt=0, le=100)
     AGENT_INPUT_PRICE_PER_1M_USD: float | None = Field(default=None, ge=0, le=1000)
     AGENT_OUTPUT_PRICE_PER_1M_USD: float | None = Field(default=None, ge=0, le=1000)
