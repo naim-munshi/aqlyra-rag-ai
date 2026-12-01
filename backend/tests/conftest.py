@@ -97,7 +97,6 @@ def clear_test_uploads() -> None:
 
 @pytest.fixture(
     scope="session",
-    autouse=True,
 )
 def prepare_test_database() -> Generator[
     None,
@@ -137,7 +136,9 @@ def prepare_test_database() -> Generator[
 
 
 @pytest.fixture
-def db_session() -> Generator[
+def db_session(
+    prepare_test_database: None,
+) -> Generator[
     Session,
     None,
     None,
