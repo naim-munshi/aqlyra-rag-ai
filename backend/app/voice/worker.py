@@ -11,7 +11,6 @@ from livekit.agents import (
     AgentServer,
     AgentSession,
     ModelSettings,
-    TurnHandlingOptions,
     cli,
     inference,
     llm,
