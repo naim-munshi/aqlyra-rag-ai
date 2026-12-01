@@ -210,6 +210,49 @@ jobs:
           test "$legacy_fit_columns" = "2"
           echo "PASS: fresh DB includes Study Abroad schema; legacy cases, links, research and universities survive forward upgrade"
 
+          # Compatibility bridge: model the exact deployed legacy state that
+          # was stamped at f6a9b2c4d8e1 before refresh_sessions existed.
+          # This destructive DROP is isolated to a brand-new disposable CI DB.
+          createdb --host localhost --username postgres aqlyra_rag_ai_refresh_bridge
+          psql --host localhost --username postgres --dbname aqlyra_rag_ai_refresh_bridge --set ON_ERROR_STOP=1 \
+            --command "CREATE EXTENSION IF NOT EXISTS vector"
+          bridge_url="postgresql+psycopg://postgres:postgres@localhost:5432/aqlyra_rag_ai_refresh_bridge"
+          DATABASE_URL="$bridge_url" alembic upgrade f6a9b2c4d8e1
+          psql --host localhost --username postgres --dbname aqlyra_rag_ai_refresh_bridge --set ON_ERROR_STOP=1 \
+            --command "DROP TABLE public.refresh_sessions"
+          DATABASE_URL="$bridge_url" alembic upgrade head
+
+          bridge_contract="$(psql --host localhost --username postgres --dbname aqlyra_rag_ai_refresh_bridge --tuples-only --no-align --command "
+            SELECT
+              to_regclass('public.refresh_sessions') IS NOT NULL
+              AND (
+                SELECT count(*) = 8
+                FROM information_schema.columns
+                WHERE table_schema='public' AND table_name='refresh_sessions'
+                  AND column_name IN ('session_id','generation','user_id','jti_hash',
+                                      'issued_at','expires_at','consumed_at','revoked_at')
+              )
+              AND EXISTS (
+                SELECT 1 FROM pg_constraint
+                WHERE conrelid=to_regclass('public.refresh_sessions')
+                  AND contype='p'
+              )
+              AND EXISTS (
+                SELECT 1 FROM pg_constraint
+                WHERE conrelid=to_regclass('public.refresh_sessions')
+                  AND conname='uq_refresh_sessions_jti_hash' AND contype='u'
+              )
+              AND EXISTS (
+                SELECT 1 FROM pg_constraint
+                WHERE conrelid=to_regclass('public.refresh_sessions')
+                  AND contype='f'
+              )
+              AND to_regclass('public.ix_refresh_sessions_user_id') IS NOT NULL
+              AND to_regclass('public.ix_refresh_sessions_user_expires') IS NOT NULL
+          ")"
+          test "$bridge_contract" = "t"
+          echo "PASS: f6 legacy database missing refresh_sessions is repaired by forward-only compatibility bridge"
+
 
 
       - name: Run research-agent golden evaluation gates
