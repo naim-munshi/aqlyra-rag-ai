@@ -3,7 +3,7 @@
 **Branch:** `release/core-without-study-abroad-20261027`; **PR:** #36.
 This feature adds a protected operational dashboard without changing the
 existing PostgreSQL/pgvector schema, embeddings, upload paths or README.
-Study Abroad remains deferred.
+Study Abroad remains included; owner-scoped cases, academic documents, fit analysis and official-source evidence remain part of the supported product.
 
 ## Where to open it
 

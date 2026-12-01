@@ -1,7 +1,7 @@
 # Phase 2 free-only staging — disposable CI acceptance
 
 **Project:** Aqlyra RAG AI, GitHub [scoped core PR #36](https://github.com/naim-munshi/aqlyra-rag-ai/pull/36).
-**Study Abroad is deferred.** Preserve README, FastAPI, Next.js,
+**Study Abroad is included.** Preserve its owner-scoped API, models, original migrations, frontend, tests and E2E alongside README, FastAPI, Next.js,
 PostgreSQL/pgvector, Redis, private uploads and all RAG/identity behavior.
 
 ## Actual status / constraints
@@ -50,7 +50,7 @@ The job launches real Docker Compose PostgreSQL/pgvector, Redis,
 FastAPI, Next.js and Caddy **only inside a disposable GitHub runner**.
 It now tests additional HTTP calls against the *actual* FastAPI server:
 
-1. Anonymous access is denied and the deferred Study Abroad route 404s.
+1. Anonymous Study Abroad access is denied; authenticated owners can use their own journeys, while cross-account case/document access must be rejected.
 2. Two independent synthetic test users register, log in and receive
    separate sessions using a test-only temporary env file with
    \`EMAIL_VERIFICATION_REQUIRED=false\`.

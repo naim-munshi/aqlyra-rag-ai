@@ -2,7 +2,7 @@
 
 **Scope:** `naim-munshi/aqlyra-rag-ai`, core-only PR #36. Preserve the
 existing README, PostgreSQL/pgvector schema, RAG interfaces, document
-security and application behavior. Study Abroad stays deferred.
+security and application behavior. Study Abroad remains included with its owner-scoped API, evidence workflow and existing schema migrations.
 
 ## Selected experimental design
 

@@ -59,7 +59,7 @@ just to obtain a green badge.
 1. Reopen the ruleset; ensure it says **Active** and targets `main`, with
    the exact 11 required job checks, at least one required review, and both
    deletion and force-push restrictions.
-2. Inspect the latest core release PR, excluding Study Abroad, and verify required checks are populated
+2. Inspect the latest release PR, including Study Abroad, and verify required checks are populated
    on its **exact current head SHA**, not on a previous commit.
 3. In the intended release branch checkout, use:
    ```sh

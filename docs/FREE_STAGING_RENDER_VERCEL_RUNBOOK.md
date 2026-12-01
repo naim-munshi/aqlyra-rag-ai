@@ -2,7 +2,7 @@
 
 **Not production.** This runbook covers the unmerged **core-only** PR #36,
 `release/core-without-study-abroad-20261027`, preserving the existing
-FastAPI/pgvector architecture and README. Study Abroad stays excluded.
+FastAPI/pgvector architecture and README. Study Abroad remains included and must pass schema, route and tenant-isolation checks.
 No provider has been deployed by committing this file.
 
 ## Verified cost and feasibility

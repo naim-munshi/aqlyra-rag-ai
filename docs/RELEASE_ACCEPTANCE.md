@@ -109,7 +109,7 @@ before collecting any new sensitive files.
   unlimited artifact generation, true background job queues,
   source-specific visa guarantees and unrestricted browser automation
   are out of scope for the pre-production core.
-- Study Abroad (API, frontend, models, migration and source-validation code) is deferred and must be brought back through a separate PR with explicit review and provider-backed acceptance.
+- Study Abroad remains included in this release. Provider-backed admission/visa claims remain prohibited unless official evidence is cited and independently validated; feature readiness must pass owner-isolation and evidence-quality tests.
 - `main` remains protected; a reviewed PR and verified staging evidence are required before merge or production rollout.
 
 ## Incident and rollback contacts
