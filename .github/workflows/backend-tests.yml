@@ -147,14 +147,14 @@ jobs:
       - name: Run synthetic citation contract evaluation
         working-directory: backend
         run: |
-          python scripts/evaluate_citation_contract.py \
+          PYTHONPATH=. python scripts/evaluate_citation_contract.py \
             --output evaluation/reports/citation-contract-ci.json
 
       - name: Upload synthetic citation contract report
-        if: always()
+        if: success()
         uses: actions/upload-artifact@v4
         with:
           name: aqlyra-citation-contract-evaluation
           path: backend/evaluation/reports/citation-contract-ci.json
-          if-no-files-found: warn
+          if-no-files-found: error
           retention-days: 30
