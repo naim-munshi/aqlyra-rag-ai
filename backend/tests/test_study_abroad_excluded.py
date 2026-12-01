@@ -8,20 +8,26 @@ from app.database.base import Base
 
 
 def test_study_abroad_api_is_not_registered(client):
-    for method, path, payload in (
+    cases = (
         ("get", "/api/v1/study-abroad/workflows", None),
         ("get", "/api/v1/study-abroad/cases", None),
         ("post", "/api/v1/study-abroad/cases", {"workflow": "student"}),
-    ):
-        response = getattr(client, method)(path, json=payload) if payload is not None else getattr(client, method)(path)
+    )
+    for method, path, payload in cases:
+        request = getattr(client, method)
+        response = (
+            request(path, json=payload)
+            if payload is not None
+            else request(path)
+        )
         assert response.status_code == 404, response.text
 
 
 def test_study_abroad_models_are_not_registered():
-    forbidden = {
+    deferred_tables = {
         "study_cases",
         "study_case_documents",
         "study_research_reports",
         "study_universities",
     }
-    assert forbidden.isdisjoint(Base.metadata.tables)
+    assert deferred_tables.isdisjoint(Base.metadata.tables)

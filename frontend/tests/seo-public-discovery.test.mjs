@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import test from "node:test";
 
 const source = (path) => readFileSync(
@@ -200,4 +200,17 @@ test("Aqlyra AI identity is unambiguous and matches visible public copy", () => 
   assert.match(homepage, /document RAG workspace with private knowledge retrieval/);
   assert.doesNotMatch(homepage, /alternateName: \["Aqlyra",/);
   assert.doesNotMatch(about, /alternateName: \["Aqlyra",/);
+});
+
+test("Study Abroad pages and same-origin API proxy are absent from the Core frontend", () => {
+  assert.equal(
+    existsSync(new URL("../src/app/study-abroad/page.tsx", import.meta.url)),
+    false,
+  );
+  assert.equal(
+    existsSync(new URL("../src/app/api/study-abroad/[...path]/route.ts", import.meta.url)),
+    false,
+  );
+  assert.ok(!source("src/components/marketing/public-home.tsx").includes("Study Abroad"));
+  assert.ok(!source("src/app/about/page.tsx").includes("Study Abroad"));
 });
