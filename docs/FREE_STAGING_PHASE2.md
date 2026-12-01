@@ -1,6 +1,6 @@
 # Phase 2 free-only staging — disposable CI acceptance
 
-**Project:** Aqlyra RAG AI, GitHub [scoped core PR #36](https://github.com/naim-munshi/aqlyra-rag-ai/pull/36).
+**Project:** Aqlyra RAG AI, GitHub [release integration PR #36](https://github.com/naim-munshi/aqlyra-rag-ai/pull/36).
 **Study Abroad is included.** Preserve its owner-scoped API, models, original migrations, frontend, tests and E2E alongside README, FastAPI, Next.js,
 PostgreSQL/pgvector, Redis, private uploads and all RAG/identity behavior.
 
