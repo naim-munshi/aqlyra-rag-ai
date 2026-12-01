@@ -257,11 +257,11 @@ jobs:
           # cascade deletes. This schema has all expected columns/keys/indexes,
           # so ON DELETE behavior is the compatibility property under test.
           createdb --host localhost --username postgres aqlyra_rag_ai_refresh_incompatible
-          psql --host localhost --username postgres --dbname aqlyra_rag_ai_refresh_incompatible --set ON_ERROR_STOP=1 \\
+          psql --host localhost --username postgres --dbname aqlyra_rag_ai_refresh_incompatible --set ON_ERROR_STOP=1 \
             --command "CREATE EXTENSION IF NOT EXISTS vector"
           incompatible_url="postgresql+psycopg://postgres:postgres@localhost:5432/aqlyra_rag_ai_refresh_incompatible"
           DATABASE_URL="$incompatible_url" alembic upgrade f6a9b2c4d8e1
-          psql --host localhost --username postgres --dbname aqlyra_rag_ai_refresh_incompatible --set ON_ERROR_STOP=1 \\
+          psql --host localhost --username postgres --dbname aqlyra_rag_ai_refresh_incompatible --set ON_ERROR_STOP=1 \
             --command "DROP TABLE IF EXISTS public.refresh_sessions"
           psql --host localhost --username postgres --dbname aqlyra_rag_ai_refresh_incompatible --set ON_ERROR_STOP=1 <<'SQL'
           CREATE TABLE refresh_sessions (
@@ -286,7 +286,7 @@ jobs:
             echo "FAIL: incompatible refresh-session FK was accepted"
             exit 1
           fi
-          incompatible_revision="$(psql --host localhost --username postgres --dbname aqlyra_rag_ai_refresh_incompatible --tuples-only --no-align --command \\
+          incompatible_revision="$(psql --host localhost --username postgres --dbname aqlyra_rag_ai_refresh_incompatible --tuples-only --no-align --command \
             "SELECT version_num FROM alembic_version")"
           test "$incompatible_revision" = "f6a9b2c4d8e1"
           echo "PASS: existing refresh_sessions with ON DELETE NO ACTION is rejected"
