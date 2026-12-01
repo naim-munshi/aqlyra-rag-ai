@@ -253,6 +253,42 @@ jobs:
           test "$bridge_contract" = "t"
           echo "PASS: f6 legacy database missing refresh_sessions is repaired by forward-only compatibility bridge"
 
+          # Reject a pre-existing refresh_sessions table whose user FK does not
+          # cascade deletes. This schema has all expected columns/keys/indexes,
+          # so ON DELETE behavior is the compatibility property under test.
+          createdb --host localhost --username postgres aqlyra_rag_ai_refresh_incompatible
+          psql --host localhost --username postgres --dbname aqlyra_rag_ai_refresh_incompatible --set ON_ERROR_STOP=1 \\
+            --command "CREATE EXTENSION IF NOT EXISTS vector"
+          incompatible_url="postgresql+psycopg://postgres:postgres@localhost:5432/aqlyra_rag_ai_refresh_incompatible"
+          DATABASE_URL="$incompatible_url" alembic upgrade f6a9b2c4d8e1
+          psql --host localhost --username postgres --dbname aqlyra_rag_ai_refresh_incompatible --set ON_ERROR_STOP=1 <<'SQL'
+          CREATE TABLE refresh_sessions (
+            session_id varchar(36) NOT NULL,
+            generation integer NOT NULL,
+            user_id varchar NOT NULL,
+            jti_hash varchar(64) NOT NULL,
+            issued_at timestamp without time zone NOT NULL,
+            expires_at timestamp without time zone NOT NULL,
+            consumed_at timestamp without time zone,
+            revoked_at timestamp without time zone,
+            CONSTRAINT refresh_sessions_pkey PRIMARY KEY (session_id, generation),
+            CONSTRAINT uq_refresh_sessions_jti_hash UNIQUE (jti_hash),
+            CONSTRAINT fk_refresh_sessions_user_id FOREIGN KEY (user_id)
+              REFERENCES users(id) ON DELETE NO ACTION
+          );
+          CREATE INDEX ix_refresh_sessions_user_id ON refresh_sessions (user_id);
+          CREATE INDEX ix_refresh_sessions_user_expires ON refresh_sessions (user_id, expires_at);
+          SQL
+
+          if DATABASE_URL="$incompatible_url" alembic upgrade head >/tmp/aqlyra-incompatible-refresh-migration.log 2>&1; then
+            echo "FAIL: incompatible refresh-session FK was accepted"
+            exit 1
+          fi
+          incompatible_revision="$(psql --host localhost --username postgres --dbname aqlyra_rag_ai_refresh_incompatible --tuples-only --no-align --command \\
+            "SELECT version_num FROM alembic_version")"
+          test "$incompatible_revision" = "f6a9b2c4d8e1"
+          echo "PASS: existing refresh_sessions with ON DELETE NO ACTION is rejected"
+
 
 
       - name: Run research-agent golden evaluation gates
