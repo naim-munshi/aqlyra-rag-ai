@@ -7,7 +7,7 @@ name: Render Free Resource-Envelope Benchmark
 on:
   pull_request:
     branches:
-      - release/core-without-study-abroad-20261027
+      - main
     paths:
       - "scripts/ops/ephemeral_chat_load.py"
       - ".github/workflows/render-free-envelope-benchmark.yml"

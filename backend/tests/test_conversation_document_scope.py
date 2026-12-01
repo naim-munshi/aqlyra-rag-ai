@@ -1,3 +1,5 @@
+from datetime import timedelta
+
 from fastapi.testclient import TestClient
 from sqlalchemy import select
 from sqlalchemy.orm import Session
@@ -48,10 +50,11 @@ def create_document(
     user: User,
     suffix: str,
     status: str = "ready",
+    original_filename: str | None = None,
 ) -> Document:
     document = Document(
         user_id=str(user.id),
-        original_filename=f"{suffix}.txt",
+        original_filename=original_filename or f"{suffix}.txt",
         stored_filename=f"{suffix}.txt",
         storage_path=f"tests/{suffix}.txt",
         content_type="text/plain",
@@ -742,3 +745,58 @@ def test_knowledge_scope_rejects_document_51(
         db_session,
         conversation_id=conversation_id,
     ) == stored_scope
+
+def test_existing_knowledge_scope_uses_newer_ready_same_name_revision(
+    client: TestClient,
+    db_session: Session,
+    monkeypatch,
+) -> None:
+    user = create_user(db_session, suffix="scope-revision-owner")
+    previous = create_document(
+        db_session,
+        user=user,
+        suffix="policy-v1",
+        original_filename="current-policy.md",
+    )
+    revised = create_document(
+        db_session,
+        user=user,
+        suffix="policy-v2",
+        original_filename="current-policy.md",
+    )
+    revised.created_at = previous.created_at + timedelta(seconds=1)
+    db_session.commit()
+    db_session.refresh(revised)
+
+    authenticate_as(user)
+    conversation_id = create_knowledge_conversation(client)
+    db_session.add(ConversationDocument(
+        conversation_id=conversation_id,
+        document_id=previous.id,
+    ))
+    db_session.commit()
+
+    captured: list[tuple[str, ...]] = []
+
+    def execute(**kwargs):
+        captured.append(tuple(kwargs["document_ids"]))
+        return fake_result()
+
+    monkeypatch.setattr(conversations_api, "execute_chat_turn", execute)
+    response = client.post(
+        f"/api/v1/conversations/{conversation_id}/messages",
+        json={
+            "content": "Use the latest policy.",
+            "document_ids": [],
+        },
+    )
+
+    assert response.status_code == 200, response.text
+    assert captured[-1] == (revised.id,)
+    # Old metadata and chunks remain available for history/recovery.
+    assert db_session.get(Document, previous.id) is not None
+    assert db_session.get(Document, previous.id).status == "ready"
+    assert revised.id in get_scope_ids(
+        db_session,
+        conversation_id=conversation_id,
+    )

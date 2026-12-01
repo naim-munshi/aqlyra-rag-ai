@@ -1,4 +1,5 @@
 import json
+import re
 
 from pydantic import ValidationError
 from sqlalchemy import select
@@ -28,6 +29,70 @@ from app.services.social_turn_policy import is_low_information_social_turn
 
 
 MIN_AUTO_MEMORY_CONFIDENCE = 0.75
+_MEMORY_CONTEXT_MAX_ITEMS = 12
+_MEMORY_CONTEXT_MAX_BYTES = 8_192
+_MEMORY_CONTEXT_MAX_ITEM_BYTES = 2_048
+_MEMORY_CONTEXT_STOP_WORDS = frozenset({
+    "the", "and", "for", "with", "from", "that", "this", "these", "those",
+    "you", "your", "yours", "our", "ours", "they", "them", "their",
+    "i", "me", "my", "mine", "we", "us", "it", "its", "he", "she",
+    "his", "her", "a", "an", "to", "of", "in", "on", "at", "by",
+    "as", "is", "am", "are", "was", "were", "be", "been", "being",
+    "do", "does", "did", "have", "has", "had", "can", "could",
+    "would", "should", "will", "may", "might", "must", "not", "no",
+    "yes", "or", "but", "if", "then", "than", "when", "where",
+    "what", "which", "who", "why", "how", "now", "still", "just",
+    "instead", "over", "under", "about", "into", "out", "up", "down",
+})
+
+
+def _memory_relevance_terms(value: str) -> set[str]:
+    tokens = re.findall(
+        r"[^\\W_]{3,}|[\\u3040-\\u30ff\\u3400-\\u9fff]{2,}",
+        value.casefold(),
+    )
+    return {
+        token
+        for token in tokens
+        if token not in _MEMORY_CONTEXT_STOP_WORDS
+    }
+
+
+def _relevant_memory_context(
+    *,
+    memories: list[Memory],
+    user_message: str,
+) -> list[dict[str, str]]:
+    """Select locally relevant memories within strict provider-input budgets."""
+    query_terms = _memory_relevance_terms(user_message)
+    if not query_terms:
+        return []
+
+    ranked: list[tuple[int, int, Memory]] = []
+    for index, memory in enumerate(memories):
+        overlap = len(query_terms & _memory_relevance_terms(memory.content))
+        if overlap:
+            ranked.append((-overlap, index, memory))
+    ranked.sort(key=lambda item: (item[0], item[1]))
+
+    selected: list[dict[str, str]] = []
+    for _, _, memory in ranked:
+        if len(selected) >= _MEMORY_CONTEXT_MAX_ITEMS:
+            break
+        if len(memory.content.encode("utf-8")) > _MEMORY_CONTEXT_MAX_ITEM_BYTES:
+            continue
+        candidate = selected + [{
+            "kind": memory.kind,
+            "content": memory.content,
+        }]
+        encoded = json.dumps(
+            candidate,
+            ensure_ascii=False,
+            separators=(",", ":"),
+        ).encode("utf-8")
+        if len(encoded) <= _MEMORY_CONTEXT_MAX_BYTES:
+            selected.append(candidate[-1])
+    return selected
 
 
 _MEMORY_EXTRACTION_INSTRUCTIONS = """
@@ -352,13 +417,10 @@ def extract_memories_for_message(
         ).all()
     )
     extraction_input = {
-        "CURRENT_ACTIVE_MEMORIES": [
-            {
-                "kind": memory.kind,
-                "content": memory.content,
-            }
-            for memory in active_memories
-        ],
+        "CURRENT_ACTIVE_MEMORIES": _relevant_memory_context(
+            memories=active_memories,
+            user_message=source_message.content,
+        ),
         "USER_MESSAGE": source_message.content,
     }
 

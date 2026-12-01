@@ -84,7 +84,7 @@ def _pg_dump_environment(database_url: str) -> dict[str, str]:
         raise BackupRefused("The backup database port is invalid")
 
     allowed_query = {
-        "sslmode", "channel_binding", "connect_timeout",
+        "sslmode", "sslrootcert", "channel_binding", "connect_timeout",
         "application_name", "target_session_attrs", "options",
     }
     if set(query) - allowed_query:
@@ -92,9 +92,14 @@ def _pg_dump_environment(database_url: str) -> dict[str, str]:
     if any(len(values) != 1 or not values[0] for values in query.values()):
         raise BackupRefused("The backup database URL has duplicate or empty options")
 
-    sslmode = query.get("sslmode", ["require"])[0]
-    if sslmode not in {"require", "verify-ca", "verify-full"}:
-        raise BackupRefused("The backup database connection must require TLS")
+    sslmode = query.get("sslmode", ["verify-full"])[0]
+    if sslmode != "verify-full":
+        raise BackupRefused("The backup database connection must verify the server certificate and hostname")
+    sslrootcert = query.get("sslrootcert", ["system"])[0]
+    if (sslrootcert != "system" and not sslrootcert.startswith("/")) or len(sslrootcert) > 4096:
+        raise BackupRefused("The backup database root CA must be system trust or an absolute path")
+    if any(ord(char) < 32 or ord(char) == 127 for char in sslrootcert):
+        raise BackupRefused("The backup database root CA path is invalid")
 
     environment = {
         "PGHOST": host,
@@ -103,6 +108,7 @@ def _pg_dump_environment(database_url: str) -> dict[str, str]:
         "PGPASSWORD": password,
         "PGDATABASE": database,
         "PGSSLMODE": sslmode,
+        "PGSSLROOTCERT": sslrootcert,
     }
     option_map = {
         "channel_binding": "PGCHANNELBINDING",
@@ -141,6 +147,7 @@ def _psycopg_connection_kwargs(database_url: str) -> dict[str, object]:
         "PGPASSWORD": "password",
         "PGDATABASE": "dbname",
         "PGSSLMODE": "sslmode",
+        "PGSSLROOTCERT": "sslrootcert",
         "PGCHANNELBINDING": "channel_binding",
         "PGCONNECT_TIMEOUT": "connect_timeout",
         "PGAPPNAME": "application_name",

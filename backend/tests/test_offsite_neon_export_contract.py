@@ -115,7 +115,7 @@ def test_object_reader_rejects_checksum_drift():
 def test_pg_dump_url_is_split_into_libpq_variables_not_database_argument():
     database_url = (
         "postgresql://backup%40role:p%40ss%3Aword@ep-aqlyra.neon.tech:5432/"
-        "aqlyra%2Dprod?sslmode=require&channel_binding=require&connect_timeout=11"
+        "aqlyra%2Dprod?sslmode=verify-full&sslrootcert=system&channel_binding=require&connect_timeout=11"
     )
     environment = backup._pg_dump_environment(database_url)
     assert environment == {
@@ -124,7 +124,8 @@ def test_pg_dump_url_is_split_into_libpq_variables_not_database_argument():
         "PGUSER": "backup@role",
         "PGPASSWORD": "p@ss:word",
         "PGDATABASE": "aqlyra-prod",
-        "PGSSLMODE": "require",
+        "PGSSLMODE": "verify-full",
+        "PGSSLROOTCERT": "system",
         "PGCHANNELBINDING": "require",
         "PGCONNECT_TIMEOUT": "11",
     }
@@ -134,6 +135,9 @@ def test_pg_dump_url_is_split_into_libpq_variables_not_database_argument():
 @pytest.mark.parametrize("database_url", [
     "postgresql://backup:secret@db.example.test/aqlyra?sslmode=disable",
     "postgresql://backup:secret@db.example.test/aqlyra?sslmode=prefer",
+    "postgresql://backup:secret@db.example.test/aqlyra?sslmode=require",
+    "postgresql://backup:secret@db.example.test/aqlyra?sslmode=verify-ca",
+    "postgresql://backup:secret@db.example.test/aqlyra?sslmode=verify-full&sslrootcert=relative.pem",
     "postgresql://backup:secret@db.example.test/aqlyra?unknown=1",
     "postgresql://backup:secret@db.example.test/aqlyra?sslmode=require&sslmode=disable",
     "https://db.example.test/aqlyra",
@@ -152,7 +156,7 @@ def test_pg_dump_docker_invocation_never_places_database_url_in_argv_or_containe
 
     database_url = (
         "postgresql://backup:secret@ep-aqlyra.neon.tech:5432/aqlyra"
-        "?sslmode=require&channel_binding=require"
+        "?sslmode=verify-full&sslrootcert=system&channel_binding=require"
     )
     monkeypatch.setenv("AQ_NEON_DATABASE_URL", database_url)
     monkeypatch.setenv("AQ_PG18_IMAGE", "postgres:18@sha256:" + ("a" * 64))
@@ -171,6 +175,8 @@ def test_pg_dump_docker_invocation_never_places_database_url_in_argv_or_containe
     assert "AQ_NEON_DATABASE_URL" not in docker_environment
     assert docker_environment["PGDATABASE"] == "aqlyra"
     assert docker_environment["PGPASSWORD"] == "secret"
+    assert docker_environment["PGSSLMODE"] == "verify-full"
+    assert docker_environment["PGSSLROOTCERT"] == "system"
     assert "-e" in command
     assert command[command.index("-e") + 1] == "PGCHANNELBINDING"
     encrypt.assert_called_once()
@@ -205,7 +211,7 @@ def test_optional_empty_offsite_endpoint_defaults_to_aws_s3(monkeypatch):
 def test_inventory_connection_uses_validated_tls_dsn_and_bounded_timeout():
     database_url = (
         "postgresql://backup%40role:p%40ss%3Aword@ep-aqlyra.neon.tech:5432/"
-        "aqlyra%2Dprod?sslmode=verify-full&channel_binding=require&connect_timeout=11"
+        "aqlyra%2Dprod?sslmode=verify-full&sslrootcert=system&channel_binding=require&connect_timeout=11"
     )
     kwargs = backup._psycopg_connection_kwargs(database_url)
     assert kwargs == {
@@ -215,6 +221,7 @@ def test_inventory_connection_uses_validated_tls_dsn_and_bounded_timeout():
         "password": "p@ss:word",
         "dbname": "aqlyra-prod",
         "sslmode": "verify-full",
+        "sslrootcert": "system",
         "channel_binding": "require",
         "connect_timeout": 11,
     }
@@ -225,3 +232,10 @@ def test_inventory_connection_refuses_dsn_without_secure_tls():
         backup._psycopg_connection_kwargs(
             "postgresql://backup:secret@db.example.test/aqlyra?sslmode=disable"
         )
+
+def test_pg_dump_defaults_to_hostname_verified_system_ca():
+    environment = backup._pg_dump_environment(
+        "postgresql://backup:secret@db.example.test/aqlyra"
+    )
+    assert environment["PGSSLMODE"] == "verify-full"
+    assert environment["PGSSLROOTCERT"] == "system"
