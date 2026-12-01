@@ -26,8 +26,8 @@
 
 ## Release controls and current gates
 
-- Candidate branch: `release/core-without-study-abroad-20261027`; PR #36 targets protected `main`.
+- Deployment-linked candidate branch: `release/core-without-study-abroad-20261027`; its name is historical and does **not** describe current scope. Study Abroad is included. Do not rename this branch without coordinating the existing Render branch linkage.
 - Require all 11 configured check contexts to pass on the exact final head, plus an independent review and resolved review threads.
-- The active `aqlyra-main-production-gate` was last read with `required_approving_review_count=0` and `require_last_push_approval=false`; those settings do not yet enforce independent approval/latest-push approval.
+- The active `aqlyra-main-production-gate` must require one independent approval and approval of the latest push; verify the saved ruleset after the repository administrator updates it.
 - Live staging with backend, frontend, Postgres/pgvector, Redis, real HTTPS/providers, two-account acceptance and tested off-host backup/restore remains a separate release gate.
 - No ruleset bypass, production deploy, database mutation or merge is implied by this branch work.

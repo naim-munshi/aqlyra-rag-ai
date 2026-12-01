@@ -10,7 +10,7 @@ const production = "https://aqlyra-ai.vercel.app";
 test("only non-account pages are discoverable in sitemap", () => {
   const sitemap = source("src/app/sitemap.ts");
   assert.match(sitemap, /\["\/", "\/about", "\/how-it-works", "\/rag-evaluation", "\/help"\]/);
-  for (const privatePath of ["/api", "/admin", "/guest", "/login",
+  for (const privatePath of ["/api", "/study-abroad", "/admin", "/guest", "/login",
     "/register", "/artifacts", "/web", "/agent"]) {
     assert.ok(!sitemap.includes('"' + privatePath + '"'),
       privatePath + " must not appear in the public sitemap");
@@ -57,6 +57,7 @@ test("Aqlyra public product page is real indexable content, no login or fake out
   assert.ok(!about.includes('href="/demo"'));
   assert.ok(about.includes('href="/register"'));
   assert.ok(about.includes("Study Abroad planning"));
+  assert.ok(about.includes("planning assistance, not admission or visa decisions"));
   const login = source("src/app/login/page.tsx");
   assert.ok(login.includes('href="/about"'));
   const home = source("src/app/page.tsx");
@@ -72,7 +73,7 @@ test("Vercel preview URLs cannot compete with canonical production SEO", () => {
 });
 
 test("private application entrypoints never opt into public search indexing", () => {
-  for (const route of ["login", "register", "web", "agent/browser"]) {
+  for (const route of ["login", "register", "study-abroad", "web", "agent/browser"]) {
     const page = source("src/app/" + route + "/page.tsx");
     assert.ok(!page.includes("robots: { index: true"),
       "Do not index the private " + route + " route");

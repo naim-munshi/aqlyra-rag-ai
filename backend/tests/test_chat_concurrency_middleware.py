@@ -93,6 +93,7 @@ def test_gate_covers_streaming_chat_but_skips_other_routes():
             ("/api/v1/conversations/id/messages", "POST"),
             ("/api/v1/conversations/id/messages/stream", "POST"),
             ("/api/v1/conversations/id/messages", "GET"),
+            ("/api/v1/study-abroad/cases/id/research", "POST"),
             ("/api/v1/projects", "POST"),
             ("/api/v1/conversations/id/messages/stream/extra", "POST"),
         ):

@@ -7,7 +7,7 @@
 **Repository:** `naim-munshi/aqlyra-rag-ai` only. This is the **full-stack**
 application, not the separate `aqlyrax` Vercel portfolio demonstration.
 
-**Source candidate:** `release/core-without-study-abroad-20261027`, integrated from the reviewed core and retained Study Abroad feature work. The Study Abroad feature is retained on this release branch. The reviewed core requires GitHub Ruleset approval and staging acceptance. Production is **not** live until all external
+**Source candidate:** `release/core-without-study-abroad-20261027`, integrated from the reviewed core and retained Study Abroad feature work. The branch name is historical: this branch is deployment-linked to the existing Render service, and the current release scope explicitly includes Study Abroad. Do not rename it without coordinating that service linkage. The reviewed core requires GitHub Ruleset approval and staging acceptance. Production is **not** live until all external
 acceptance gates below are verified on the exact release commit.
 
 ## What the automated checks have established
