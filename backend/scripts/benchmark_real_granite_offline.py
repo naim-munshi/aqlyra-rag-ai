@@ -95,7 +95,7 @@ def main():
     scores = query_embeddings @ passage_embeddings.T
     metrics = {}
     samples = []
-    for k in (1, 3, 5):
+    for k in (1, 3, 5, 10):
         hit_sum = precision_sum = recall_sum = reciprocal_sum = 0.0
         for idx, relevant in enumerate(labels):
             ranking = np.argsort(-scores[idx], kind="stable").tolist()[:k]
@@ -111,6 +111,71 @@ def main():
             "recall": recall_sum / n,
             "mrr": reciprocal_sum / n,
         }
+    # Warm up once, then measure single-query CPU retrieval. This is a
+    # synthetic offline dense-cosine probe, not PostgreSQL, hybrid RAG or
+    # end-to-end answer-generation latency.
+    model.encode(
+        [spec["cases"][0]["query"]],
+        batch_size=1,
+        convert_to_numpy=True,
+        normalize_embeddings=True,
+        show_progress_bar=False,
+    )
+    latency_samples = []
+    for repeat in range(3):
+        for case in spec["cases"]:
+            request_started = time.perf_counter()
+            query_started = time.perf_counter()
+            query_embedding = model.encode(
+                [case["query"]],
+                batch_size=1,
+                convert_to_numpy=True,
+                normalize_embeddings=True,
+                show_progress_bar=False,
+            )[0]
+            embedding_ms = (time.perf_counter() - query_started) * 1000.0
+
+            search_started = time.perf_counter()
+            query_scores = query_embedding @ passage_embeddings.T
+            top_k_indices = np.argsort(-query_scores, kind="stable")[:10]
+            # Materialize the top-10 chunk IDs inside the timed retrieval path.
+            top_k_chunk_ids = [chunks[index].id for index in top_k_indices]
+            search_ms = (time.perf_counter() - search_started) * 1000.0
+            total_ms = (time.perf_counter() - request_started) * 1000.0
+            if len(top_k_chunk_ids) != min(10, len(chunks)):
+                raise RuntimeError("Dense retrieval did not return the expected top-10 depth")
+            latency_samples.append({
+                "query_id": case["query_id"],
+                "repeat": repeat + 1,
+                "embedding_ms": round(embedding_ms, 3),
+                "dense_cosine_top10_ms": round(search_ms, 3),
+                "total_retrieval_ms": round(total_ms, 3),
+            })
+
+    def percentile(values, fraction):
+        return round(float(np.percentile(np.asarray(values, dtype=np.float64), fraction)), 3)
+
+    latency = {
+        "scope": "CPU offline single-query embedding plus dense cosine top-10 ranking",
+        "not_measured": [
+            "PostgreSQL or pgvector",
+            "lexical or hybrid retrieval",
+            "reranking or query rewriting",
+            "LLM generation or full RAG response",
+            "production network/provider latency",
+        ],
+        "warmup_queries": 1,
+        "repeats_per_query": 3,
+        "samples": len(latency_samples),
+        "embedding_p50_ms": percentile([row["embedding_ms"] for row in latency_samples], 50),
+        "embedding_p95_ms": percentile([row["embedding_ms"] for row in latency_samples], 95),
+        "dense_cosine_top10_p50_ms": percentile([row["dense_cosine_top10_ms"] for row in latency_samples], 50),
+        "dense_cosine_top10_p95_ms": percentile([row["dense_cosine_top10_ms"] for row in latency_samples], 95),
+        "total_retrieval_p50_ms": percentile([row["total_retrieval_ms"] for row in latency_samples], 50),
+        "total_retrieval_p95_ms": percentile([row["total_retrieval_ms"] for row in latency_samples], 95),
+        "samples_detail": latency_samples,
+    }
+
     for idx, case in enumerate(spec["cases"]):
         top = np.argsort(-scores[idx], kind="stable").tolist()[:5]
         samples.append({
@@ -133,6 +198,7 @@ def main():
         "sha256_corpus": digests,
         "encode_seconds_ci_cpu": round(encode_seconds, 3),
         "metrics": metrics,
+        "offline_retrieval_latency": latency,
         "per_query": samples,
         "limitations": [
             "Synthetic English labels only; no multilingual quality claim.",
