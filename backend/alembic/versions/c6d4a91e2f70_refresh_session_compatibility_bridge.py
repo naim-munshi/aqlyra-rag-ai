@@ -85,6 +85,7 @@ def upgrade() -> None:
         item.get("constrained_columns") == ["user_id"]
         and item.get("referred_table") == "users"
         and item.get("referred_columns") == ["id"]
+        and (item.get("options") or {}).get("ondelete") == "CASCADE"
         for item in foreign_keys
     ):
         raise RuntimeError("Existing refresh_sessions user ownership FK is missing")
