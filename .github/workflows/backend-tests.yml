@@ -126,6 +126,7 @@ jobs:
           alembic current
 
       - name: Verify core-only migration semantics (fresh and legacy databases)
+        working-directory: backend
         env:
           PGPASSWORD: postgres
         run: |
