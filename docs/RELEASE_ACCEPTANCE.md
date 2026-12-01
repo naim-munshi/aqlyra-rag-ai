@@ -32,19 +32,23 @@ python3 scripts/ops/release_gate.py --json
 ```
 
 The release script verifies that (1) `main` reports protected,
-(2) an **active enforced ruleset targeting main** requires PR review,
-all 11 expected job check contexts, and non-fast-forward/deletion
+(2) an **active enforced default-branch ruleset** requires at least one
+independent approval, approval of the latest reviewable push, stale-review
+dismissal, resolved review conversations, no bypass actors, all 11 exact job
+check contexts with strict head checks, and non-fast-forward/deletion
 restrictions, and (3) the latest attempts of all seven required workflows
 passed against the **exact** current release branch HEAD. It does
 not deploy or approve production, and always reports
 `production_approved=false`.
 
 Follow [the exact main-branch Ruleset setup](GITHUB_RULESET.md) first.
-The owner must edit the existing [GitHub Ruleset](https://github.com/naim-munshi/aqlyra-rag-ai/settings/rules)
-to require one independent approving review and approval of the latest push,
-dismiss stale reviews, resolve review threads, preserve all required checks,
-restrict deletions/force pushes and verify enforcement (including no bypass). A green GitHub workflow
-named "Merge Gate" **does not** protect an unprotected branch.
+The owner has saved and API-verified one required approving review. The live
+ruleset readback still reports `require_last_push_approval=false`; enable
+**Require approval of the most recent reviewable push** in the existing
+[GitHub Ruleset](https://github.com/naim-munshi/aqlyra-rag-ai/settings/rules)
+before merge. Keep stale-review dismissal, review-thread resolution, all
+required checks, deletion/force-push restrictions and the empty bypass list.
+A green GitHub workflow named "Merge Gate" **does not** replace these controls.
 
 ## Production readiness: mandatory external checks
 
