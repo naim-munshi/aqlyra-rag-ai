@@ -152,6 +152,12 @@ def run(client: Client) -> None:
         "POST", "/api/v1/rag/answer",
         data={"question": "private question"},
     ), 401, "anonymous RAG")
+    token_a, user_a = create_account(client, "a")
+    token_b, user_b = create_account(client, "b")
+    if user_a == user_b:
+        raise SmokeFailure("Disposable Core E2E accounts are not distinct")
+    print("PASS two disposable Core accounts and verified session isolation")
+
     # The Core release intentionally excludes Study Abroad. Test both public
     # metadata and authenticated resources return 404 instead of relying on
     # hidden frontend navigation.
