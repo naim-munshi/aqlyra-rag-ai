@@ -16,7 +16,7 @@ jobs:
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 75
     env:
-      BACKEND_ENV_FILE: ./backend/.env.example
+      BACKEND_ENV_FILE: ./backend/.env.e2e
       APP_DOMAIN: http://localhost
       CADDY_EMAIL: ci@example.invalid
       DOCKER_BUILDKIT: "1"
@@ -92,6 +92,135 @@ jobs:
           done
           test "$ready" -eq 1
 
+      - name: Prepare isolated E2E-only backend settings
+        run: |
+          set -Eeuo pipefail
+          cp backend/.env.example backend/.env.e2e
+          sed -i 's/^EMAIL_VERIFICATION_REQUIRED=true$/EMAIL_VERIFICATION_REQUIRED=false/' backend/.env.e2e
+          grep -q '^EMAIL_VERIFICATION_REQUIRED=false
+        run: |
+          set -Eeuo pipefail
+          ready=0
+          for attempt in $(seq 1 60); do
+            if python3 scripts/ops/staging_smoke.py \
+              --base-url http://localhost \
+              --allow-http-loopback; then
+              ready=1
+              break
+            fi
+            sleep 4
+          done
+          test "$ready" -eq 1
+
+      - name: Reject cross-site authentication requests through Caddy
+        run: |
+          set -Eeuo pipefail
+          status="$(curl --silent --show-error \
+            --output /dev/null \
+            --write-out '%{http_code}' \
+            --request POST \
+            --header 'Content-Type: application/json' \
+            --header 'Origin: https://attacker.invalid' \
+            --header 'Sec-Fetch-Site: cross-site' \
+            --data '{"email":"attacker@example.invalid","password":"invalid"}' \
+            http://localhost/api/auth/login)"
+          if [ "$status" != "403" ]; then
+            echo "FAIL: cross-origin mutation was not rejected (HTTP $status)"
+            exit 1
+          fi
+          echo "PASS: cross-origin mutation rejected"
+
+      - name: Seed disposable verified E2E identities
+        env:
+          E2E_RUN_ID: ${{ github.run_id }}
+        run: |
+          set -Eeuo pipefail
+          suffix="${E2E_RUN_ID: -8}"
+          export E2E_USER_A="aqe2e${suffix}a"
+          export E2E_USER_B="aqe2e${suffix}b"
+          export E2E_EMAIL_A="${E2E_USER_A}@example.com"
+          export E2E_EMAIL_B="${E2E_USER_B}@example.com"
+          export E2E_PASSWORD_A="Aqlyra-E2E-${E2E_RUN_ID}-a!"
+          export E2E_PASSWORD_B="Aqlyra-E2E-${E2E_RUN_ID}-b!"
+          docker compose \
+            --env-file backend/.env.example \
+            --profile production \
+            exec -T \
+            -e "E2E_USER_A=${E2E_USER_A}" -e "E2E_USER_B=${E2E_USER_B}" \
+            -e "E2E_EMAIL_A=${E2E_EMAIL_A}" -e "E2E_EMAIL_B=${E2E_EMAIL_B}" \
+            -e "E2E_PASSWORD_A=${E2E_PASSWORD_A}" -e "E2E_PASSWORD_B=${E2E_PASSWORD_B}" \
+            backend python - <<'PY'
+          import os
+          from app.database.connection import SessionLocal
+          from app.schemas.user import UserCreate
+          from app.services.user_service import create_user
+
+          with SessionLocal() as db:
+              for suffix in ("A", "B"):
+                  create_user(
+                      db,
+                      UserCreate(
+                          username=os.environ[f"E2E_USER_{suffix}"],
+                          email=os.environ[f"E2E_EMAIL_{suffix}"],
+                          password=os.environ[f"E2E_PASSWORD_{suffix}"],
+                      ),
+                      email_verified=True,
+                  )
+          print("PASS: two disposable, verified E2E identities seeded")
+          PY
+
+      - name: Exercise frontend-to-backend auth, refresh rotation and tenant isolation
+        env:
+          E2E_RUN_ID: ${{ github.run_id }}
+        run: |
+          set -Eeuo pipefail
+          suffix="${E2E_RUN_ID: -8}"
+          export AQ_E2E_EMAIL_A="aqe2e${suffix}a@example.com"
+          export AQ_E2E_EMAIL_B="aqe2e${suffix}b@example.com"
+          export AQ_E2E_PASSWORD_A="Aqlyra-E2E-${E2E_RUN_ID}-a!"
+          export AQ_E2E_PASSWORD_B="Aqlyra-E2E-${E2E_RUN_ID}-b!"
+          python3 scripts/ops/staging_e2e.py --base-url http://localhost
+
+      - name: Exercise Study Abroad, document processing and grounded RAG tenant isolation
+        run: |
+          set -Eeuo pipefail
+          python3 scripts/ops/ephemeral_fullstack_e2e.py --base-url http://127.0.0.1:8000
+
+      - name: Run bounded HTTP performance probe
+        run: |
+          python3 scripts/ops/performance_probe.py \
+            --base-url http://localhost \
+            --allow-http-loopback \
+            --requests 20 \
+            --concurrency 2
+
+      - name: Rehearse database and uploads restoration in disposable CI
+        env:
+          AQ_DISPOSABLE_RESTORE_CONFIRMED: "yes"
+        run: |
+          set -Eeuo pipefail
+          bash scripts/ops/rehearse_backup_restore_ci.sh
+          python3 scripts/ops/staging_smoke.py \
+            --base-url http://localhost \
+            --allow-http-loopback
+
+      - name: Print diagnostics if the smoke fails
+        if: failure()
+        run: |
+          docker compose --env-file backend/.env.example \
+            --profile production ps || true
+          docker compose --env-file backend/.env.example \
+            --profile production logs --no-color --tail 75 \
+            postgres redis backend frontend caddy || true
+
+      - name: Remove disposable CI services without deleting volumes
+        if: always()
+        run: |
+          docker compose --env-file backend/.env.example \
+            --profile production down --remove-orphans || true
+ backend/.env.e2e
+          echo "Prepared disposable CI-only registration mode; no secrets or provider keys."
+          
       - name: Check full-stack access through real Caddy
         run: |
           set -Eeuo pipefail
