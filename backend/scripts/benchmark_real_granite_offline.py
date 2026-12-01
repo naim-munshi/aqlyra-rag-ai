@@ -209,7 +209,19 @@ def main():
     }
     args.output.parent.mkdir(parents=True, exist_ok=True)
     args.output.write_text(json.dumps(report, indent=2, ensure_ascii=False) + "\n")
-    print(json.dumps({k: report[k] for k in ("status","model","documents","chunks","queries","metrics")}, indent=2))
+    summary = {
+        key: report[key]
+        for key in ("status", "model", "documents", "chunks", "queries", "metrics")
+    }
+    summary["offline_retrieval_latency"] = {
+        key: latency[key]
+        for key in (
+            "scope", "samples", "embedding_p50_ms", "embedding_p95_ms",
+            "dense_cosine_top10_p50_ms", "dense_cosine_top10_p95_ms",
+            "total_retrieval_p50_ms", "total_retrieval_p95_ms",
+        )
+    }
+    print(json.dumps(summary, indent=2))
 
 
 if __name__ == "__main__":
