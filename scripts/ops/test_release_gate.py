@@ -96,7 +96,7 @@ class ReleaseGateTests(unittest.TestCase):
             self.main, self.release, self.runs, self.rulesets
         )
         self.assertFalse(ok)
-        self.assertTrue(any("No verified active main ruleset" in x for x in errors))
+        self.assertTrue(any("No verified active default-branch ruleset" in x for x in errors))
 
     def test_ruleset_without_required_job_or_force_push_protection_fails(self):
         self.rulesets[0]["rules"].pop(1)  # non_fast_forward
