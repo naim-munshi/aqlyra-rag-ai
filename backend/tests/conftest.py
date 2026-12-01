@@ -188,3 +188,26 @@ def client(
 
     finally:
         app.dependency_overrides.clear()
+
+
+def pytest_collection_modifyitems(items: list[pytest.Item]) -> None:
+    """Classify collected tests by their direct database/API boundary.
+
+    Tests using the shared PostgreSQL session or FastAPI TestClient are
+    integration tests. Tests that exercise isolated functions/services with
+    fakes and no database fixture are unit tests. A module that directly
+    opens the configured test SessionLocal is also integration-scoped.
+    """
+    for item in items:
+        fixture_names = set(item.fixturenames)
+        module_globals = vars(item.module)
+        uses_database_boundary = bool(
+            {"client", "db_session"} & fixture_names
+        ) or any(
+            name in module_globals
+            for name in ("SessionLocal", "TestingSessionLocal", "test_engine")
+        )
+        if uses_database_boundary:
+            item.add_marker(pytest.mark.integration)
+        else:
+            item.add_marker(pytest.mark.unit)
