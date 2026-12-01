@@ -1,6 +1,8 @@
-"""Offline regression: connection-only readiness must not claim RAG is ready.
+"""Production readiness must validate Core, not deferred optional features.
 
-No production secrets, network calls or schema mutations.
+The mock database raises for any unexpected query. This ensures readiness
+never requires Study Abroad tables or columns, while still checking refresh
+sessions, Agent Harness and pgvector core schema.
 """
 from app.config.settings import settings
 from app.api.v1 import health as health_module
@@ -22,13 +24,15 @@ class _Scalar:
 
 class _Database:
     def __init__(
-        self, revision, schema, full_schema=True, fit_columns=True,
-        refresh_sessions_ready=True, agent_tables_ready=True,
+        self,
+        revision,
+        *,
+        core_schema_ready=True,
+        refresh_sessions_ready=True,
+        agent_tables_ready=True,
     ):
         self.revision = revision
-        self.schema = schema
-        self.full_schema = full_schema
-        self.fit_columns = fit_columns
+        self.core_schema_ready = core_schema_ready
         self.refresh_sessions_ready = refresh_sessions_ready
         self.agent_tables_ready = agent_tables_ready
         self.closed = False
@@ -43,29 +47,31 @@ class _Database:
             return _Scalar(self.agent_tables_ready)
         if "refresh_sessions" in sql:
             return _Scalar(self.refresh_sessions_ready)
-        if "information_schema.columns" in sql:
-            return _Scalar(self.fit_columns)
-        if "study_cases" in sql:
-            return _Scalar(self.full_schema)
-        if "to_regclass" in sql:
-            return _Scalar(self.schema)
+        if "to_regclass('public.users')" in sql:
+            return _Scalar(self.core_schema_ready)
         if "SELECT 1" in sql:
             return _Scalar(1)
-        raise AssertionError("Unexpected SQL in readiness")
+        raise AssertionError("Unexpected SQL in Core readiness: " + sql)
 
     def close(self):
         self.closed = True
 
 
 def _prepare(
-    monkeypatch, tmp_path, *, revision, schema, full_schema=True,
-    fit_columns=True, refresh_sessions_ready=True, agent_tables_ready=True,
+    monkeypatch,
+    tmp_path,
+    *,
+    revision=EXPECTED_HEAD,
+    core_schema_ready=True,
+    refresh_sessions_ready=True,
+    agent_tables_ready=True,
 ):
     monkeypatch.setattr(settings, "APP_ENV", "production")
     monkeypatch.setattr(settings, "RATE_LIMIT_ENABLED", False)
     monkeypatch.setattr(settings, "UPLOAD_DIR", tmp_path)
     fake = _Database(
-        revision, schema, full_schema=full_schema, fit_columns=fit_columns,
+        revision,
+        core_schema_ready=core_schema_ready,
         refresh_sessions_ready=refresh_sessions_ready,
         agent_tables_ready=agent_tables_ready,
     )
@@ -74,111 +80,64 @@ def _prepare(
 
 
 def test_readiness_rejects_unmigrated_database(client, monkeypatch, tmp_path):
-    db = _prepare(monkeypatch, tmp_path, revision=None, schema=True)
+    db = _prepare(monkeypatch, tmp_path, revision=None)
     response = client.get("/api/v1/readiness")
     assert response.status_code == 503
     assert response.json() == {"detail": "Service is not ready"}
     assert db.closed
 
 
-def test_readiness_rejects_missing_pgvector_or_core_tables(
+def test_readiness_rejects_old_or_unreviewed_revision(client, monkeypatch, tmp_path):
+    for revision in ("old_revision", "d4ec2f9b7860", "0bd6703bf8a4"):
+        db = _prepare(monkeypatch, tmp_path, revision=revision)
+        response = client.get("/api/v1/readiness")
+        assert response.status_code == 503, revision
+        assert db.closed
+
+
+def test_readiness_accepts_refresh_session_head_without_optional_tables(
     client, monkeypatch, tmp_path,
 ):
-    db = _prepare(monkeypatch, tmp_path, revision=EXPECTED_HEAD, schema=False)
-    response = client.get("/api/v1/readiness")
-    assert response.status_code == 503
-    assert response.json() == {"detail": "Service is not ready"}
-    assert db.closed
-
-
-def test_readiness_requires_exact_current_schema_revision(
-    client, monkeypatch, tmp_path,
-):
-    db = _prepare(monkeypatch, tmp_path, revision="old_revision", schema=True)
-    response = client.get("/api/v1/readiness")
-    assert response.status_code == 503
-    assert db.closed
-
-
-def test_readiness_accepts_migrated_pgvector_schema(
-    client, monkeypatch, tmp_path,
-):
-    db = _prepare(monkeypatch, tmp_path, revision=EXPECTED_HEAD, schema=True)
+    db = _prepare(monkeypatch, tmp_path, revision="a1f8c6d2e904")
     response = client.get("/api/v1/readiness")
     assert response.status_code == 200
     assert response.json()["checks"]["database"] == "ready"
     assert db.closed
 
 
-def test_readiness_rejects_pre_refresh_full_head_even_with_all_tables(
+def test_readiness_accepts_agent_harness_head_without_study_schema(
     client, monkeypatch, tmp_path,
 ):
-    db = _prepare(
-        monkeypatch, tmp_path, revision="d4ec2f9b7860",
-        schema=True, full_schema=True,
-    )
+    db = _prepare(monkeypatch, tmp_path, revision=EXPECTED_HEAD)
     response = client.get("/api/v1/readiness")
-    assert response.status_code == 503
-    assert response.json() == {"detail": "Service is not ready"}
+    assert response.status_code == 200
+    assert response.json()["checks"]["database"] == "ready"
     assert db.closed
 
-def test_readiness_rejects_refresh_head_with_missing_study_table(
-    client, monkeypatch, tmp_path,
-):
-    db = _prepare(
-        monkeypatch, tmp_path, revision=EXPECTED_HEAD,
-        schema=True, full_schema=False,
-    )
+
+def test_readiness_rejects_missing_core_schema(client, monkeypatch, tmp_path):
+    db = _prepare(monkeypatch, tmp_path, core_schema_ready=False)
     response = client.get("/api/v1/readiness")
     assert response.status_code == 503
     assert response.json() == {"detail": "Service is not ready"}
     assert db.closed
 
 
-def test_readiness_rejects_study_fit_head_before_refresh_sessions(
+def test_readiness_rejects_missing_refresh_session_schema(
     client, monkeypatch, tmp_path,
 ):
-    db = _prepare(
-        monkeypatch, tmp_path, revision="0bd6703bf8a4",
-        schema=True, full_schema=True, fit_columns=True,
-    )
-    response = client.get("/api/v1/readiness")
-    assert response.status_code == 503
-    assert response.json() == {"detail": "Service is not ready"}
-    assert db.closed
-
-def test_readiness_rejects_missing_study_fit_columns(
-    client, monkeypatch, tmp_path,
-):
-    db = _prepare(
-        monkeypatch, tmp_path, revision=EXPECTED_HEAD,
-        schema=True, full_schema=True, fit_columns=False,
-    )
+    db = _prepare(monkeypatch, tmp_path, refresh_sessions_ready=False)
     response = client.get("/api/v1/readiness")
     assert response.status_code == 503
     assert response.json() == {"detail": "Service is not ready"}
     assert db.closed
 
 
-def test_readiness_rejects_refresh_head_without_study_tables(
+def test_readiness_rejects_missing_agent_harness_schema(
     client, monkeypatch, tmp_path,
 ):
     db = _prepare(
-        monkeypatch, tmp_path, revision=EXPECTED_HEAD,
-        schema=True, full_schema=False, fit_columns=True,
-    )
-    response = client.get("/api/v1/readiness")
-    assert response.status_code == 503
-    assert db.closed
-
-
-def test_readiness_rejects_agent_head_with_missing_agent_harness_tables(
-    client, monkeypatch, tmp_path,
-):
-    db = _prepare(
-        monkeypatch, tmp_path, revision=EXPECTED_HEAD,
-        schema=True, full_schema=True, fit_columns=True,
-        agent_tables_ready=False,
+        monkeypatch, tmp_path, agent_tables_ready=False,
     )
     response = client.get("/api/v1/readiness")
     assert response.status_code == 503
@@ -189,87 +148,31 @@ def test_readiness_rejects_agent_head_with_missing_agent_harness_tables(
 def test_readiness_still_rejects_unreviewed_future_revision(
     client, monkeypatch, tmp_path,
 ):
-    db = _prepare(
-        monkeypatch, tmp_path, revision="unreviewed_future_head",
-        schema=True, full_schema=True,
-    )
+    db = _prepare(monkeypatch, tmp_path, revision="unreviewed_future_head")
     response = client.get("/api/v1/readiness")
     assert response.status_code == 503
     assert db.closed
-
 
 
 def test_render_git_sha_readiness_metadata_is_validated(
     client, monkeypatch, tmp_path,
 ):
     expected = "a" * 40
-    _prepare(monkeypatch, tmp_path, revision=EXPECTED_HEAD, schema=True)
+    _prepare(monkeypatch, tmp_path)
     monkeypatch.setenv("RENDER_GIT_COMMIT", expected)
     response = client.get("/api/v1/readiness")
     assert response.status_code == 200
     assert response.json()["deployment_git_sha"] == expected
-    # No new metadata may affect the documented liveness response contract.
     assert "deployment_git_sha" not in client.get("/api/v1/health").json()
 
 
 def test_bad_render_git_sha_does_not_leak_environment_text(
     client, monkeypatch, tmp_path,
 ):
-    _prepare(monkeypatch, tmp_path, revision=EXPECTED_HEAD, schema=True)
+    _prepare(monkeypatch, tmp_path)
     bad_value = "PRIVATE-SECRET-OR-OTHER-UNTRUSTED-ENVIRONMENT-DATA"
     monkeypatch.setenv("RENDER_GIT_COMMIT", bad_value)
     response = client.get("/api/v1/readiness")
     assert response.status_code == 200
     assert "deployment_git_sha" not in response.json()
     assert bad_value not in response.text
-
-def test_readiness_accepts_reviewed_refresh_session_head(
-    client, monkeypatch, tmp_path,
-):
-    db = _prepare(
-        monkeypatch, tmp_path, revision="a1f8c6d2e904",
-        schema=True, full_schema=True, fit_columns=True,
-    )
-    response = client.get("/api/v1/readiness")
-    assert response.status_code == 200
-    assert response.json()["checks"]["database"] == "ready"
-    assert db.closed
-
-
-def test_readiness_rejects_refresh_session_head_with_missing_schema(
-    client, monkeypatch, tmp_path,
-):
-    db = _prepare(
-        monkeypatch, tmp_path, revision=EXPECTED_HEAD,
-        schema=True, full_schema=True, fit_columns=True,
-        refresh_sessions_ready=False,
-    )
-    response = client.get("/api/v1/readiness")
-    assert response.status_code == 503
-    assert response.json() == {"detail": "Service is not ready"}
-    assert db.closed
-
-def test_readiness_rejects_refresh_session_head_with_missing_study_fit_columns(
-    client, monkeypatch, tmp_path,
-):
-    db = _prepare(
-        monkeypatch, tmp_path, revision="a1f8c6d2e904",
-        schema=True, full_schema=True, fit_columns=False,
-    )
-    response = client.get("/api/v1/readiness")
-    assert response.status_code == 503
-    assert response.json() == {"detail": "Service is not ready"}
-    assert db.closed
-
-
-def test_readiness_rejects_refresh_session_head_without_full_schema(
-    client, monkeypatch, tmp_path,
-):
-    db = _prepare(
-        monkeypatch, tmp_path, revision="a1f8c6d2e904",
-        schema=True, full_schema=False, fit_columns=True,
-    )
-    response = client.get("/api/v1/readiness")
-    assert response.status_code == 503
-    assert response.json() == {"detail": "Service is not ready"}
-    assert db.closed
