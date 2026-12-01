@@ -1,0 +1,161 @@
+{
+  "schema_version": 1,
+  "benchmark_type": "synthetic_citation_contract_regression",
+  "scope": "Citation syntax and source-ID contract only; not claim entailment or factual grounding.",
+  "cases": [
+    {
+      "case_id": "valid-october-single-source",
+      "question": "When is the annual security review?",
+      "answer_text": "The annual security review happens every October [S1].",
+      "sources": [
+        {
+          "source_id": "S1",
+          "content": "The annual security review happens every October."
+        }
+      ],
+      "expected_valid": true,
+      "semantic_support": true
+    },
+    {
+      "case_id": "valid-two-source-claims",
+      "question": "What are the incident retention and escalation rules?",
+      "answer_text": "Incident records are retained for seven years [S1]. A severity-one incident must be acknowledged within 15 minutes [S2].",
+      "sources": [
+        {
+          "source_id": "S1",
+          "content": "Incident records are retained for seven years."
+        },
+        {
+          "source_id": "S2",
+          "content": "A severity-one incident must be acknowledged within 15 minutes."
+        }
+      ],
+      "expected_valid": true,
+      "semantic_support": true
+    },
+    {
+      "case_id": "exact-insufficient-evidence-refusal",
+      "question": "What is the undocumented policy?",
+      "answer_text": "INSUFFICIENT_EVIDENCE",
+      "sources": [],
+      "expected_valid": true,
+      "semantic_support": null
+    },
+    {
+      "case_id": "reject-answer-without-citation",
+      "question": "When is the review?",
+      "answer_text": "The annual security review happens every October.",
+      "sources": [
+        {
+          "source_id": "S1",
+          "content": "The annual security review happens every October."
+        }
+      ],
+      "expected_valid": false,
+      "semantic_support": null
+    },
+    {
+      "case_id": "reject-unknown-source-id",
+      "question": "When is the review?",
+      "answer_text": "The annual security review happens every October [S2].",
+      "sources": [
+        {
+          "source_id": "S1",
+          "content": "The annual security review happens every October."
+        }
+      ],
+      "expected_valid": false,
+      "semantic_support": null
+    },
+    {
+      "case_id": "reject-malformed-lowercase-id",
+      "question": "When is the review?",
+      "answer_text": "The annual security review happens every October [s1].",
+      "sources": [
+        {
+          "source_id": "S1",
+          "content": "The annual security review happens every October."
+        }
+      ],
+      "expected_valid": false,
+      "semantic_support": null
+    },
+    {
+      "case_id": "reject-uncited-second-claim",
+      "question": "What are the policy details?",
+      "answer_text": "The annual security review happens every October [S1].\n\nIncident records are kept forever.",
+      "sources": [
+        {
+          "source_id": "S1",
+          "content": "The annual security review happens every October."
+        }
+      ],
+      "expected_valid": false,
+      "semantic_support": null
+    },
+    {
+      "case_id": "reject-mixed-refusal-text",
+      "question": "What is the undocumented policy?",
+      "answer_text": "INSUFFICIENT_EVIDENCE because the document is missing.",
+      "sources": [],
+      "expected_valid": false,
+      "semantic_support": null
+    },
+    {
+      "case_id": "reject-duplicate-source-ids",
+      "question": "When is the review?",
+      "answer_text": "The annual security review happens every October [S1].",
+      "sources": [
+        {
+          "source_id": "S1",
+          "content": "The annual security review happens every October."
+        },
+        {
+          "source_id": "S1",
+          "content": "Duplicate source identity."
+        }
+      ],
+      "expected_valid": false,
+      "semantic_support": null
+    },
+    {
+      "case_id": "syntax-accepts-contradictory-month",
+      "question": "When is the annual security review?",
+      "answer_text": "The annual security review happens every March [S1].",
+      "sources": [
+        {
+          "source_id": "S1",
+          "content": "The annual security review happens every October."
+        }
+      ],
+      "expected_valid": true,
+      "semantic_support": false
+    },
+    {
+      "case_id": "syntax-accepts-unrelated-but-known-source",
+      "question": "What is the emergency credential?",
+      "answer_text": "The emergency credential reference is BLUE-99 [S1].",
+      "sources": [
+        {
+          "source_id": "S1",
+          "content": "The annual security review happens every October."
+        }
+      ],
+      "expected_valid": true,
+      "semantic_support": false
+    },
+    {
+      "case_id": "valid-bengali-cited-claim",
+      "question": "বার্ষিক পর্যালোচনা কখন হয়?",
+      "answer_text": "বার্ষিক নিরাপত্তা পর্যালোচনা অক্টোবর মাসে হয় [S1]।",
+      "sources": [
+        {
+          "source_id": "S1",
+          "content": "The annual security review happens every October."
+        }
+      ],
+      "expected_valid": true,
+      "semantic_support": true
+    }
+  ]
+}
