@@ -152,7 +152,7 @@ jobs:
 
       - name: Upload synthetic citation contract report
         if: always()
-        uses: actions/upload-artifact@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        uses: actions/upload-artifact@v4
         with:
           name: aqlyra-citation-contract-evaluation
           path: backend/evaluation/reports/citation-contract-ci.json
