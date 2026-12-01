@@ -54,3 +54,15 @@ test("artifacts, private upload manifest and multipart file parsing are bounded"
   assert.match(multipart, /status: 413/);
   assert.doesNotMatch(multipart, /await request\.formData\(\)/);
 });
+
+test("Study Abroad rejects an oversized request before forwarding it to the backend", () => {
+  const route = source("app/api/study-abroad/[...path]/route.ts");
+  const boundedRead = route.indexOf("readBoundedJson(request, 65536)");
+  const upstreamFetch = route.indexOf("const upstream = await fetch(");
+  assert.ok(boundedRead >= 0, "Study Abroad proxy must apply the 64 KiB JSON cap");
+  assert.ok(upstreamFetch > boundedRead, "body validation must finish before upstream forwarding");
+  assert.match(
+    route,
+    /if \(error instanceof RequestBodyTooLargeError\)[\s\S]*?status: 413/,
+  );
+});
