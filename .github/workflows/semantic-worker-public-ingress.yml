@@ -1,8 +1,8 @@
 name: Live Production Endpoint Smoke
 
 on:
-  pull_request:
-    branches: [main]
+  push:
+    branches: ["release/**"]
     paths:
       - ".github/workflows/semantic-worker-public-ingress.yml"
       - "backend/app/api/v1/health.py"
