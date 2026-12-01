@@ -101,7 +101,7 @@ def test_gate_covers_streaming_chat_but_skips_other_routes():
                 events.append(event)
             await gate(_scope(path, method), _receive, send_event)
             assert _read_status(events)[0] == 200
-        assert len(called) == 4
+        assert len(called) == 5
 
     asyncio.run(scenario())
 
