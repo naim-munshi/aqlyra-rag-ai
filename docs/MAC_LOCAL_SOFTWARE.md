@@ -85,8 +85,10 @@ GitHub Actions security/E2E checks.
 
 The exact-head GitHub Actions **Native ARM64 Full-stack Predeploy** workflow
 also runs automated two-account HTTP checks against disposable PostgreSQL /
-pgvector and Redis. On the currently reviewed PR #36 head, all 14 required
-checks passed. That workflow uses deterministic CI providers and does not prove
+pgvector and Redis. The immediately preceding code head
+`665e1fbf32fb1c5afb8138f39b2af5caf6b40bb2` passed all 14 checks; the
+current documentation-only update must complete its own exact-head CI before
+it is considered green. The workflow uses deterministic CI providers and does not prove
 live HTTPS, real SMTP/Google OAuth, real-model quality, voice-provider behavior,
 or offsite backup recovery.
 
