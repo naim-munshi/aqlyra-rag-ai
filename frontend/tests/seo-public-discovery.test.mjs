@@ -25,7 +25,8 @@ test("robots supplies the canonical sitemap and does not hide noindex pages", ()
   assert.ok(robots.includes('allow: "/"'));
   assert.ok(!robots.includes('disallow: "/"'));
   assert.ok(!robots.includes('disallow: "/login"'));
-  assert.ok(!robots.includes("study-abroad"));
+  assert.ok(!/disallow:\s*["']\/study-abroad(?:\/|["'])/i.test(robots));
+  assert.match(robots, /do not blanket-disallow \/login or \/study-abroad/i);
 });
 
 test("private workspaces default to noindex while only public pages opt in", () => {
@@ -55,7 +56,7 @@ test("Aqlyra public product page is real indexable content, no login or fake out
   assert.ok(about.includes("JSON.stringify(structuredData).replace"));
   assert.ok(!about.includes('href="/demo"'));
   assert.ok(about.includes('href="/register"'));
-  assert.ok(!about.includes("Study Abroad"));
+  assert.ok(about.includes("Study Abroad planning"));
   const login = source("src/app/login/page.tsx");
   assert.ok(login.includes('href="/about"'));
   const home = source("src/app/page.tsx");
@@ -202,15 +203,22 @@ test("Aqlyra AI identity is unambiguous and matches visible public copy", () => 
   assert.doesNotMatch(about, /alternateName: \["Aqlyra",/);
 });
 
-test("Study Abroad pages and same-origin API proxy are absent from the Core frontend", () => {
-  assert.equal(
-    existsSync(new URL("../src/app/study-abroad/page.tsx", import.meta.url)),
-    false,
-  );
-  assert.equal(
-    existsSync(new URL("../src/app/api/study-abroad/[...path]/route.ts", import.meta.url)),
-    false,
-  );
-  assert.ok(!source("src/components/marketing/public-home.tsx").includes("Study Abroad"));
-  assert.ok(!source("src/app/about/page.tsx").includes("Study Abroad"));
+test("Study Abroad pages and same-origin API proxy remain available and private", () => {
+  const studyPagePath = new URL("../src/app/study-abroad/page.tsx", import.meta.url);
+  const proxyPath = new URL("../src/app/api/study-abroad/[...path]/route.ts", import.meta.url);
+  assert.ok(existsSync(studyPagePath));
+  assert.ok(existsSync(proxyPath));
+
+  const studyPage = source("src/app/study-abroad/page.tsx");
+  assert.match(studyPage, /getAccessToken/);
+  assert.match(studyPage, /redirect\("\/login"\)/);
+  assert.match(studyPage, /<StudyAbroadWorkspace \/>/);
+
+  const proxy = source("src/app/api/study-abroad/[...path]/route.ts");
+  assert.match(proxy, /hasTrustedRequestOrigin/);
+  assert.match(proxy, /private, no-store/);
+  assert.match(proxy, /getAccessToken/);
+
+  assert.ok(source("src/components/marketing/public-home.tsx").includes("Study Abroad research"));
+  assert.ok(source("src/app/about/page.tsx").includes("Study Abroad planning"));
 });
