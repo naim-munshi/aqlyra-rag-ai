@@ -38,10 +38,10 @@ not deploy or approve production, and always reports
 `production_approved=false`.
 
 Follow [the exact main-branch Ruleset setup](GITHUB_RULESET.md) first.
-The owner must use [GitHub Rulesets](https://github.com/naim-munshi/aqlyra-rag-ai/settings/rules)
-to apply an **active** `main` ruleset, require pull requests/reviews
-and the required job checks, restrict deletions/force pushes and verify rules
-are enforced (including bypass permissions). A green GitHub workflow
+The owner must edit the existing [GitHub Ruleset](https://github.com/naim-munshi/aqlyra-rag-ai/settings/rules)
+to require one independent approving review and approval of the latest push,
+dismiss stale reviews, resolve review threads, preserve all required checks,
+restrict deletions/force pushes and verify enforcement (including no bypass). A green GitHub workflow
 named "Merge Gate" **does not** protect an unprotected branch.
 
 ## Production readiness: mandatory external checks
