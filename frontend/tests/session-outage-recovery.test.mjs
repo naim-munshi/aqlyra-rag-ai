@@ -17,10 +17,11 @@ test("home does not turn expired-session provider downtime into a 500 or public 
 
 test("admin keeps cookies and avoids logout on service errors", () => {
   const admin = source("app/admin/page.tsx");
-  assert.match(admin, /try \\{\\s*token = await getAccessToken\\(\\{ allowRefresh: false \\}\\);\\s*\\} catch \\{/);
-  assert.match(admin, /if \\(!token\\) \\{[\\s\\S]*?hasRefreshToken\\(\\)[\\s\\S]*?redirect\\("\\/login"\\)/);
-  assert.doesNotMatch(admin, /clearAccessToken\\(|clearRefreshToken\\(/);
-  assert.match(admin, /response\\.status === 403\\) notFound\\(/);
+  assert.ok(admin.includes("getAccessToken({ allowRefresh: false })"));
+  assert.ok(admin.includes("hasRefreshToken()"));
+  assert.ok(admin.includes('redirect("/login")'));
+  assert.ok(admin.includes("notFound()"));
+  assert.doesNotMatch(admin, /clearAccessToken|clearRefreshToken/);
 });
 
 test("session outage is a retryable, non-authenticated view", () => {

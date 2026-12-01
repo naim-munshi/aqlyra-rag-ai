@@ -87,7 +87,7 @@ def readiness():
                 text("SELECT version_num FROM public.alembic_version")
             ).scalar_one_or_none()
             # Login, email verification and Google login all persist a refresh
-            # session. Older Core/Study Fit revisions are not ready for this
+            # session. Older pre-refresh revisions are not ready for this
             # API even when their other tables and columns are present.
             if version not in SUPPORTED_PRODUCTION_SCHEMA_HEADS:
                 raise RuntimeError("Aqlyra database revision is not current")

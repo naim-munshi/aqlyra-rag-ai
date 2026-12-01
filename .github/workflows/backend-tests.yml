@@ -125,6 +125,39 @@ jobs:
           alembic upgrade head
           alembic current
 
+      - name: Verify core-only migration semantics (fresh and legacy databases)
+        env:
+          PGPASSWORD: postgres
+        run: |
+          set -Eeuo pipefail
+          # Fresh database: optional Study Abroad tables/columns must not be created.
+          fresh_count="$(psql --host localhost --username postgres --dbname aqlyra_rag_ai --tuples-only --no-align --command \
+            "SELECT count(*) FROM information_schema.tables WHERE table_schema='public' AND table_name IN ('study_cases','study_case_documents','study_research_reports','study_universities')")"
+          test "$fresh_count" = "0"
+
+          # Simulate an older installation that already has its optional tables.
+          createdb --host localhost --username postgres aqlyra_rag_ai_legacy
+          psql --host localhost --username postgres --dbname aqlyra_rag_ai_legacy --set ON_ERROR_STOP=1 \
+            --command "CREATE EXTENSION IF NOT EXISTS vector"
+          legacy_url="postgresql+psycopg://postgres:postgres@localhost:5432/aqlyra_rag_ai_legacy"
+          DATABASE_URL="$legacy_url" alembic upgrade d4ec2f9b7860
+          psql --host localhost --username postgres --dbname aqlyra_rag_ai_legacy --set ON_ERROR_STOP=1 <<'SQL'
+          CREATE TABLE study_cases (id text PRIMARY KEY, migration_sentinel text NOT NULL);
+          CREATE TABLE study_case_documents (id text PRIMARY KEY, migration_sentinel text NOT NULL);
+          CREATE TABLE study_research_reports (id text PRIMARY KEY, migration_sentinel text NOT NULL);
+          CREATE TABLE study_universities (id text PRIMARY KEY, migration_sentinel text NOT NULL);
+          INSERT INTO study_cases VALUES ('case-1', 'preserve-me');
+          INSERT INTO study_case_documents VALUES ('link-1', 'preserve-me');
+          INSERT INTO study_research_reports VALUES ('report-1', 'preserve-me');
+          INSERT INTO study_universities VALUES ('university-1', 'preserve-me');
+          SQL
+          DATABASE_URL="$legacy_url" alembic upgrade head
+          for table in study_cases study_case_documents study_research_reports study_universities; do
+            value="$(psql --host localhost --username postgres --dbname aqlyra_rag_ai_legacy --tuples-only --no-align --command "SELECT migration_sentinel FROM $table WHERE migration_sentinel='preserve-me'")"
+            test "$value" = "preserve-me"
+          done
+          echo "PASS: fresh Core DB has no Study Abroad tables; legacy tables/data survive upgrade"
+
       - name: Run research-agent golden evaluation gates
         working-directory: backend
         run: |
