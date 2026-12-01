@@ -1,13 +1,16 @@
 # GitHub main branch ruleset - owner setup and verification
 
-Status as re-checked on 2026-12-01: the active `aqlyra-main-production-gate`
-ruleset targets the default branch and enforces all 11 job checks plus deletion
-and non-fast-forward protection. However, its current review settings are
-**not sufficient**: `required_approving_review_count=0` and
-`require_last_push_approval=false`. The owner must update these to 1 and true,
-then read the ruleset back. The connected GitHub code integration exposes
-read-only Ruleset access; use the repository Settings UI or an authorized
-administrator client. Do not confuse an always-on CI job with independent review.
+Verified current state (2026-12-01): the active `aqlyra-main-production-gate`
+ruleset targets the default branch, enforces all 11 job checks, deletion and
+non-fast-forward protection, and now requires **1 approving review**. GitHub API
+readback confirms `required_approving_review_count=1`,
+`dismiss_stale_reviews_on_push=true`,
+`required_review_thread_resolution=true`, and an empty bypass list.
+One review-policy gap remains: `require_last_push_approval=false`. Enable that
+setting before merge, then read the active ruleset back again. The connected
+GitHub code integration exposes read-only Ruleset access; use the repository
+Settings UI or an authorized administrator client. Do not confuse an always-on
+CI job with independent review.
 
 ## Owner action - tighten the existing ruleset
 
@@ -17,7 +20,7 @@ second overlapping ruleset.
 
 Set and save:
 - Enforcement: **Active**; target the default branch (`main`) only.
-- Required approving reviews: **1** (independent of the PR author).
+- Required approving reviews: **1** (already saved and API-verified; independent of the PR author).
 - Require approval of the most recent reviewable push: **on**.
 - Dismiss stale approvals on new commits: **on**.
 - Require all review conversations to be resolved: **on**.
@@ -57,8 +60,9 @@ just to obtain a green badge.
 ## Verify enforcement without changing production
 
 1. Reopen the ruleset; ensure it says **Active** and targets `main`, with
-   the exact 11 required job checks, at least one required review, and both
-   deletion and force-push restrictions.
+   the exact 11 required job checks, one required review, latest-push approval,
+   stale-review dismissal, resolved review conversations, an empty bypass list,
+   and both deletion and force-push restrictions.
 2. Inspect the latest release PR, including Study Abroad, and verify required checks are populated
    on its **exact current head SHA**, not on a previous commit.
 3. In the intended release branch checkout, use:
