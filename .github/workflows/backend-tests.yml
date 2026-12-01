@@ -261,6 +261,8 @@ jobs:
             --command "CREATE EXTENSION IF NOT EXISTS vector"
           incompatible_url="postgresql+psycopg://postgres:postgres@localhost:5432/aqlyra_rag_ai_refresh_incompatible"
           DATABASE_URL="$incompatible_url" alembic upgrade f6a9b2c4d8e1
+          psql --host localhost --username postgres --dbname aqlyra_rag_ai_refresh_incompatible --set ON_ERROR_STOP=1 \\
+            --command "DROP TABLE IF EXISTS public.refresh_sessions"
           psql --host localhost --username postgres --dbname aqlyra_rag_ai_refresh_incompatible --set ON_ERROR_STOP=1 <<'SQL'
           CREATE TABLE refresh_sessions (
             session_id varchar(36) NOT NULL,
