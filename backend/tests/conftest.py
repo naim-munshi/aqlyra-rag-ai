@@ -205,7 +205,7 @@ def pytest_collection_modifyitems(items: list[pytest.Item]) -> None:
             {"client", "db_session"} & fixture_names
         ) or any(
             name in module_globals
-            for name in ("SessionLocal", "TestingSessionLocal", "test_engine")
+            for name in ("SessionLocal", "TestingSessionLocal", "test_engine", "TestClient", "AsyncClient", "ASGITransport")
         )
         if uses_database_boundary:
             item.add_marker(pytest.mark.integration)
