@@ -10,12 +10,15 @@ test("browser voice opt-in sends finalized transcript to owned chat and handles 
   const originalWindow = globalThis.window;
   const originalUtterance = globalThis.SpeechSynthesisUtterance;
   const originalFetch = globalThis.fetch;
+  const originalNavigator = Object.getOwnPropertyDescriptor(globalThis, "navigator");
   const calls = [];
   let microphone = null;
+  let recognition = null;
   let spoken = "";
   let stopped = 0;
 
   class Recognition {
+    constructor() { recognition = this; }
     start() { microphone = { lang: this.lang, onresult: (event) => this.onresult?.(event) }; }
     stop() {}
     abort() { stopped += 1; }
@@ -35,6 +38,10 @@ test("browser voice opt-in sends finalized transcript to owned chat and handles 
     },
   };
   globalThis.SpeechSynthesisUtterance = Utterance;
+  Object.defineProperty(globalThis, "navigator", {
+    configurable: true,
+    value: { language: "en-US" },
+  });
   globalThis.fetch = async (url, options) => {
     calls.push({ url, body: JSON.parse(options.body) });
     if (url === "/api/conversations") {
@@ -54,7 +61,6 @@ test("browser voice opt-in sends finalized transcript to owned chat and handles 
       mode: "normal",
       conversationId: null,
       documentIds: [],
-      speechLocale: "bn-BD",
       onConversationStarted(id) { assert.equal(id, "owned-conversation"); },
       onUserTranscript(text, final) {
         if (final) transcripts.push(text);
@@ -67,11 +73,14 @@ test("browser voice opt-in sends finalized transcript to owned chat and handles 
       onStopped() {},
     });
     await new Promise(resolve => setTimeout(resolve, 200));
-    assert.equal(microphone?.lang, "bn-BD");
+    // First-turn speech recognition follows the device locale; the first
+    // Bengali transcript is the evidence used to switch the next turn.
+    assert.equal(microphone?.lang, "en-US");
     microphone.onresult({
       resultIndex: 0,
       results: [{ isFinal: true, 0: { transcript: "আমার কথা বলো" } }],
     });
+    assert.equal(recognition?.lang, "bn-BD");
     await new Promise(resolve => setTimeout(resolve, 40));
     assert.deepEqual(calls.map(call => call.url), [
       "/api/conversations",
@@ -88,6 +97,11 @@ test("browser voice opt-in sends finalized transcript to owned chat and handles 
     globalThis.window = originalWindow;
     globalThis.SpeechSynthesisUtterance = originalUtterance;
     globalThis.fetch = originalFetch;
+    if (originalNavigator) {
+      Object.defineProperty(globalThis, "navigator", originalNavigator);
+    } else {
+      delete globalThis.navigator;
+    }
   }
 });
 
