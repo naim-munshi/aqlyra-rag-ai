@@ -200,3 +200,28 @@ def test_optional_empty_offsite_endpoint_defaults_to_aws_s3(monkeypatch):
         values["AQ_SOURCE_BUCKET"],
         values["AQ_OFFSITE_BUCKET"],
     )
+
+
+def test_inventory_connection_uses_validated_tls_dsn_and_bounded_timeout():
+    database_url = (
+        "postgresql://backup%40role:p%40ss%3Aword@ep-aqlyra.neon.tech:5432/"
+        "aqlyra%2Dprod?sslmode=verify-full&channel_binding=require&connect_timeout=11"
+    )
+    kwargs = backup._psycopg_connection_kwargs(database_url)
+    assert kwargs == {
+        "host": "ep-aqlyra.neon.tech",
+        "port": 5432,
+        "user": "backup@role",
+        "password": "p@ss:word",
+        "dbname": "aqlyra-prod",
+        "sslmode": "verify-full",
+        "channel_binding": "require",
+        "connect_timeout": 11,
+    }
+
+
+def test_inventory_connection_refuses_dsn_without_secure_tls():
+    with pytest.raises(backup.BackupRefused):
+        backup._psycopg_connection_kwargs(
+            "postgresql://backup:secret@db.example.test/aqlyra?sslmode=disable"
+        )
