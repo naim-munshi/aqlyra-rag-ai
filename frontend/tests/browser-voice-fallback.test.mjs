@@ -13,12 +13,12 @@ test("browser voice opt-in sends finalized transcript to owned chat and handles 
   const originalNavigator = Object.getOwnPropertyDescriptor(globalThis, "navigator");
   const calls = [];
   let microphone = null;
-  let recognition = null;
+  const recognitions = [];
   let spoken = "";
   let stopped = 0;
 
   class Recognition {
-    constructor() { recognition = this; }
+    constructor() { recognitions.push(this); }
     start() { microphone = { lang: this.lang, onresult: (event) => this.onresult?.(event) }; }
     stop() {}
     abort() { stopped += 1; }
@@ -80,7 +80,7 @@ test("browser voice opt-in sends finalized transcript to owned chat and handles 
       resultIndex: 0,
       results: [{ isFinal: true, 0: { transcript: "আমার কথা বলো" } }],
     });
-    assert.equal(recognition?.lang, "bn-BD");
+    assert.equal(recognitions[0]?.lang, "bn-BD");
     await new Promise(resolve => setTimeout(resolve, 40));
     assert.deepEqual(calls.map(call => call.url), [
       "/api/conversations",

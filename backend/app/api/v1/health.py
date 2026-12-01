@@ -31,7 +31,7 @@ router = APIRouter()
 
 # Production may run either the pre-agent schema or the current additive
 # agent-harness head during a rolling deployment.
-SUPPORTED_PRODUCTION_SCHEMA_HEADS = {"c6d4a91e2f70"}
+SUPPORTED_PRODUCTION_SCHEMA_HEADS = {"a1f8c6d2e904", "f6a9b2c4d8e1", "c6d4a91e2f70"}
 
 
 def _validated_render_revision() -> dict[str, str]:
