@@ -1,8 +1,9 @@
-"""Production readiness must validate Core, not deferred optional features.
+"""Production readiness must validate the retained release schema.
 
-The mock database raises for any unexpected query. This ensures readiness
-never requires Study Abroad tables or columns, while still checking refresh
-sessions, Agent Harness and pgvector core schema.
+The mock database raises for unexpected SQL. For the supported release heads,
+readiness requires the core users/documents/pgvector schema, refresh sessions,
+Agent Harness tables, and the retained Study Abroad tables and program-fit
+columns. These tests keep those required schema contracts explicit.
 """
 from app.config.settings import settings
 from app.api.v1 import health as health_module
@@ -59,7 +60,7 @@ class _Database:
             return _Scalar(self.core_schema_ready)
         if "SELECT 1" in sql:
             return _Scalar(1)
-        raise AssertionError("Unexpected SQL in Core readiness: " + sql)
+        raise AssertionError("Unexpected SQL in readiness: " + sql)
 
     def close(self):
         self.closed = True

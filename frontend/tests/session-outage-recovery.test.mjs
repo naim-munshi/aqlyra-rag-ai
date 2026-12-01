@@ -24,6 +24,25 @@ test("admin keeps cookies and avoids logout on service errors", () => {
   assert.doesNotMatch(admin, /clearAccessToken|clearRefreshToken/);
 });
 
+test("Study Abroad, Web and Browser Agent preserve sessions during service outages", () => {
+  const pages = [
+    ["app/study-abroad/page.tsx", "Study Abroad"],
+    ["app/web/page.tsx", "Web Research"],
+    ["app/agent/browser/page.tsx", "Browser Agent"],
+  ];
+
+  for (const [path, label] of pages) {
+    const code = source(path);
+    assert.match(code, /getAccessToken\\(\\{ allowRefresh: false \\}\\)/, label);
+    assert.match(code, /hasRefreshToken\\(\\)/, label);
+    assert.match(code, /SessionServiceUnavailable/, label);
+    assert.match(code, /AbortSignal\\.timeout\\(12_000\\)/, label);
+    assert.match(code, /response\\.status === 401 \\|\\| response\\.status === 403/, label);
+    assert.match(code, /if \\(!response\\.ok\\) return <SessionServiceUnavailable \\/>/, label);
+    assert.doesNotMatch(code, /clearAccessToken|clearRefreshToken/, label);
+  }
+});
+
 test("session outage is a retryable, non-authenticated view", () => {
   const component = source("components/status/session-service-unavailable.tsx");
   assert.match(component, /role="alert"/);

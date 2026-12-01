@@ -20,6 +20,7 @@ const authenticatedJsonRoutes = [
   "rag/answer",
   "projects",
   "conversations",
+  "study-abroad/[...path]",
 ];
 
 test("all public identity routes bound streamed request bytes before JSON parsing", () => {
