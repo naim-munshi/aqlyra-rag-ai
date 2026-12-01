@@ -1,11 +1,6 @@
 name: Semantic Worker Public Ingress Diagnostic
 
 on:
-  pull_request:
-    branches:
-      - "release/**"
-    paths:
-      - ".github/workflows/semantic-worker-public-ingress.yml"
   workflow_dispatch:
 
 permissions: {}

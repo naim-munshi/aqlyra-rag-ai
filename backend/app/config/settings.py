@@ -119,6 +119,8 @@ class Settings(BaseSettings):
 
     RATE_LIMIT_LOGIN_IP_LIMIT: int = 10
     RATE_LIMIT_LOGIN_IP_WINDOW_SECONDS: int = 60
+    RATE_LIMIT_REFRESH_IP_LIMIT: int = 30
+    RATE_LIMIT_REFRESH_IP_WINDOW_SECONDS: int = 3600
 
     RATE_LIMIT_LOGIN_IDENTITY_LIMIT: int = 10
     RATE_LIMIT_LOGIN_IDENTITY_WINDOW_SECONDS: int = 300
@@ -195,9 +197,10 @@ class Settings(BaseSettings):
     BROWSER_AGENT_HTML_CANARY_ON_STARTUP: bool = False
     BROWSER_AGENT_ALLOWED_HOSTS: str = ""
     WEB_RESEARCH_ENABLED: bool = False
-    # Knowledge research-agent harness stays off until provider pricing is explicitly configured.
+    # Knowledge research-agent harness stays off until per-model prices and
+    # a daily spend limit are explicitly configured in the deployment.
     AGENT_HARNESS_ENABLED: bool = False
-    # Immutable user UUIDs allowed to run the agent or view its traces; empty denies all.
+    # Empty by default: only explicitly approved canary users may run or inspect Agent Harness traces.
     AGENT_HARNESS_ALLOWED_USER_IDS: str = ""
     AGENT_DAILY_BUDGET_USD: float = Field(default=0.25, gt=0, le=100)
     AGENT_INPUT_PRICE_PER_1M_USD: float | None = Field(default=None, ge=0, le=1000)

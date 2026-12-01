@@ -336,8 +336,9 @@ def answer_question(
             query_rewriter=query_rewriter,
         )
     else:
-        # Agent retrieval is already owner-scoped and bounded. Reuse it so
-        # synthesis does not silently perform a second, unrelated search.
+        # Agent retrieval is already owner-scoped and bounded. Reuse those
+        # hits so the final synthesis does not silently perform a second,
+        # unrelated search or bypass the agent's tool trace.
         hits = list(precomputed_hits)
 
     retrieval_ms = (time.perf_counter() - retrieval_started) * 1000
