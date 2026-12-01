@@ -130,6 +130,34 @@ def _pg_dump_environment(database_url: str) -> dict[str, str]:
             environment[env_name] = value
     return environment
 
+
+def _psycopg_connection_kwargs(database_url: str) -> dict[str, object]:
+    """Build the same validated, TLS-required connection for inventory reads."""
+    environment = _pg_dump_environment(database_url)
+    mapping = {
+        "PGHOST": "host",
+        "PGPORT": "port",
+        "PGUSER": "user",
+        "PGPASSWORD": "password",
+        "PGDATABASE": "dbname",
+        "PGSSLMODE": "sslmode",
+        "PGCHANNELBINDING": "channel_binding",
+        "PGCONNECT_TIMEOUT": "connect_timeout",
+        "PGAPPNAME": "application_name",
+        "PGTARGETSESSIONATTRS": "target_session_attrs",
+        "PGOPTIONS": "options",
+    }
+    values: dict[str, object] = {
+        target: environment[source]
+        for source, target in mapping.items()
+        if source in environment
+    }
+    values["port"] = int(str(values["port"]))
+    values.setdefault("connect_timeout", 15)
+    if "connect_timeout" in values:
+        values["connect_timeout"] = int(str(values["connect_timeout"]))
+    return values
+
 def _preflight():
     if (
         os.environ.get("GITHUB_ACTIONS") != "true"
@@ -240,7 +268,8 @@ def _load_cloud_inventory():
               WHERE i.status='completed' AND i.deleted_at IS NULL
                 AND i.final_object_key IS NOT NULL
               ORDER BY i.id"""
-    with psycopg.connect(_required("AQ_NEON_DATABASE_URL"), connect_timeout=15) as db:
+    connection = _psycopg_connection_kwargs(_required("AQ_NEON_DATABASE_URL"))
+    with psycopg.connect(**connection) as db:
         rows = db.execute(sql).fetchall()
     if len(rows) > 10000:
         raise BackupRefused("Too many completed cloud documents for a bounded backup")
