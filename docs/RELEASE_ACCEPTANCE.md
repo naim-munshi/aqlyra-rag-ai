@@ -1,3 +1,5 @@
+> **Current owner directive — 2026-12-01:** Study Abroad is retained in this release. This supersedes historical statements below that describe Study Abroad as deferred or excluded. The candidate must include the Study Abroad API, models, schema migrations, frontend and regression/E2E coverage. Fresh-database migration tests must validate its tables/columns; upgrades must preserve existing cases and linked documents. Never run destructive downgrades or mutate production data as part of this code change.
+
 > **Historical release gate:** This document began as a pre-production acceptance plan for the October 27 Core. The application has since reached a **partial production beta** on separate Vercel and Render release branches. Its tests and checks remain mandatory; do **not** read the original "production not live" statement as a current status report. For last-verified live evidence and outstanding gates, see [Production Status](PRODUCTION_STATUS_2026-10-31.md). The protected `main` branch must not be merged without owner approval.
 
 # Aqlyra final release acceptance and operating handoff
@@ -5,7 +7,7 @@
 **Repository:** `naim-munshi/aqlyra-rag-ai` only. This is the **full-stack**
 application, not the separate `aqlyrax` Vercel portfolio demonstration.
 
-**Source candidate:** `release/core-without-study-abroad-20261027`, selectively integrated from Draft PR #35 and verified on its own PR. The Study Abroad feature is deferred on its original development branches. The reviewed core requires GitHub Ruleset approval and staging acceptance. Production is **not** live until all external
+**Source candidate:** `release/core-without-study-abroad-20261027`, selectively integrated from Draft PR #35 and verified on its own PR. The Study Abroad feature is retained on this release branch. The reviewed core requires GitHub Ruleset approval and staging acceptance. Production is **not** live until all external
 acceptance gates below are verified on the exact release commit.
 
 ## What the automated checks have established
@@ -13,7 +15,7 @@ acceptance gates below are verified on the exact release commit.
 The integration branch has a CI-backed baseline for Python/Postgres,
 JavaScript/Next.js, high-severity Python SAST, audited dependency pins, an ARM64 Caddy -> Next.js ->
 FastAPI -> Postgres/Redis smoke, fresh-volume Docker readiness,
-owner-scoped RAG/auth, generated Office files, and browser-agent fail-closed behavior. Study Abroad is explicitly excluded from this release. **Always verify the current head's checks**,
+owner-scoped RAG/auth, generated Office files, and browser-agent fail-closed behavior. Study Abroad remains included in the release and its feature contracts must pass on the exact candidate head. **Always verify the current head's checks**,
 not the earlier passing SHA. A mocked LLM response is not proof of
 provider-backed factual accuracy, and a disposable backup is not a
 production off-host restore test.
@@ -60,7 +62,7 @@ passport scans, raw user messages or medical records).
 | Private RAG | Real-file ingest/OCR/embedding, retrieval quality with cited answers; no cross-user documents in responses; unsupported claims refused |
 | AI Files | Create and download actual DOCX/XLSX/PPTX/PDF/MD, enforce cross-account 404, delete/version, require fresh consent whenever source selection changes |
 | Browser Agent | Remain production-disabled until separate OS/container isolation, egress firewall, durable approvals, prompt injection/SSRF review |
-| Migrations | Rehearse `f18a3c42e917` on a **restored disposable database** with backed-up uploads, not a live wipe. Historical Study Abroad revisions `d4ec2f9b7860` and `0bd6703bf8a4` remain as DDL-free placeholders to preserve Alembic ancestry: fresh Core databases create no Study Abroad tables/columns, while existing installations retain any historical tables/data untouched. No Study Abroad DDL or destructive downgrade ships in this scoped release. |
+| Migrations | Rehearse `f18a3c42e917` on a **restored disposable database** with backed-up uploads, not a live wipe. Historical Study Abroad revisions `d4ec2f9b7860` and `0bd6703bf8a4` retain their original additive DDL. Fresh databases create the Study Abroad tables and fit columns; existing installations keep their records. Validate upgrades on a disposable restored database and never run destructive downgrades against user data. |
 | Backups | Encrypt and test an off-host backup (Postgres + uploads + private artifacts) and record RPO/RTO/retention/restore owner |
 | Language rendering | Inspect Japanese, Bangla, Arabic and mixed-script files on real Office/PDF clients; PDF glyph/shaping support may fail |
 | Performance | Synthetic load, p95 latency, error/rate-limit behavior, memory/CPU quotas and provider spend |

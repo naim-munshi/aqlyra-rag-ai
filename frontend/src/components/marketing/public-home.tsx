@@ -21,6 +21,12 @@ const features = [
     description:
       "Research public information with sources, where supported by the configured provider and available tools.",
   },
+  {
+    label: "04",
+    title: "Plan your studies",
+    description:
+      "Organize Study Abroad research and compare academic requirements. Always confirm admissions and visa criteria with official institutions.",
+  },
 ] as const;
 
 const structuredData = {

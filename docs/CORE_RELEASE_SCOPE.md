@@ -1,4 +1,8 @@
-# Aqlyra core release scope — Study Abroad deferred (2026-10-27)
+> **Current owner directive — 2026-12-01:** Study Abroad is retained and must remain enabled in this release. This directive supersedes the historical Core-only exclusion plan below. Keep its API routers, models, DDL migrations, services, frontend route/UI, tests, and tenant-isolation E2E coverage. Never drop or downgrade existing Study Abroad tables or data.
+
+> The remaining sections are historical planning context from 2026-10-27 and must not be treated as current feature-scope instructions.
+
+# Aqlyra release scope — Study Abroad retained (2026-12-01)
 
 ## Source control and scope
 

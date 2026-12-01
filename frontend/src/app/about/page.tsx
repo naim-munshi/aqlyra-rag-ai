@@ -36,6 +36,11 @@ const features = [
       "Use Converse for general conversation and explore optional web research workflows. Live answers depend on the configured services and their availability.",
   },
   {
+    title: "Study Abroad planning",
+    description:
+      "Organize university research, compare entered academic facts with program criteria, and prepare application checklists. Results are planning assistance, not admission or visa decisions.",
+  },
+  {
     title: "Account-scoped documents and files",
     description:
       "Uploaded documents belong to your account. Aqlyra also includes tools to prepare downloadable files. Review any AI-generated output before using it.",

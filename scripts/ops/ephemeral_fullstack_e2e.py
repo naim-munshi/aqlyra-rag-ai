@@ -152,27 +152,45 @@ def run(client: Client) -> None:
         "POST", "/api/v1/rag/answer",
         data={"question": "private question"},
     ), 401, "anonymous RAG")
-    token_a, user_a = create_account(client, "a")
-    token_b, user_b = create_account(client, "b")
-    if user_a == user_b:
-        raise SmokeFailure("Disposable Core E2E accounts are not distinct")
-    print("PASS two disposable Core accounts and verified session isolation")
+    workflows = client.request("GET", "/api/v1/study-abroad/workflows")
+    if workflows.status != 200 or not isinstance(workflows.payload, list):
+        raise SmokeFailure("Study Abroad workflow metadata unavailable")
+    if not any(isinstance(item, dict) and item.get("id") == "student"
+               and item.get("enabled") for item in workflows.payload):
+        raise SmokeFailure("Student workflow missing or disabled")
+    expect(client.request(
+        "GET", "/api/v1/study-abroad/cases",
+    ), 401, "anonymous private Study Abroad cases")
+    print("PASS security baseline and Study Abroad availability")
 
-    # The Core release intentionally excludes Study Abroad. Test both public
-    # metadata and authenticated resources return 404 instead of relying on
-    # hidden frontend navigation.
-    for method, path, data in (
-        ("GET", "/api/v1/study-abroad/workflows", None),
-        ("GET", "/api/v1/study-abroad/cases", None),
-        ("POST", "/api/v1/study-abroad/cases", {"workflow": "student"}),
-    ):
-        result = client.request(method, path, token=token_a, data=data)
-        if result.status != 404:
-            raise SmokeFailure(
-                "Core-only Study Abroad exclusion expected HTTP 404 at " + path
-                + ", got HTTP " + str(result.status)
-            )
-    print("PASS core-only Study Abroad API exclusion (HTTP 404)")
+    token_a, id_a = create_account(client, "a")
+    token_b, id_b = create_account(client, "b")
+    if id_a == id_b:
+        raise SmokeFailure("Synthetic identities are not distinct")
+    print("PASS two-user registration, login and verified identities")
+
+    study = expect(client.request(
+        "POST", "/api/v1/study-abroad/cases", token=token_a,
+        data={
+            "workflow": "student",
+            "nationality": "Bangladesh",
+            "residence_country": "Japan",
+            "destination_country": "Germany",
+            "degree_level": "Bachelor's",
+            "study_field": "Computer Science",
+            "intake": "2027",
+        },
+    ), 201, "first user private study journey")
+    study_id = study.get("id")
+    if not isinstance(study_id, str):
+        raise SmokeFailure("Study case is missing id")
+    expect(client.request(
+        "GET", "/api/v1/study-abroad/cases/" + study_id, token=token_b,
+    ), 404, "cross-user Study Abroad isolation")
+    expect(client.request(
+        "GET", "/api/v1/study-abroad/cases/" + study_id, token=token_a,
+    ), 200, "study journey owner access")
+    print("PASS private Study Abroad workflow and two-user isolation")
 
     conv = expect(client.request(
         "POST", "/api/v1/conversations", token=token_a,

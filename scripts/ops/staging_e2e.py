@@ -105,15 +105,10 @@ class BrowserSession:
 
         if len(raw) > MAX_RESPONSE_BYTES:
             raise E2EError(f"{method} {path}: response exceeded the size limit")
-        if status == 404 and expected_status == 404:
-            # Next.js may render its standard HTML not-found body for an
-            # intentionally absent optional route.
-            data = None
-        else:
-            try:
-                data = json.loads(raw) if raw else None
-            except (ValueError, UnicodeError) as error:
-                raise E2EError(f"{method} {path}: expected JSON response") from error
+        try:
+            data = json.loads(raw) if raw else None
+        except (ValueError, UnicodeError) as error:
+            raise E2EError(f"{method} {path}: expected JSON response") from error
 
         if status != expected_status:
             detail = data.get("detail") if isinstance(data, dict) else None
@@ -197,15 +192,6 @@ def run(base_url: str) -> None:
     owner_b = BrowserSession(base_url)
 
     user_a_id = owner_a.login(email_a, password_a)
-    for method, path, payload in (
-        ("GET", "/api/study-abroad/workflows", None),
-        ("GET", "/api/study-abroad/cases", None),
-        ("POST", "/api/study-abroad/cases", {"workflow": "student"}),
-    ):
-        owner_a.request(
-            method, path, payload=payload, expected_status=404,
-        )
-    print("PASS: frontend BFF excludes Study Abroad (HTTP 404)")
     if not user_a_id or owner_a.current_user().get("id") != user_a_id:
         raise E2EError("Account A session did not resolve to the logged-in identity")
     old_refresh = owner_a.cookies[REFRESH_COOKIE]

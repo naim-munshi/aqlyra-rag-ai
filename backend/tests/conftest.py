@@ -50,6 +50,10 @@ from app.models import (
     PasswordResetCode,
     RefreshSession,
     User,
+    StudyCase,
+    StudyCaseDocument,
+    StudyResearchReport,
+    StudyUniversity,
 )
 
 _REGISTERED_MODELS = (

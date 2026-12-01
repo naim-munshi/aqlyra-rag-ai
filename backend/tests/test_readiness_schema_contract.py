@@ -30,11 +30,15 @@ class _Database:
         core_schema_ready=True,
         refresh_sessions_ready=True,
         agent_tables_ready=True,
+        study_tables_ready=True,
+        study_fit_columns_ready=True,
     ):
         self.revision = revision
         self.core_schema_ready = core_schema_ready
         self.refresh_sessions_ready = refresh_sessions_ready
         self.agent_tables_ready = agent_tables_ready
+        self.study_tables_ready = study_tables_ready
+        self.study_fit_columns_ready = study_fit_columns_ready
         self.closed = False
 
     def execute(self, query):
@@ -47,6 +51,10 @@ class _Database:
             return _Scalar(self.agent_tables_ready)
         if "refresh_sessions" in sql:
             return _Scalar(self.refresh_sessions_ready)
+        if "applicant_facts" in sql and "requirements" in sql:
+            return _Scalar(self.study_fit_columns_ready)
+        if "to_regclass('public.study_cases')" in sql:
+            return _Scalar(self.study_tables_ready)
         if "to_regclass('public.users')" in sql:
             return _Scalar(self.core_schema_ready)
         if "SELECT 1" in sql:
@@ -65,6 +73,8 @@ def _prepare(
     core_schema_ready=True,
     refresh_sessions_ready=True,
     agent_tables_ready=True,
+    study_tables_ready=True,
+    study_fit_columns_ready=True,
 ):
     monkeypatch.setattr(settings, "APP_ENV", "production")
     monkeypatch.setattr(settings, "RATE_LIMIT_ENABLED", False)
@@ -74,6 +84,8 @@ def _prepare(
         core_schema_ready=core_schema_ready,
         refresh_sessions_ready=refresh_sessions_ready,
         agent_tables_ready=agent_tables_ready,
+        study_tables_ready=study_tables_ready,
+        study_fit_columns_ready=study_fit_columns_ready,
     )
     monkeypatch.setattr(health_module, "SessionLocal", lambda: fake)
     return fake
@@ -95,7 +107,7 @@ def test_readiness_rejects_old_or_unreviewed_revision(client, monkeypatch, tmp_p
         assert db.closed
 
 
-def test_readiness_accepts_refresh_session_head_without_optional_tables(
+def test_readiness_accepts_refresh_session_head_with_study_schema(
     client, monkeypatch, tmp_path,
 ):
     db = _prepare(monkeypatch, tmp_path, revision="a1f8c6d2e904")
@@ -105,7 +117,7 @@ def test_readiness_accepts_refresh_session_head_without_optional_tables(
     assert db.closed
 
 
-def test_readiness_accepts_agent_harness_head_without_study_schema(
+def test_readiness_accepts_agent_harness_head_with_study_schema(
     client, monkeypatch, tmp_path,
 ):
     db = _prepare(monkeypatch, tmp_path, revision=EXPECTED_HEAD)
@@ -113,6 +125,22 @@ def test_readiness_accepts_agent_harness_head_without_study_schema(
     assert response.status_code == 200
     assert response.json()["checks"]["database"] == "ready"
     assert db.closed
+
+def test_readiness_rejects_missing_study_abroad_tables(client, monkeypatch, tmp_path):
+    db = _prepare(monkeypatch, tmp_path, study_tables_ready=False)
+    response = client.get("/api/v1/readiness")
+    assert response.status_code == 503
+    assert response.json() == {"detail": "Service is not ready"}
+    assert db.closed
+
+
+def test_readiness_rejects_missing_study_fit_columns(client, monkeypatch, tmp_path):
+    db = _prepare(monkeypatch, tmp_path, study_fit_columns_ready=False)
+    response = client.get("/api/v1/readiness")
+    assert response.status_code == 503
+    assert response.json() == {"detail": "Service is not ready"}
+    assert db.closed
+
 
 
 def test_readiness_rejects_missing_core_schema(client, monkeypatch, tmp_path):
