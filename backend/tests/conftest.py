@@ -212,3 +212,18 @@ def pytest_collection_modifyitems(items: list[pytest.Item]) -> None:
             item.add_marker(pytest.mark.integration)
         else:
             item.add_marker(pytest.mark.unit)
+
+
+@pytest.fixture(autouse=True)
+def _prepare_database_for_integration_tests(
+    request: pytest.FixtureRequest,
+) -> None:
+    """Prepare the disposable PostgreSQL schema for every DB/API test.
+
+    Some integration tests create a module-level TestClient and therefore do
+    not request the shared client fixture. Marker-based opt-in keeps
+    database setup out of isolated unit tests while covering those direct
+    API integration tests as well.
+    """
+    if request.node.get_closest_marker("integration") is not None:
+        request.getfixturevalue("prepare_test_database")
