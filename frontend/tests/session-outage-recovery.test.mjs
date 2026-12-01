@@ -33,12 +33,12 @@ test("Study Abroad, Web and Browser Agent preserve sessions during service outag
 
   for (const [path, label] of pages) {
     const code = source(path);
-    assert.match(code, /getAccessToken\\(\\{ allowRefresh: false \\}\\)/, label);
-    assert.match(code, /hasRefreshToken\\(\\)/, label);
+    assert.match(code, /getAccessToken\(\{ allowRefresh: false \}\)/, label);
+    assert.match(code, /hasRefreshToken\(\)/, label);
     assert.match(code, /SessionServiceUnavailable/, label);
-    assert.match(code, /AbortSignal\\.timeout\\(12_000\\)/, label);
-    assert.match(code, /response\\.status === 401 \\|\\| response\\.status === 403/, label);
-    assert.match(code, /if \\(!response\\.ok\\) return <SessionServiceUnavailable \\/>/, label);
+    assert.match(code, /AbortSignal\.timeout\(12_000\)/, label);
+    assert.match(code, /response\.status === 401 \|\| response\.status === 403/, label);
+    assert.match(code, /if \(!response\.ok\) return <SessionServiceUnavailable \/>/, label);
     assert.doesNotMatch(code, /clearAccessToken|clearRefreshToken/, label);
   }
 });
