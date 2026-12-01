@@ -8,13 +8,32 @@ This deployment is **local to your computer only** and is not safe to
 publish through Tailscale Funnel, Cloudflare Tunnel, port-forwarding,
 or an Internet-facing reverse proxy.
 
-## Start with one command
+## Use the reviewed PR #36 release branch
+
+**Do not pull `main` for this staging setup.** The release candidate is on
+`release/core-without-study-abroad-20261027`; its historical branch name
+does not mean Study Abroad is excluded. Study Abroad is included in PR #36.
+
+In the existing checkout, first inspect local changes. If `git status --short`
+shows edits you need, stop and preserve them before switching branches.
 
 ```bash
 cd ~/aqlyra-rag-ai
-git pull --ff-only origin main
+git status --short
+git fetch origin
+if git show-ref --verify --quiet refs/heads/release/core-without-study-abroad-20261027; then
+  git switch release/core-without-study-abroad-20261027
+else
+  git switch --track -c release/core-without-study-abroad-20261027 origin/release/core-without-study-abroad-20261027
+fi
+git pull --ff-only origin release/core-without-study-abroad-20261027
 bash scripts/ops/mac_local_up.sh
 ```
+
+The reviewed candidate at the time of this guide is
+`665e1fbf32fb1c5afb8138f39b2af5caf6b40bb2`. Verify the checked-out
+commit with `git rev-parse HEAD` before testing. This is an unmerged PR
+branch; running it locally does not merge or deploy anything.
 
 If the repository does not exist yet:
 
@@ -45,6 +64,49 @@ The script:
 No database or upload volume is wiped, and no paid cloud resource is
 created. Existing non-placeholder configuration and credentials stay
 unchanged.
+
+## Local acceptance checklist
+
+Use synthetic data only. The local launcher starts a real app/database stack,
+but it does not create a public HTTPS deployment and does not replace the
+GitHub Actions security/E2E checks.
+
+1. Register test account A, retrieve its six-digit code from Mailpit, verify,
+   and sign in.
+2. Upload a small synthetic Markdown or PDF file in A's workspace and wait
+   until processing completes. Confirm A can see the document and its content.
+3. Sign out. Register a separate test account B using a different synthetic
+   email address, verify through Mailpit, and sign in. Confirm B sees no
+   documents, conversations or Study Abroad cases belonging to A.
+4. Sign back in as A and verify the Study Abroad workspace remains available.
+   Use only synthetic case details; do not enter passport data or real
+   application records.
+5. Check backend readiness and the frontend login page again after a restart.
+
+The exact-head GitHub Actions **Native ARM64 Full-stack Predeploy** workflow
+also runs automated two-account HTTP checks against disposable PostgreSQL /
+pgvector and Redis. On the currently reviewed PR #36 head, all 14 required
+checks passed. That workflow uses deterministic CI providers and does not prove
+live HTTPS, real SMTP/Google OAuth, real-model quality, voice-provider behavior,
+or offsite backup recovery.
+
+To inspect the running local stack without deleting volumes:
+
+```bash
+docker compose --env-file backend/.env -f docker-compose.yml \\
+  -f docker-compose.mac-local.yml --profile production ps
+```
+
+To stop containers while retaining the database and uploads, use:
+
+```bash
+docker compose --env-file backend/.env -f docker-compose.yml \\
+  -f docker-compose.mac-local.yml --profile production stop
+```
+
+Do not use `down -v` or prune volumes. No Cloudflare/Quick Tunnel is enabled
+by this procedure; keep the app loopback-only until a separate public HTTPS
+staging design and its authentication controls are reviewed.
 
 ## Open the real software
 
