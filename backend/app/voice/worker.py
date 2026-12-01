@@ -759,7 +759,9 @@ async def aqlyra_voice_session(
         ),
         tts=tts_model,
         vad=silero.VAD.load(),
-        turn_handling=voice_turn_handling_options(),
+        turn_handling=TurnHandlingOptions(
+            **voice_turn_handling_options()
+        ),
     )
 
     voice_agent = (
