@@ -125,39 +125,90 @@ jobs:
           alembic upgrade head
           alembic current
 
-      - name: Verify core-only migration semantics (fresh and legacy databases)
+            - name: Verify Study Abroad migration semantics (fresh and legacy databases)
         working-directory: backend
         env:
           PGPASSWORD: postgres
         run: |
           set -Eeuo pipefail
-          # Fresh database: optional Study Abroad tables/columns must not be created.
-          fresh_count="$(psql --host localhost --username postgres --dbname aqlyra_rag_ai --tuples-only --no-align --command \
-            "SELECT count(*) FROM information_schema.tables WHERE table_schema='public' AND table_name IN ('study_cases','study_case_documents','study_research_reports','study_universities')")"
-          test "$fresh_count" = "0"
 
-          # Simulate an older installation that already has its optional tables.
+          # Fresh install: normal forward migrations must create all four
+          # owner-scoped Study Abroad tables and the program-fit columns.
+          fresh_tables="$(psql --host localhost --username postgres --dbname aqlyra_rag_ai --tuples-only --no-align --command \
+            "SELECT count(*) FROM information_schema.tables WHERE table_schema='public' AND table_name IN ('study_cases','study_case_documents','study_research_reports','study_universities')")"
+          test "$fresh_tables" = "4"
+          fresh_fit_columns="$(psql --host localhost --username postgres --dbname aqlyra_rag_ai --tuples-only --no-align --command \
+            "SELECT count(*) FROM information_schema.columns WHERE table_schema='public' AND ((table_name='study_cases' AND column_name='applicant_facts') OR (table_name='study_universities' AND column_name='requirements'))")"
+          test "$fresh_fit_columns" = "2"
+
+          # Upgrade an older real Study Abroad schema containing representative
+          # user-owned data. The forward migration must retain cases, document
+          # links, research records and university notes while adding fit fields.
           createdb --host localhost --username postgres aqlyra_rag_ai_legacy
           psql --host localhost --username postgres --dbname aqlyra_rag_ai_legacy --set ON_ERROR_STOP=1 \
             --command "CREATE EXTENSION IF NOT EXISTS vector"
           legacy_url="postgresql+psycopg://postgres:postgres@localhost:5432/aqlyra_rag_ai_legacy"
           DATABASE_URL="$legacy_url" alembic upgrade d4ec2f9b7860
+
           psql --host localhost --username postgres --dbname aqlyra_rag_ai_legacy --set ON_ERROR_STOP=1 <<'SQL'
-          CREATE TABLE study_cases (id text PRIMARY KEY, migration_sentinel text NOT NULL);
-          CREATE TABLE study_case_documents (id text PRIMARY KEY, migration_sentinel text NOT NULL);
-          CREATE TABLE study_research_reports (id text PRIMARY KEY, migration_sentinel text NOT NULL);
-          CREATE TABLE study_universities (id text PRIMARY KEY, migration_sentinel text NOT NULL);
-          INSERT INTO study_cases VALUES ('case-1', 'preserve-me');
-          INSERT INTO study_case_documents VALUES ('link-1', 'preserve-me');
-          INSERT INTO study_research_reports VALUES ('report-1', 'preserve-me');
-          INSERT INTO study_universities VALUES ('university-1', 'preserve-me');
+          INSERT INTO users
+            (id, email, username, hashed_password, is_active, created_at, updated_at)
+          VALUES
+            ('user-legacy', 'legacy-study@example.test', 'legacy-study',
+             'test-hash', true, NOW(), NOW());
+
+          INSERT INTO documents
+            (id, user_id, original_filename, stored_filename, storage_path,
+             content_type, file_extension, file_size, checksum_sha256,
+             created_at, updated_at)
+          VALUES
+            ('document-legacy', 'user-legacy', 'transcript.pdf', 'legacy.pdf',
+             'legacy/transcript.pdf', 'application/pdf', 'pdf', 128,
+             'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa',
+             NOW(), NOW());
+
+          INSERT INTO study_cases
+            (id, user_id, workflow, nationality, residence_country,
+             destination_country, degree_level, study_field, intake, notes,
+             stage, checklist, created_at, updated_at)
+          VALUES
+            ('case-legacy', 'user-legacy', 'student', 'Bangladesh', 'Japan',
+             'Germany', 'Masters', 'Computer Science', '2027',
+             'preserve-case', 'profile', '{}', NOW(), NOW());
+
+          INSERT INTO study_case_documents (case_id, document_id, checklist_key)
+          VALUES ('case-legacy', 'document-legacy', 'transcript');
+
+          INSERT INTO study_research_reports
+            (id, case_id, topic, question, answer, sources, searched_at)
+          VALUES
+            ('report-legacy', 'case-legacy', 'requirements',
+             'legacy question', 'preserve-report', '[]', NOW());
+
+          INSERT INTO study_universities
+            (id, case_id, name, program, program_url, application_status,
+             deadline, notes, created_at)
+          VALUES
+            ('university-legacy', 'case-legacy', 'Legacy University',
+             'MSc AI', 'https://example.edu/program', 'researching',
+             '2027-01-01', 'preserve-university', NOW());
           SQL
+
           DATABASE_URL="$legacy_url" alembic upgrade head
-          for table in study_cases study_case_documents study_research_reports study_universities; do
-            value="$(psql --host localhost --username postgres --dbname aqlyra_rag_ai_legacy --tuples-only --no-align --command "SELECT migration_sentinel FROM $table WHERE migration_sentinel='preserve-me'")"
-            test "$value" = "preserve-me"
-          done
-          echo "PASS: fresh Core DB has no Study Abroad tables; legacy tables/data survive upgrade"
+
+          case_value="$(psql --host localhost --username postgres --dbname aqlyra_rag_ai_legacy --tuples-only --no-align --command "SELECT notes FROM study_cases WHERE id='case-legacy'")"
+          link_value="$(psql --host localhost --username postgres --dbname aqlyra_rag_ai_legacy --tuples-only --no-align --command "SELECT checklist_key FROM study_case_documents WHERE case_id='case-legacy' AND document_id='document-legacy'")"
+          report_value="$(psql --host localhost --username postgres --dbname aqlyra_rag_ai_legacy --tuples-only --no-align --command "SELECT answer FROM study_research_reports WHERE id='report-legacy'")"
+          university_value="$(psql --host localhost --username postgres --dbname aqlyra_rag_ai_legacy --tuples-only --no-align --command "SELECT notes FROM study_universities WHERE id='university-legacy'")"
+          test "$case_value" = "preserve-case"
+          test "$link_value" = "transcript"
+          test "$report_value" = "preserve-report"
+          test "$university_value" = "preserve-university"
+
+          legacy_fit_columns="$(psql --host localhost --username postgres --dbname aqlyra_rag_ai_legacy --tuples-only --no-align --command \
+            "SELECT count(*) FROM information_schema.columns WHERE table_schema='public' AND ((table_name='study_cases' AND column_name='applicant_facts') OR (table_name='study_universities' AND column_name='requirements'))")"
+          test "$legacy_fit_columns" = "2"
+          echo "PASS: fresh DB includes Study Abroad schema; legacy cases, links, research and universities survive forward upgrade"
 
       - name: Run research-agent golden evaluation gates
         working-directory: backend
