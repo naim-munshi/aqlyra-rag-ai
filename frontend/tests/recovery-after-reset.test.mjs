@@ -20,7 +20,7 @@ test("successful OTP reset alone is required before sign in attempt", () => {
 });
 
 test("canonical navigation routes and recovery links exist", () => {
-  for (const page of ["login", "forgot-password", "register", "study-abroad"]) {
+  for (const page of ["login", "forgot-password", "register"]) {
     assert.ok(existsSync(path.join(root, "src/app", page, "page.tsx")), page);
   }
   assert.ok(existsSync(path.join(root, "src/app/api/auth/login/route.ts")));

@@ -7,9 +7,15 @@
 - **Source of integration:** the verified code snapshot of Draft PR #35,
   commit `6458786dc1c79b549ebc0800f936fbc127d8e2f7`.
 - **Excluded**: all Study Abroad API, models, business logic, schemas,
-  migration `d4ec2f9b7860`, tests, Next.js route and UI.
-  The authenticated /study-abroad page and /api/v1/study-abroad APIs must
-  respond 404 rather than being displayed or operating unexpectedly.
+  tests, Next.js route and UI. The authenticated /study-abroad page and
+  /api/v1/study-abroad APIs must respond 404 rather than being displayed or
+  operating unexpectedly.
+- Historical Alembic revisions `d4ec2f9b7860` and `0bd6703bf8a4` remain
+  in the linear migration ancestry as **DDL-free compatibility placeholders**.
+  Fresh Core databases therefore create no Study Abroad tables or columns.
+  Existing databases that already applied the former feature migrations keep
+  their historical tables and data unchanged; the Core release performs no
+  Study Abroad create/drop/alter operations and never runs a destructive downgrade.
 - **Included**: existing RAG document ingestion, indexing, embeddings,
   pgvector schema and hybrid retrieval; auth and revocation fixes; AI Files;
   Web Research; the Browser Agent in disabled/fail-closed production mode;

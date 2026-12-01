@@ -1,9 +1,13 @@
 # GitHub main branch ruleset - owner setup and verification
 
-Status as checked on 2026-10-27: `main` is not protected and there are no
-active repository rulesets. **This requires a GitHub repository administrator's
-explicit action.** GitHub's connected code integration cannot update Rulesets;
-do not confuse an always-on CI job with enforced branch protection.
+Status as re-checked on 2026-12-01: the active `aqlyra-main-production-gate`
+ruleset targets the default branch and enforces all 11 job checks plus deletion
+and non-fast-forward protection. However, its current review settings are
+**not sufficient**: `required_approving_review_count=0` and
+`require_last_push_approval=false`. The owner must update these to 1 and true,
+then read the ruleset back. The connected GitHub code integration exposes
+read-only Ruleset access; use the repository Settings UI or an authorized
+administrator client. Do not confuse an always-on CI job with independent review.
 
 ## Owner action - create one enforced ruleset
 

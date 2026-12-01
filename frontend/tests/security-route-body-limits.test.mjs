@@ -15,7 +15,6 @@ const authenticatedJsonRoutes = [
   "agent/browser/plan",
   "agent/browser/execute",
   "web/research",
-  "study-abroad/[...path]",
   "chat/normal/stream",
   "voice/session",
   "rag/answer",

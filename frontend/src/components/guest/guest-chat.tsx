@@ -85,7 +85,7 @@ export function GuestChat() {
           <p className="mt-2 leading-6 text-slate-300">
             Chat without an account (up to {usage} requests/hour per IP).
             Your chat is not saved. File uploads, private knowledge, history,
-            and Study Abroad documents require an account.
+            and history require an account.
           </p>
           <p className="mt-2 text-xs leading-5 text-slate-400">
             Privacy: your public IP address and request count are visible only

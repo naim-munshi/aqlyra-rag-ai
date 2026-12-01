@@ -60,7 +60,7 @@ passport scans, raw user messages or medical records).
 | Private RAG | Real-file ingest/OCR/embedding, retrieval quality with cited answers; no cross-user documents in responses; unsupported claims refused |
 | AI Files | Create and download actual DOCX/XLSX/PPTX/PDF/MD, enforce cross-account 404, delete/version, require fresh consent whenever source selection changes |
 | Browser Agent | Remain production-disabled until separate OS/container isolation, egress firewall, durable approvals, prompt injection/SSRF review |
-| Migrations | Rehearse `f18a3c42e917` on a **restored disposable database** with backed-up uploads, not a live wipe. The Study Abroad migration `d4ec2f9b7860` must not ship in this scoped release. |
+| Migrations | Rehearse `f18a3c42e917` on a **restored disposable database** with backed-up uploads, not a live wipe. Historical Study Abroad revisions `d4ec2f9b7860` and `0bd6703bf8a4` remain as DDL-free placeholders to preserve Alembic ancestry: fresh Core databases create no Study Abroad tables/columns, while existing installations retain any historical tables/data untouched. No Study Abroad DDL or destructive downgrade ships in this scoped release. |
 | Backups | Encrypt and test an off-host backup (Postgres + uploads + private artifacts) and record RPO/RTO/retention/restore owner |
 | Language rendering | Inspect Japanese, Bangla, Arabic and mixed-script files on real Office/PDF clients; PDF glyph/shaping support may fail |
 | Performance | Synthetic load, p95 latency, error/rate-limit behavior, memory/CPU quotas and provider spend |
