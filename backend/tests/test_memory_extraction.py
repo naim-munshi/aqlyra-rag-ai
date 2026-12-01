@@ -1,4 +1,5 @@
 import json
+from types import SimpleNamespace
 
 import pytest
 from sqlalchemy import select
@@ -17,6 +18,7 @@ from app.services.memory_extraction_service import (
     extract_memories_best_effort,
     extract_memories_for_message,
 )
+from app.services.memory_service import normalize_memory_content
 
 
 def create_user(
@@ -132,6 +134,73 @@ def test_extracts_valid_durable_memory(
     assert memory.content == (
         "I prefer Python over Java."
     )
+
+
+def test_explicit_preference_update_retires_exact_previous_memory(
+    db_session: Session,
+) -> None:
+    user = create_user(db_session, suffix="extract-update")
+    old_content, old_normalized = normalize_memory_content(
+        "I prefer Java."
+    )
+    old_memory = Memory(
+        user_id=str(user.id),
+        kind="preference",
+        content=old_content,
+        normalized_content=old_normalized,
+        importance=0.8,
+        confidence=0.95,
+    )
+    db_session.add(old_memory)
+    db_session.commit()
+
+    message = create_message(
+        db_session,
+        user=user,
+        content="I now prefer Python instead of Java.",
+    )
+    payload = {
+        "memories": [{
+            "kind": "preference",
+            "content": "I prefer Python instead of Java.",
+            "importance": 0.9,
+            "confidence": 0.98,
+        }],
+        "retirements": [{
+            "kind": "preference",
+            "content": "I prefer Java.",
+            "confidence": 0.98,
+        }],
+    }
+
+    class RecordingProvider:
+        input_text = ""
+
+        def generate(self, *, instructions: str, input_text: str):
+            self.input_text = input_text
+            return SimpleNamespace(
+                text=json.dumps(payload, ensure_ascii=False)
+            )
+
+    provider = RecordingProvider()
+    memories = extract_memories_for_message(
+        db=db_session,
+        user_id=str(user.id),
+        source_message_id=message.id,
+        provider=provider,
+    )
+
+    db_session.refresh(old_memory)
+    supplied_context = json.loads(provider.input_text)
+
+    assert {
+        "kind": "preference",
+        "content": "I prefer Java.",
+    } in supplied_context["CURRENT_ACTIVE_MEMORIES"]
+    assert old_memory.is_active is False
+    assert len(memories) == 1
+    assert memories[0].content == "I prefer Python instead of Java."
+    assert memories[0].is_active is True
 
 
 def test_empty_extraction_writes_nothing(

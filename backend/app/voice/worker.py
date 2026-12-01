@@ -21,6 +21,7 @@ from livekit.plugins import groq, silero
 from app.config.settings import settings
 from app.voice.job_metadata import VoiceJobData
 from app.voice.job_authorization import authorize_voice_job
+from app.voice.turn_handling import voice_turn_handling_options
 from app.database.connection import (
     SessionLocal,
 )
@@ -759,14 +760,7 @@ async def aqlyra_voice_session(
         ),
         tts=tts_model,
         vad=silero.VAD.load(),
-        turn_handling=(
-            TurnHandlingOptions(
-                turn_detection="vad",
-                preemptive_generation={
-                    "enabled": False,
-                },
-            )
-        ),
+        turn_handling=voice_turn_handling_options(),
     )
 
     voice_agent = (

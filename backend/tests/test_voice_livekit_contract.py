@@ -34,6 +34,19 @@ def _configure(monkeypatch):
     monkeypatch.setattr(voice, "_dispatch_voice_agent", lambda **_: None)
 
 
+def test_voice_turn_handling_allows_vad_barge_in_without_speculative_side_effects():
+    from app.voice.turn_handling import voice_turn_handling_options
+
+    options = voice_turn_handling_options()
+    assert options["turn_detection"] == "vad"
+    assert options["interruption"]["enabled"] is True
+    assert options["interruption"]["mode"] == "vad"
+    assert options["interruption"]["min_duration"] == 0.3
+    assert options["interruption"]["min_words"] == 1
+    assert options["interruption"]["resume_false_interruption"] is True
+    assert options["preemptive_generation"]["enabled"] is False
+
+
 def _jwt_claims(token: str) -> dict:
     parts = token.split(".")
     assert len(parts) == 3
