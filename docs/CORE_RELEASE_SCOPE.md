@@ -42,7 +42,7 @@ by accident. Production deployment is separately gated.
 
 ## Phase sequence
 
-1. GitHub main protection verified.
+1. An active `main` Ruleset exists and enforces required CI/deletion/force-push controls; independent approval is still blocked until the owner sets one required approval and latest-push approval.
 2. Staging infrastructure: currently incomplete. Existing Railway
    `Aqlyra-Staging` has uncommitted backend + pgvector service drafts but
    no confirmed live deployment, private volumes, Redis or frontend.
