@@ -977,6 +977,20 @@ def generate_anonymous_chat_reply(
             evidence_tokens=None,
         )
 
+    # Preserve the same public-fact and Aqlyra-identity guards used by
+    # signed-in Converse. Anonymous turns never retrieve personal memories.
+    public_fact_reply = unverified_officeholder_reply(cleaned)
+    identity_answer = resolve_product_identity_answer(cleaned)
+    last_assistant = (
+        history[-1]["content"]
+        if history and history[-1]["role"] == "assistant"
+        else None
+    )
+    founder_followup = resolve_founder_followup_answer(
+        cleaned,
+        last_assistant_content=last_assistant,
+    )
+
     safe_history = [
         SimpleNamespace(role=item["role"], content=item["content"])
         for item in history
@@ -986,10 +1000,22 @@ def generate_anonymous_chat_reply(
         current_message=cleaned,
         memories=(),
     )
-    active_provider = select_provider_for_normal_chat(
-        message=cleaned,
-        provider=provider,
-    )
+
+    if public_fact_reply is not None:
+        active_provider = PublicFactGuardProvider(public_fact_reply)
+        input_text = cleaned
+    elif identity_answer is not None:
+        active_provider = ProductIdentityLLMProvider(identity_answer)
+        input_text = cleaned
+    elif founder_followup is not None:
+        active_provider = ProductIdentityLLMProvider(founder_followup)
+        input_text = cleaned
+    else:
+        active_provider = select_provider_for_normal_chat(
+            message=cleaned,
+            provider=provider,
+        )
+
     generation = active_provider.generate(
         instructions=_NORMAL_CHAT_INSTRUCTIONS,
         input_text=input_text,
