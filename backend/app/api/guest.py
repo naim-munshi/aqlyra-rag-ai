@@ -7,6 +7,7 @@ import time
 from typing import Literal
 
 from fastapi import APIRouter, HTTPException, Request, status
+from fastapi.responses import JSONResponse
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator, model_validator
 
 from app.config.settings import settings
@@ -146,6 +147,12 @@ async def public_chat(request: Request):
         raw_body=raw_body,
     )
 
+    # Charge every authenticated-by-proxy request before parsing/validation,
+    # so invalid signed payloads cannot bypass the per-IP quota.
+    # Redis is required; this limiter remains active when global user limits
+    # are disabled.
+    limit_guest_chat_request(client_ip)
+
     try:
         payload = PublicChatRequest.model_validate(json.loads(raw_body))
     except (json.JSONDecodeError, UnicodeDecodeError, ValidationError, TypeError) as exc:
@@ -153,10 +160,6 @@ async def public_chat(request: Request):
             status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
             detail="Invalid public chat request",
         ) from exc
-
-    # Redis is required. The guest limiter is forced on even when the
-    # authenticated-account rate-limit switch is disabled.
-    limit_guest_chat_request(client_ip)
 
     try:
         result = generate_anonymous_chat_reply(
@@ -178,7 +181,7 @@ async def public_chat(request: Request):
         ) from exc
     except LLMProviderPayloadTooLargeError as exc:
         raise HTTPException(
-            status_code=status.HTTP_413_REQUEST_ENTITY_TOO_LARGE,
+            status_code=413,
             detail="The message is too large for the AI provider.",
         ) from exc
     except LLMValidationError as exc:
@@ -209,7 +212,10 @@ async def public_chat(request: Request):
             detail="The AI provider returned an invalid response.",
         ) from exc
 
-    return {
-        "answer": result.content,
-        "hourly_limit": settings.GUEST_CHAT_REQUESTS_PER_HOUR,
-    }
+    return JSONResponse(
+        {
+            "answer": result.content,
+            "hourly_limit": settings.GUEST_CHAT_REQUESTS_PER_HOUR,
+        },
+        headers={"Cache-Control": "private, no-store"},
+    )
