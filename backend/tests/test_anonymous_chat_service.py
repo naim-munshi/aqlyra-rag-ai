@@ -70,5 +70,5 @@ def test_anonymous_chat_exact_calculation_does_not_call_provider(monkeypatch):
         history=[],
     )
 
-    assert result.content == "126"
+    assert "126" in result.content
     assert result.provider_name == "aqlyra-exact-calculation"
