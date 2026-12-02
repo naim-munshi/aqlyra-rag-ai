@@ -119,7 +119,10 @@ def _verify_signed_proxy_request(*, request: Request, raw_body: bytes) -> str:
         )
 
     digest = hashlib.sha256(raw_body).hexdigest()
-    signed_payload = f"{timestamp}:{client_ip}:{digest}".encode("utf-8")
+    # The Vercel proxy signs the exact header value it received. Keep that
+    # original string for signature verification; use the normalized address
+    # only for the Redis rate-limit identity.
+    signed_payload = f"{timestamp}:{raw_ip}:{digest}".encode("utf-8")
     expected_signature = hmac.new(
         secret.encode("utf-8"),
         signed_payload,
