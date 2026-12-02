@@ -33,7 +33,6 @@ def test_detects_founder_variations() -> None:
 def test_multilingual_founder_search_aliases() -> None:
     cases = (
         "Aqlyra founder",
-        "Who created Aqlyra?",
         "Aqlyra owner",
         "Aqlyra developer",
         "Aqlyraの創設者は？",
@@ -48,6 +47,11 @@ def test_multilingual_founder_search_aliases() -> None:
         match = detect_product_identity_intent(message)
         assert match is not None, message
         assert match.intent == ProductIdentityIntent.FOUNDER, message
+
+    for message in ("Aqlyra creator", "Who created Aqlyra?"):
+        match = detect_product_identity_intent(message)
+        assert match is not None
+        assert match.intent == ProductIdentityIntent.CREATOR
 
 
 def test_japanese_founder_answer_uses_english_canonical_name() -> None:
