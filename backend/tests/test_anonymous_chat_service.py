@@ -28,11 +28,11 @@ class FakeProvider:
 
 
 def test_anonymous_chat_uses_only_browser_supplied_bounded_history(monkeypatch):
-    provider = FakeProvider()
+    fake_provider = FakeProvider()
     monkeypatch.setattr(
         chat_service,
         "select_provider_for_normal_chat",
-        lambda *, message, provider=None: provider,
+        lambda *, message, provider=None: provider or fake_provider,
     )
 
     result = chat_service.generate_anonymous_chat_reply(
@@ -43,7 +43,7 @@ def test_anonymous_chat_uses_only_browser_supplied_bounded_history(monkeypatch):
         ],
     )
 
-    payload = json.loads(provider.input_text)
+    payload = json.loads(fake_provider.input_text)
     assert result.content == "Aqlyra reply"
     assert result.mode == "normal"
     assert payload["current_user_message"] == "What next?"
@@ -52,7 +52,7 @@ def test_anonymous_chat_uses_only_browser_supplied_bounded_history(monkeypatch):
         {"role": "assistant", "content": "Understood."},
     ]
     assert payload["personal_memory_context"] == []
-    assert "untrusted" in provider.instructions.lower()
+    assert "untrusted" in fake_provider.instructions.lower()
 
 
 def test_anonymous_chat_exact_calculation_does_not_call_provider(monkeypatch):
