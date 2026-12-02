@@ -3,6 +3,7 @@ import logging
 import re
 from contextlib import nullcontext
 from dataclasses import dataclass
+from types import SimpleNamespace
 from typing import Any
 
 from sqlalchemy import select
@@ -940,6 +941,70 @@ def generate_web_chat_reply(
         input_tokens=None,
         output_tokens=None,
         total_tokens=None,
+        evidence_tokens=None,
+    )
+
+
+def generate_anonymous_chat_reply(
+    *,
+    message: str,
+    history: list[dict[str, str]],
+    provider: LLMProvider | None = None,
+) -> ChatExecutionResult:
+    """Generate a normal-chat answer without a user, DB row, or stored history.
+
+    The browser supplies a bounded local-only conversation tail. It is treated
+    as untrusted context and is never persisted or used for personal-memory
+    retrieval, private document retrieval, or account-specific personalization.
+    """
+    cleaned = message.strip()
+    if not cleaned:
+        raise ChatValidationError("Message cannot be empty")
+
+    computed = exact_calculation_reply(cleaned)
+    if computed is not None:
+        return ChatExecutionResult(
+            content=computed,
+            mode="normal",
+            provider_name="aqlyra-exact-calculation",
+            model_name="bounded-decimal-ast-v1",
+            response_id=None,
+            citations=(),
+            is_refusal=False,
+            input_tokens=None,
+            output_tokens=None,
+            total_tokens=None,
+            evidence_tokens=None,
+        )
+
+    safe_history = [
+        SimpleNamespace(role=item["role"], content=item["content"])
+        for item in history
+    ]
+    input_text = _normal_chat_input(
+        history=safe_history,
+        current_message=cleaned,
+        memories=(),
+    )
+    active_provider = select_provider_for_normal_chat(
+        message=cleaned,
+        provider=provider,
+    )
+    generation = active_provider.generate(
+        instructions=_NORMAL_CHAT_INSTRUCTIONS,
+        input_text=input_text,
+    )
+    return ChatExecutionResult(
+        content=generation.text,
+        mode="normal",
+        provider_name=generation.provider_name,
+        model_name=generation.model_name,
+        response_id=generation.response_id,
+        citations=(),
+        is_refusal=False,
+        input_tokens=generation.input_tokens,
+        output_tokens=generation.output_tokens,
+        total_tokens=generation.total_tokens,
         evidence_tokens=None,
     )
 
