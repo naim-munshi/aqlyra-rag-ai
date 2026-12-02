@@ -1,11 +1,10 @@
-name: Aqlyra Free Watchdog
+name: Aqlyra Browser Watchdog
 
 on:
-  # Keep the API available for part of each hour without consuming the
-  # entire shared Free-instance-hours allowance.
+  # Launch a real browser against the app twice each hour.
   schedule:
     - cron: "7,37 * * * *"
-    # A deeper database/schema readiness check once per day (03:17 UTC).
+    # Check API/database readiness once daily at 03:17 UTC.
     - cron: "17 3 * * *"
   workflow_dispatch:
 
@@ -13,61 +12,97 @@ permissions:
   contents: read
 
 concurrency:
-  group: aqlyra-free-watchdog
+  group: aqlyra-browser-watchdog
   cancel-in-progress: false
 
 jobs:
-  api-liveness:
-    name: Check Render API liveness
+  browser-app-check:
+    name: Open Aqlyra app in Chromium
     runs-on: ubuntu-latest
-    timeout-minutes: 4
+    timeout-minutes: 8
     steps:
-      - name: Probe API and validate response
-        shell: bash
-        env:
-          HEALTH_URL: https://aqlyra-api-free-launch.onrender.com/api/v1/health
+      - name: Set up Node.js
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: "24"
+
+      - name: Install pinned Playwright
         run: |
-          set -Eeuo pipefail
-          body="$(mktemp)"
-          trap 'rm -f "$body"' EXIT
+          npm install --no-save --no-package-lock playwright@1.56.1
+          npx playwright install --with-deps chromium
 
-          for attempt in 1 2 3 4 5 6; do
-            http_code="000"
-            if http_code="$(curl --silent --show-error --max-time 20 \
-              --output "$body" --write-out '%{http_code}' "$HEALTH_URL")" \
-              && [[ "$http_code" == "200" ]] \
-              && python - "$body" <<'PY'
-          import json
-          import sys
+      - name: Enter Aqlyra and verify backend readiness
+        env:
+          AQLYRA_APP_URL: https://aqlyra-ai.vercel.app
+        run: |
+          node <<'JS'
+          const { chromium } = require("playwright");
 
-          with open(sys.argv[1], encoding="utf-8") as response_file:
-              payload = json.load(response_file)
+          (async () => {
+            const browser = await chromium.launch({ headless: true });
+            const page = await browser.newPage();
+            page.setDefaultTimeout(20000);
 
-          if payload.get("status") != "healthy":
-              raise SystemExit("API liveness status is not healthy")
-          if payload.get("service") != "aqlyra-rag-ai":
-              raise SystemExit("Unexpected service identity")
-          PY
-            then
-              echo "PASS: Aqlyra API liveness is healthy (HTTP 200)."
-              {
-                echo "### Aqlyra API liveness"
-                echo "- Result: **healthy**"
-                echo "- Endpoint: `/api/v1/health`"
-                echo "- HTTP status: `200`"
-              } >> "$GITHUB_STEP_SUMMARY"
-              exit 0
-            fi
+            try {
+              // Open the real public app route as an anonymous visitor.
+              const home = await page.goto(process.env.AQLYRA_APP_URL, {
+                waitUntil: "domcontentloaded",
+                timeout: 45000,
+              });
+              if (!home || !home.ok()) {
+                throw new Error(`Aqlyra home page failed: HTTP ${home?.status() ?? "no response"}`);
+              }
+              await page.locator("body").waitFor({ state: "visible" });
+              const homeText = await page.locator("body").innerText();
+              if (!/Aqlyra/i.test(homeText)) {
+                throw new Error("Aqlyra home page did not render expected app content");
+              }
+              console.log(`PASS: opened Aqlyra home page (HTTP ${home.status()})`);
 
-            echo "Attempt $attempt/6 did not return a valid healthy response (HTTP $http_code)."
-            if [[ "$attempt" -lt 6 ]]; then
-              sleep 10
-            fi
-          done
+              // Open the actual sign-in screen; do not submit credentials or
+              // create a production user/session from an automated account.
+              const login = await page.goto(new URL("/login", process.env.AQLYRA_APP_URL).toString(), {
+                waitUntil: "domcontentloaded",
+                timeout: 45000,
+              });
+              if (!login || !login.ok()) {
+                throw new Error(`Aqlyra login page failed: HTTP ${login?.status() ?? "no response"}`);
+              }
+              await page.getByText("Sign in to Aqlyra", { exact: true }).waitFor();
+              console.log(`PASS: opened Aqlyra sign-in screen (HTTP ${login.status()})`);
 
-          echo "::error::Aqlyra API did not become healthy after 6 attempts."
-          cat "$body" || true
-          exit 1
+              // This frontend proxy calls the existing Render API /readiness
+              // endpoint, so it wakes the backend and checks its dependencies.
+              const health = await page.goto(new URL("/api/health", process.env.AQLYRA_APP_URL).toString(), {
+                waitUntil: "domcontentloaded",
+                timeout: 45000,
+              });
+              if (!health || !health.ok()) {
+                throw new Error(`Aqlyra readiness proxy failed: HTTP ${health?.status() ?? "no response"}`);
+              }
+              const readiness = await health.json();
+              if (readiness.status !== "ready") {
+                throw new Error("Aqlyra backend readiness proxy did not report ready");
+              }
+              console.log("PASS: Aqlyra frontend readiness proxy reports ready");
+              await browser.close();
+            } catch (error) {
+              await page.screenshot({ path: "aqlyra-watchdog-failure.png", fullPage: true }).catch(() => {});
+              await browser.close();
+              console.error(error);
+              process.exit(1);
+            }
+          })();
+          JS
+
+      - name: Upload failure screenshot
+        if: failure()
+        uses: actions/upload-artifact@ea8ba8f2f9f5c30a9c9e0a3e4b8e9b3c # v4
+        with:
+          name: aqlyra-browser-watchdog-failure
+          path: aqlyra-watchdog-failure.png
+          if-no-files-found: ignore
+          retention-days: 3
 
   api-readiness:
     name: Daily API dependency readiness
