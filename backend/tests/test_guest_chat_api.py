@@ -165,6 +165,11 @@ def test_public_chat_rejects_system_role_in_client_history(
     monkeypatch,
 ) -> None:
     _enable_guest_chat(monkeypatch)
+    monkeypatch.setattr(
+        guest_api,
+        "limit_guest_chat_request",
+        lambda client_ip: None,
+    )
     body = json.dumps(
         {
             "message": "Hello",
