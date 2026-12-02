@@ -37,20 +37,25 @@ export function GuestChat() {
   const chatEndRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
+    let restoredTurns: Turn[] = [];
     try {
       const stored = window.localStorage.getItem(CHAT_STORAGE_KEY);
       if (stored) {
         const parsed: unknown = JSON.parse(stored);
         if (Array.isArray(parsed)) {
-          const restoredTurns = parsed.filter(isTurn).slice(-MAX_LOCAL_TURNS);
-          window.queueMicrotask(() => setTurns(restoredTurns));
+          restoredTurns = parsed.filter(isTurn).slice(-MAX_LOCAL_TURNS);
         }
       }
     } catch {
       // Browser storage can be disabled or full. Chat remains usable in memory.
-    } finally {
-      setHistoryReady(true);
     }
+
+    // Restore the data and enable persistence in one batch. Otherwise the
+    // empty initial state could remove the saved history before it restores.
+    window.queueMicrotask(() => {
+      setTurns(restoredTurns);
+      setHistoryReady(true);
+    });
   }, []);
 
   useEffect(() => {
