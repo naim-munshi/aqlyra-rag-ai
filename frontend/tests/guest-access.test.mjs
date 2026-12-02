@@ -8,7 +8,6 @@ const login = read("../src/app/login/page.tsx");
 const guestPage = read("../src/app/guest/page.tsx");
 const chat = read("../src/components/guest/guest-chat.tsx");
 const proxy = read("../src/app/api/guest/chat/route.ts");
-const admin = read("../src/app/api/admin/guest-traffic/route.ts");
 const upload = read("../src/app/api/documents/upload/route.ts");
 
 test("signed-out homepage opens public chat after the explicit rollout flag is enabled", () => {
