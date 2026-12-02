@@ -105,6 +105,13 @@ class Settings(BaseSettings):
 
     # Rate limiting / abuse protection
     RATE_LIMIT_ENABLED: bool = False
+    # Anonymous public chat is disabled until the same proxy secret is
+    # configured on the Vercel BFF and this backend service.
+    GUEST_CHAT_ENABLED: bool = False
+    GUEST_PROXY_SECRET: str = ""
+    GUEST_CHAT_REQUESTS_PER_HOUR: int = Field(
+        default=5, ge=1, le=100
+    )
     RATE_LIMIT_CLIENT_IP_HEADER: str = (
         "X-Aqlyra-Client-IP"
     )

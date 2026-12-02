@@ -11,6 +11,7 @@ from app.api.artifacts import router as artifacts_router
 from app.api.admin import router as admin_router
 from app.api.admin_users import router as admin_users_router
 from app.api.cloud_uploads import router as cloud_uploads_router
+from app.api.guest import router as guest_router
 
 from app.api.auth import (
     router as auth_router,
@@ -52,6 +53,8 @@ api_router = APIRouter()
 api_router.include_router(
     health_router
 )
+
+api_router.include_router(guest_router)
 
 api_router.include_router(
     auth_router

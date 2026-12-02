@@ -59,7 +59,7 @@ test("Aqlyra public product page is real indexable content, no login or fake out
   const login = source("src/app/login/page.tsx");
   assert.ok(login.includes('href="/about"'));
   const home = source("src/app/page.tsx");
-  assert.match(home, /return <PublicHomePage \/>/);
+  assert.match(home, /return process\.env\.NEXT_PUBLIC_AQLYRA_GUEST_ENABLED === "true"\s*\?\s*<GuestChat \/>\s*:\s*<PublicHomePage \/>;/);
 });
 
 test("Vercel preview URLs cannot compete with canonical production SEO", () => {
@@ -90,7 +90,7 @@ test("public home has indexable metadata while private workspace remains noindex
   assert.match(home, /robots: \{ index: false, follow: false \}/);
   assert.match(home, /robots: \{ index: true, follow: true \}/);
   assert.match(home, /alternates: \{ canonical: "https:\/\/aqlyra-ai\.vercel\.app\/" \}/);
-  assert.match(home, /return <PublicHomePage \/>/);
+  assert.match(home, /return process\.env\.NEXT_PUBLIC_AQLYRA_GUEST_ENABLED === "true"\s*\?\s*<GuestChat \/>\s*:\s*<PublicHomePage \/>;/);
   assert.match(home, /return <ResponsiveWorkspaceShell user=\{user\} \/>/);
   assert.doesNotMatch(home, /redirect\("\/demo"\)/);
   assert.match(marketing, /<h1/);
@@ -107,7 +107,7 @@ test("homepage discovery never requires authentication or a backend request", ()
   const marketing = source("src/components/marketing/public-home.tsx");
   const sitemap = source("src/app/sitemap.ts");
   assert.match(home, /if \(!user\)/);
-  assert.match(home, /return <PublicHomePage \/>/);
+  assert.match(home, /return process\.env\.NEXT_PUBLIC_AQLYRA_GUEST_ENABLED === "true"\s*\?\s*<GuestChat \/>\s*:\s*<PublicHomePage \/>;/);
   assert.ok(!marketing.includes("getAccessToken"));
   assert.ok(!marketing.includes("backendUrl"));
   assert.ok(!marketing.includes("UserResponse"));
