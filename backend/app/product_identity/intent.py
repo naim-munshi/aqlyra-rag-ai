@@ -42,6 +42,8 @@ _FOUNDER_LATIN = frozenset(
         "founder",
         "founded",
         "founding",
+        "owner", "owners", "developer", "developers", "developed",
+        "creator", "created", "builder", "builders",
         "protisthata",
         "prothisthata",
     }
@@ -105,7 +107,8 @@ _BENGALI_SECOND_PERSON = (
 )
 
 _BENGALI_FOUNDER = (
-    "প্রতিষ্ঠাতা",
+    "প্রতিষ্ঠাতা", "নির্মাতা", "স্রষ্টা", "মালিক", "ডেভেলপার",
+    "কে বানিয়েছে", "কে বানিয়েছে", "কে তৈরি করেছে",
 )
 
 _BENGALI_CREATOR = (
@@ -117,9 +120,7 @@ _BENGALI_CREATOR = (
     "বানানো",
 )
 
-_BENGALI_EXECUTIVE = (
-    "মালিক",
-)
+_BENGALI_EXECUTIVE = ()
 
 
 def _normalize(
@@ -171,6 +172,15 @@ def _language(
 ) -> str:
     if _has_bengali(original):
         return "bn"
+
+    if any("\u3040" <= char <= "\u30ff" for char in original):
+        return "ja"
+
+    if any("\uac00" <= char <= "\ud7af" for char in original):
+        return "ko"
+
+    if any("\u4e00" <= char <= "\u9fff" for char in original):
+        return "zh"
 
     if tokens & _BANGLISH_MARKERS:
         return "bn"
@@ -239,15 +249,21 @@ def detect_product_identity_intent(
             language=language,
         )
 
+    multilingual_founder_terms = (
+        "創設者", "創業者", "設立者", "開発者", "作った人",
+        "誰が作った", "誰が開発", "生みの親", "所有者",
+        "创始人", "創始人", "创建者", "開發者", "开发者",
+        "창립자", "설립자", "창업자", "만든 사람", "개발자", "소유자",
+        "संस्थापक", "निर्माता", "डेवलपर", "मालिक", "किसने बनाया",
+        "المؤسس", "مؤسس", "المنشئ", "المطور", "مالك",
+        "fondateur", "fondatrice", "fundador", "fundadora",
+        "gründer", "основатель", "создатель", "разработчик",
+        "développeur", "desarrollador", "desenvolvedor", "propriétaire",
+    )
     has_founder_signal = (
-        bool(
-            tokens
-            & _FOUNDER_LATIN
-        )
-        or _contains_any(
-            normalized,
-            _BENGALI_FOUNDER,
-        )
+        bool(tokens & _FOUNDER_LATIN)
+        or _contains_any(normalized, _BENGALI_FOUNDER)
+        or _contains_any(normalized, multilingual_founder_terms)
     )
 
     if has_founder_signal:
