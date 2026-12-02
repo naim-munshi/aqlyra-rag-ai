@@ -40,7 +40,7 @@ _MEMORY_CONTEXT_STOP_WORDS = frozenset({
     "as", "is", "am", "are", "was", "were", "be", "been", "being",
     "do", "does", "did", "have", "has", "had", "can", "could",
     "would", "should", "will", "may", "might", "must", "not", "no",
-    "yes", "or", "but", "if", "then", "than", "when", "where",
+    "yes", "or", "but", "if", "then", "than", "when", "where", "example",
     "what", "which", "who", "why", "how", "now", "still", "just",
     "instead", "over", "under", "about", "into", "out", "up", "down",
 })
