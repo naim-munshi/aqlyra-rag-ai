@@ -27,7 +27,7 @@ Set these variables for the production deployment:
 - `NEXT_PUBLIC_AQLYRA_GUEST_ENABLED=true`
 - `GUEST_PROXY_SECRET=<same-random-secret-as-render>`
 
-The secret must be at least 32 characters and must never use a `NEXT_PUBLIC_` prefix. The frontend proxy signs the raw bounded request body together with Vercel's `x-vercel-forwarded-for` value and a timestamp.
+Generate a new secret with `openssl rand -hex 32`. It must be at least 32 characters and must never use a `NEXT_PUBLIC_` prefix. The frontend proxy signs the raw bounded request body together with Vercel's `x-vercel-forwarded-for` value and a timestamp.
 
 ### Render API
 
