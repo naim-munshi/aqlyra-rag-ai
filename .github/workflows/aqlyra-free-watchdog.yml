@@ -1,0 +1,126 @@
+name: Aqlyra Free Watchdog
+
+on:
+  # Keep the API available for part of each hour without consuming the
+  # entire shared Free-instance-hours allowance.
+  schedule:
+    - cron: "7,37 * * * *"
+    # A deeper database/schema readiness check once per day (03:17 UTC).
+    - cron: "17 3 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: aqlyra-free-watchdog
+  cancel-in-progress: false
+
+jobs:
+  api-liveness:
+    name: Check Render API liveness
+    runs-on: ubuntu-latest
+    timeout-minutes: 4
+    steps:
+      - name: Probe API and validate response
+        shell: bash
+        env:
+          HEALTH_URL: https://aqlyra-api-free-launch.onrender.com/api/v1/health
+        run: |
+          set -Eeuo pipefail
+          body="$(mktemp)"
+          trap 'rm -f "$body"' EXIT
+
+          for attempt in 1 2 3 4 5 6; do
+            http_code="000"
+            if http_code="$(curl --silent --show-error --max-time 20 \
+              --output "$body" --write-out '%{http_code}' "$HEALTH_URL")" \
+              && [[ "$http_code" == "200" ]] \
+              && python - "$body" <<'PY'
+          import json
+          import sys
+
+          with open(sys.argv[1], encoding="utf-8") as response_file:
+              payload = json.load(response_file)
+
+          if payload.get("status") != "healthy":
+              raise SystemExit("API liveness status is not healthy")
+          if payload.get("service") != "aqlyra-rag-ai":
+              raise SystemExit("Unexpected service identity")
+          PY
+            then
+              echo "PASS: Aqlyra API liveness is healthy (HTTP 200)."
+              {
+                echo "### Aqlyra API liveness"
+                echo "- Result: **healthy**"
+                echo "- Endpoint: `/api/v1/health`"
+                echo "- HTTP status: `200`"
+              } >> "$GITHUB_STEP_SUMMARY"
+              exit 0
+            fi
+
+            echo "Attempt $attempt/6 did not return a valid healthy response (HTTP $http_code)."
+            if [[ "$attempt" -lt 6 ]]; then
+              sleep 10
+            fi
+          done
+
+          echo "::error::Aqlyra API did not become healthy after 6 attempts."
+          cat "$body" || true
+          exit 1
+
+  api-readiness:
+    name: Daily API dependency readiness
+    if: ${{ github.event_name == 'workflow_dispatch' || github.event.schedule == '17 3 * * *' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 4
+    steps:
+      - name: Check API database and dependency readiness
+        shell: bash
+        env:
+          READINESS_URL: https://aqlyra-api-free-launch.onrender.com/api/v1/readiness
+        run: |
+          set -Eeuo pipefail
+          body="$(mktemp)"
+          trap 'rm -f "$body"' EXIT
+
+          for attempt in 1 2 3 4 5 6; do
+            http_code="000"
+            if http_code="$(curl --silent --show-error --max-time 20 \
+              --output "$body" --write-out '%{http_code}' "$READINESS_URL")" \
+              && [[ "$http_code" == "200" ]] \
+              && python - "$body" <<'PY'
+          import json
+          import sys
+
+          with open(sys.argv[1], encoding="utf-8") as response_file:
+              payload = json.load(response_file)
+
+          if payload.get("status") != "ready":
+              raise SystemExit("API readiness status is not ready")
+          if payload.get("service") != "aqlyra-rag-ai":
+              raise SystemExit("Unexpected service identity")
+          checks = payload.get("checks")
+          if not isinstance(checks, dict) or checks.get("database") != "ready":
+              raise SystemExit("Database readiness check did not pass")
+          PY
+            then
+              echo "PASS: Aqlyra API and database readiness are healthy."
+              {
+                echo "### Aqlyra API readiness"
+                echo "- Result: **ready**"
+                echo "- Database: **ready**"
+                echo "- Endpoint: `/api/v1/readiness`"
+              } >> "$GITHUB_STEP_SUMMARY"
+              exit 0
+            fi
+
+            echo "Attempt $attempt/6 did not return a valid ready response (HTTP $http_code)."
+            if [[ "$attempt" -lt 6 ]]; then
+              sleep 10
+            fi
+          done
+
+          echo "::error::Aqlyra API dependencies did not become ready after 6 attempts."
+          cat "$body" || true
+          exit 1
