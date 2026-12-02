@@ -22,6 +22,8 @@ test("public chat has no guest-mode label and persists only browser-local histor
   assert.match(chat, /window\.localStorage\.getItem/);
   assert.match(chat, /window\.localStorage\.setItem/);
   assert.match(chat, /window\.localStorage\.removeItem/);
+  assert.match(chat, /if \(!historyReady\) return;/);
+  assert.match(chat, /window\.queueMicrotask\(\(\) => \{\s*setTurns\(restoredTurns\);\s*setHistoryReady\(true\);\s*\}\);/);
   assert.match(chat, /Conversations stay in this browser/);
   assert.match(chat, /Clear browser site data to remove them/);
   assert.match(chat, /external AI provider/);
