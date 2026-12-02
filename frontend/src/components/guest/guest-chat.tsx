@@ -2,7 +2,7 @@
 
 import Link from "next/link";
 import { FormEvent, useEffect, useRef, useState } from "react";
-import { ArrowUp, LockKeyhole, Paperclip, X } from "lucide-react";
+import { ArrowUp, Paperclip, X } from "lucide-react";
 
 import { AqlyraLogo } from "@/components/brand/aqlyra-logo";
 
@@ -42,7 +42,8 @@ export function GuestChat() {
       if (stored) {
         const parsed: unknown = JSON.parse(stored);
         if (Array.isArray(parsed)) {
-          setTurns(parsed.filter(isTurn).slice(-MAX_LOCAL_TURNS));
+          const restoredTurns = parsed.filter(isTurn).slice(-MAX_LOCAL_TURNS);
+          window.queueMicrotask(() => setTurns(restoredTurns));
         }
       }
     } catch {
@@ -104,11 +105,11 @@ export function GuestChat() {
         );
         return;
       }
-      setTurns((old) => [
-        ...old,
+      const newTurns: Turn[] = [
         { role: "user", content: text },
-        { role: "assistant", content: data.answer ?? "" },
-      ].slice(-MAX_LOCAL_TURNS));
+        { role: "assistant", content: data.answer },
+      ];
+      setTurns((old) => [...old, ...newTurns].slice(-MAX_LOCAL_TURNS));
     } catch {
       setMessage(text);
       setError("Unable to connect to Aqlyra. Please try again.");
