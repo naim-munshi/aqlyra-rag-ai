@@ -62,13 +62,7 @@ _CREATOR_LATIN = frozenset(
     }
 )
 
-_EXECUTIVE_LATIN = frozenset(
-    {
-        "ceo",
-        "owner",
-        "malik",
-    }
-)
+_EXECUTIVE_LATIN = frozenset({"ceo"})
 
 _PLATFORM_LATIN = frozenset(
     {
