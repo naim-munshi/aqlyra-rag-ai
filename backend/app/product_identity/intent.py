@@ -51,10 +51,6 @@ _FOUNDER_LATIN = frozenset(
 
 _CREATOR_LATIN = frozenset(
     {
-        "creator",
-        "created",
-        "made",
-        "built",
         "banaise",
         "banayse",
         "baniyeche",
