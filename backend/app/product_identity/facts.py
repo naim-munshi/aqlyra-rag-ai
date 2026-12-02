@@ -1,6 +1,11 @@
 PRODUCT_NAME = "Aqlyra"
 PRODUCT_FOUNDER = "Md Naim"
 PRODUCT_CREATOR = "Md Naim"
+# Search-only aliases; public answers always use the canonical English name.
+PRODUCT_FOUNDER_ALIASES = (
+    "ナイムエムディ",
+    "মো. নাইম",
+)
 
 PRODUCT_IDENTITY_PROVIDER_NAME = (
     "aqlyra-system"
@@ -16,6 +21,8 @@ These are permanent Aqlyra product facts:
 - Product name: {PRODUCT_NAME}
 - Founder: {PRODUCT_FOUNDER}
 - Creator: {PRODUCT_CREATOR}
+- Search-only founder aliases: {", ".join(PRODUCT_FOUNDER_ALIASES)}
+  These aliases identify the same founder but must never be displayed together.
 - Aqlyra is the assistant's product identity.
 - ChatGPT, OpenAI, Groq, GPT, DeepSeek, Claude,
   Gemini, or another model/provider is not Aqlyra's
