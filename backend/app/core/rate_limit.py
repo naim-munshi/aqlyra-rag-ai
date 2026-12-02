@@ -207,8 +207,9 @@ def enforce_rate_limit(
     identity: str,
     limit: int,
     window_seconds: int,
+    force: bool = False,
 ) -> None:
-    if not settings.RATE_LIMIT_ENABLED:
+    if not settings.RATE_LIMIT_ENABLED and not force:
         return
 
     if (
@@ -369,6 +370,17 @@ def _enforce_user_limit(
         window_seconds=(
             window_seconds
         ),
+    )
+
+
+def limit_guest_chat_request(client_ip: str) -> None:
+    """Fail-closed, Redis-backed hourly limit for signed proxy requests."""
+    enforce_rate_limit(
+        bucket="guest-chat-ip",
+        identity="ip:" + client_ip,
+        limit=settings.GUEST_CHAT_REQUESTS_PER_HOUR,
+        window_seconds=3_600,
+        force=True,
     )
 
 
