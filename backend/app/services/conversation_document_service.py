@@ -92,9 +92,9 @@ def resolve_conversation_document_scope(
             if document_id not in existing_set
         ]
         new_document_ids = tuple(requested_new_ids)
-        effective_document_ids = tuple(
+        effective_document_ids = (
             existing_document_ids
-            + requested_new_ids
+            + tuple(requested_new_ids)
         )
 
     else:
