@@ -81,77 +81,20 @@ def resolve_conversation_document_scope(
             )
 
         existing_set = set(existing_document_ids)
-        existing_documents = {
-            document.id: document
-            for document in db.scalars(
-                select(Document).where(
-                    Document.id.in_(existing_document_ids)
-                )
-            ).all()
-        } if existing_document_ids else {}
 
-        # Preserve old Document rows and chunks. A newer ready upload with
-        # the same owner+filename becomes the active Knowledge source.
-        replaceable_names = {
-            document.original_filename
-            for document in existing_documents.values()
-            if document.user_id == conversation.user_id
-            and document.status == "ready"
-        }
-        latest_ready_by_name: dict[str, Document] = {}
-        if replaceable_names:
-            latest_ready_documents = db.scalars(
-                select(Document)
-                .where(
-                    Document.user_id == conversation.user_id,
-                    Document.status == "ready",
-                    Document.original_filename.in_(replaceable_names),
-                )
-                .order_by(
-                    Document.created_at.desc(),
-                    Document.id.desc(),
-                )
-            ).all()
-            for document in latest_ready_documents:
-                latest_ready_by_name.setdefault(document.original_filename, document)
-
-        effective_existing_ids: list[str] = []
-        replacement_ids: list[str] = []
-        for document_id in existing_document_ids:
-            previous = existing_documents.get(document_id)
-            replacement = (
-                latest_ready_by_name.get(previous.original_filename)
-                if previous is not None
-                and previous.user_id == conversation.user_id
-                and previous.status == "ready"
-                else None
-            )
-            effective_id = document_id
-            if (
-                replacement is not None
-                and replacement.id != document_id
-                and replacement.created_at > previous.created_at
-            ):
-                effective_id = replacement.id
-                replacement_ids.append(effective_id)
-            if effective_id not in effective_existing_ids:
-                effective_existing_ids.append(effective_id)
-
+        # Document IDs are stable source identities. Filenames are display
+        # metadata, not replacement keys: two independent uploads may share
+        # a filename. A new source enters this conversation only when the
+        # caller explicitly selects its document ID.
         requested_new_ids = [
             document_id
             for document_id in requested_document_ids
             if document_id not in existing_set
         ]
-        new_document_ids = tuple(dict.fromkeys(
-            requested_new_ids + replacement_ids
-        ))
+        new_document_ids = tuple(requested_new_ids)
         effective_document_ids = tuple(
-            effective_existing_ids
-            + [
-                document_id
-                for document_id in requested_new_ids
-                if document_id not in effective_existing_ids
-            ]
+            existing_document_ids
+            + requested_new_ids
         )
 
     else:
