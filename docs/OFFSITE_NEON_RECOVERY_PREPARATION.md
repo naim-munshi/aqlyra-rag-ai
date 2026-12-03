@@ -1,6 +1,6 @@
 # Aqlyra — off-host database + cloud-object recovery preparation
 
-**Status (11 November 2026): implemented and unit-testable, NOT OPERATING.** The Neon project refused automatic snapshot configuration with `HTTP 404 backup schedule creation is not enabled`, and the current manual snapshot (28 October) is retained. The software team must not delete this snapshot to free a quota slot. The separate GitHub workflow below is **manual opt-in** and cannot run until independent backup credentials, encryption recipient and an approved GitHub environment are configured.
+**Status reviewed: 4 December 2026 — implemented and unit-testable, NOT OPERATING.** This is still not an active off-site backup. The last recorded Neon snapshot-schedule attempt returned `HTTP 404 backup schedule creation is not enabled`; the last recorded manual snapshot was dated 28 October 2026, and its current retention was not re-verified in this review. Do not delete existing snapshots to free quota. The GitHub workflow and exporter are present, but no verified independent S3 export, `COMPLETE.json`, or isolated restore has been recorded.
 
 ## What the new export actually covers
 
@@ -22,9 +22,13 @@ Each run has a distinct random-suffixed export prefix and the Actions workflow s
 7. Download the three objects (`postgres.dump.age`, `cloud-objects.tar.age`, `COMPLETE.json`) into a restricted scratch folder on a trusted restore machine. Keep the offline identity **outside** that folder. Set `AQ_OFFSITE_BUNDLE_DIRECTORY`, `AQ_OFFSITE_AGE_IDENTITY_PATH`, and the reviewed public `AQ_PG18_IMAGE` locally; run `python scripts/ops/verify_offsite_bundle.py`. It performs read-only verification and reports `LIVE_DB_RESTORE=NOT_ATTEMPTED`.
 8. Restore **only into a disposable, isolated PostgreSQL 18 target and separate private object test bucket**. Compare Alembic revision, database/table counts, exact object sizes/SHA256 and owner-only retrieval. **Never point any restore command at the production DB or bucket.** Sign off the disaster-recovery test evidence and record total elapsed time before claiming recovery acceptance.
 
-## Important GitHub scheduling limitation
+## Current GitHub dispatch and approval state
 
-GitHub `schedule` and newly added `workflow_dispatch` definitions require the workflow to be present on the **default branch**. Aqlyra's default `main` is protected, behind the backend release and has no independent approval on [PR #36](https://github.com/naim-munshi/aqlyra-rag-ai/pull/36). Therefore this workflow intentionally carries **no automatic schedule** and **must not be described as an active daily backup** until an independently reviewed, same-workflow migration to the protected default branch and backup verification actually occur. Avoid changing branch protection or creating provider credentials solely to make a report look green.
+PR #36 has now been merged into the protected default branch `main`; the workflow file is present on the default branch. The `workflow_dispatch` entry is therefore available in GitHub Actions. To execute its guarded job, select the historical Render-linked branch `release/core-without-study-abroad-20261027`: the job intentionally exits unless `github.ref` equals that exact branch. Do not run the export from an unreviewed fork or arbitrary branch.
+
+The workflow intentionally has **no automatic schedule**. Before dispatch, an administrator must configure the GitHub Actions Environment named `offsite-backup`, restrict deployment to the reviewed release branch, require an **independent human reviewer** (not the workflow initiator), and set every variable and secret listed above. Presence of those settings has not been independently verified by this review; secret values must never be printed or copied into chat. A green workflow definition is not evidence of a working backup.
+
+Do not bypass the reviewer gate, weaken branch protection, create secrets with guessed values, or label this an active daily backup. The first authorized run must produce a ciphertext-only export and `COMPLETE.json`; then a separate operator must verify the bundle offline and complete a restore into a disposable PostgreSQL target and separate private bucket. Record the measured duration and recovery point before assigning RPO/RTO.
 
 ## Existing local acceptance
 
