@@ -23,7 +23,7 @@ The deployed static multilingual 384D encoder's offline dense-retrieval Hit Rate
 
 ## Acceptance and security boundaries
 
-Aqlyra is not yet an enterprise-certified service. Independent two-account authentication and RAG E2E, real LiveKit room/audio acceptance, complete durable-storage lifecycle, a real encrypted off-site database/object restore, and production operations acceptance remain outstanding. Database RLS is staged but **not enabled in production**; company/organization-level multi-tenancy is not implemented. Browser Agent execution remains disabled.
+Aqlyra is not yet an enterprise-certified service. Disposable two-owner authentication and RAG E2E pass in CI, but real-user production acceptance (including actual SMTP/Google OAuth), LiveKit room/audio acceptance, complete durable-storage lifecycle, a real encrypted off-site database/object restore, and production operations acceptance remain outstanding. Database RLS is staged but **not enabled in production**; company/organization-level multi-tenancy is not implemented. Browser Agent execution remains disabled.
 
 The active GitHub branch ruleset targets `main`. The Render services still use the historical release branch and have automatic deployment disabled. Do not merge the divergent release branches wholesale or treat successful CI/deployment as production acceptance. A disposable CI backup/restore rehearsal passed; an independently owned off-site S3 export and restore have not been verified.
 
