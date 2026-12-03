@@ -8,11 +8,13 @@ This deployment is **local to your computer only** and is not safe to
 publish through Tailscale Funnel, Cloudflare Tunnel, port-forwarding,
 or an Internet-facing reverse proxy.
 
-## Use the reviewed PR #36 release branch
+## Use the merged `main` release
 
-**Do not pull `main` for this staging setup.** The release candidate is on
-`release/core-without-study-abroad-20261027`; its historical branch name
-does not mean Study Abroad is excluded. Study Abroad is included in PR #36.
+PR #36 has been merged into `main`; Study Abroad is retained. Use the
+current default branch for new Mac acceptance runs. The historical
+`release/core-without-study-abroad-20261027` branch is still the source
+for the existing Render services, but it is not the current full-stack
+development baseline.
 
 In the existing checkout, first inspect local changes. If `git status --short`
 shows edits you need, stop and preserve them before switching branches.
@@ -21,19 +23,16 @@ shows edits you need, stop and preserve them before switching branches.
 cd ~/aqlyra-rag-ai
 git status --short
 git fetch origin
-if git show-ref --verify --quiet refs/heads/release/core-without-study-abroad-20261027; then
-  git switch release/core-without-study-abroad-20261027
-else
-  git switch --track -c release/core-without-study-abroad-20261027 origin/release/core-without-study-abroad-20261027
-fi
-git pull --ff-only origin release/core-without-study-abroad-20261027
+git switch main
+git pull --ff-only origin main
+git rev-parse HEAD
 bash scripts/ops/mac_local_up.sh
 ```
 
-The reviewed candidate at the time of this guide is
-`665e1fbf32fb1c5afb8138f39b2af5caf6b40bb2`. Verify the checked-out
-commit with `git rev-parse HEAD` before testing. This is an unmerged PR
-branch; running it locally does not merge or deploy anything.
+The latest verified main release at the time of this update is
+`ae75660987c82763fcb1dbf57d98ab50d69009e2`. Re-check `git rev-parse HEAD`
+after pulling rather than pinning future local runs to this SHA. Running
+this local stack does not merge or deploy anything.
 
 If the repository does not exist yet:
 
@@ -85,10 +84,10 @@ GitHub Actions security/E2E checks.
 
 The exact-head GitHub Actions **Native ARM64 Full-stack Predeploy** workflow
 also runs automated two-account HTTP checks against disposable PostgreSQL /
-pgvector and Redis. The immediately preceding code head
-`665e1fbf32fb1c5afb8138f39b2af5caf6b40bb2` passed all 14 checks; the
-current documentation-only update must complete its own exact-head CI before
-it is considered green. The workflow uses deterministic CI providers and does not prove
+pgvector and Redis. PR #247's exact-head CI passed 13/13, including native ARM64 full-stack
+acceptance. That is an automated Linux ARM64/container acceptance run, not a
+manual test on this physical Mac. This local checklist remains to be completed
+on the Mac before claiming Mac-specific acceptance. The workflow uses deterministic CI providers and does not prove
 live HTTPS, real SMTP/Google OAuth, real-model quality, voice-provider behavior,
 or offsite backup recovery.
 
