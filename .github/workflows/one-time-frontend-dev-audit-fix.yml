@@ -1,0 +1,52 @@
+name: One-time frontend development dependency remediation
+
+on:
+  push:
+    branches:
+      - security/fix-frontend-dev-audit-20261204
+
+permissions:
+  contents: write
+
+jobs:
+  remediate-and-verify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    defaults:
+      run:
+        working-directory: frontend
+    steps:
+      - name: Checkout
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          ref: ${{ github.ref }}
+      - name: Set up Node
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+      - name: Resolve all lockfile advisories within declared semver ranges
+        run: npm audit fix --package-lock-only
+      - name: Install the exact updated lockfile
+        run: npm ci
+      - name: Require a clean full dependency audit
+        run: npm audit --audit-level=low
+      - name: Lint
+        run: npm run lint
+      - name: Type-check
+        run: npx tsc --noEmit
+      - name: Production build
+        run: npm run build
+      - name: Commit only dependency manifests
+        working-directory: .
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add frontend/package.json frontend/package-lock.json
+          if git diff --cached --quiet; then
+            echo "No dependency changes required."
+            exit 0
+          fi
+          git commit -m "fix(security): patch frontend dev dependency advisories"
+          git push origin "${GITHUB_REF_NAME}"
