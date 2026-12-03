@@ -39,7 +39,7 @@ jobs:
         run: |
           docker run --rm --memory=512m --memory-swap=512m \
             --entrypoint python aqlyra-semantic-worker-test -m semantic_worker.probe
-      - name: Evaluate real worker ONNX retrieval on 60 synthetic EN/JA/BN questions
+      - name: Evaluate real worker ONNX retrieval on 80 synthetic EN/JA/BN/Banglish questions
         run: |
           set -Eeuo pipefail
           mkdir -p "$RUNNER_TEMP/aqlyra-semantic-benchmark"
