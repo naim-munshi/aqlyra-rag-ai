@@ -174,16 +174,18 @@ Never run `docker compose down -v`, `docker volume prune`,
 or `docker system prune --volumes` to troubleshoot; those can
 destroy the database or uploads.
 
-## Public hosting is a different release gate
+## Public production is separate from this local stack
 
-Your `aqlyrax.vercel.app` frontend is **not connected** to this local
-FastAPI instance. It remains the labelled demo until there is
-a hardened, authenticated HTTPS backend with a reachable database,
-persistent private uploads, rate limits, real SMTP and provider
-credentials. Do not expose the local test Mailpit inbox, Docker DB
-ports, or deterministic fake model mode to the Internet.
+The public deployment is separate: the Vercel frontend
+`aqlyra-ai.vercel.app` and Render API
+`aqlyra-api-free-launch.onrender.com` are independently deployed services.
+This local Compose stack does **not** connect to or update those services.
+Public health/readiness checks passing do not prove durable upload storage,
+off-site backup recovery, real SMTP/OAuth acceptance, or provider-backed
+AI quality. The live API currently reports local storage writes disabled
+and artifact storage as ephemeral-test-only.
 
-The next release step after successfully testing local registration,
-login, upload and retrieval is a separate production-grade Mac hosting
-profile or a verified Always Free cloud VM. Consult
-[STAGING.md](STAGING.md) for full acceptance criteria.
+Do not expose the local test Mailpit inbox, Docker DB ports, or deterministic
+fake model mode to the Internet. Do not treat running this local profile as
+a production deploy. For public-host changes, use the separately reviewed
+staging and deployment procedures in [STAGING.md](STAGING.md).
