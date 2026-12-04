@@ -302,3 +302,28 @@ def test_research_agent_blocks_prompt_override_before_budget_reservation(
     )
     assert response.status_code == 422
     assert "will not execute" in response.json()["detail"]
+
+
+def test_research_provider_throttle_returns_429_and_retry_after(client, monkeypatch):
+    from app.llms import LLMProviderRateLimitError
+    import app.api.agent_harness as agent_api
+
+    owner_id, headers = create_account(
+        client, username="agent429", email="agent429@example.org",
+    )
+    monkeypatch.setattr(settings, "AGENT_HARNESS_ENABLED", True)
+    monkeypatch.setattr(settings, "AGENT_HARNESS_ALLOWED_USER_IDS", owner_id)
+    app.dependency_overrides[limit_rag_request] = lambda: None
+
+    def throttled(**kwargs):
+        raise LLMProviderRateLimitError("private upstream error", retry_after_seconds=65)
+
+    monkeypatch.setattr(agent_api, "run_research_agent", throttled)
+    response = client.post(
+        "/api/v1/agent-harness/research", headers=headers,
+        json={"question": "What is the support schedule?"},
+    )
+    assert response.status_code == 429, response.text
+    assert response.headers["retry-after"] == "65"
+    assert response.headers["cache-control"].startswith("private, no-store")
+    assert "private upstream error" not in response.text
