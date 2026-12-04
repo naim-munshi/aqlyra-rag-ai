@@ -20,6 +20,7 @@ from app.config.settings import settings
 from app.core.datetime_utils import utc_now_naive
 from app.core.rate_limit import get_rate_limit_redis
 from app.llms import create_configured_llm_provider
+from app.llms.groq_provider import GroqLLMProvider
 from app.models.agent_trace import AgentDailyUsage, AgentRun, AgentStep
 from app.retrieval import RetrievalQuery
 from app.services.rag_answer_service import (
@@ -240,6 +241,7 @@ def run_research_agent(
     )
     steps: list[AgentStep] = []
     budget_settled = False
+    synthesis_started = None
 
     try:
         db.add(run)
@@ -263,6 +265,8 @@ def run_research_agent(
         ))
 
         provider = create_configured_llm_provider()
+        if isinstance(provider, GroqLLMProvider):
+            provider.check_available()
         retrieved_by_id: dict[str, Any] = {}
         retrieval_summaries: list[dict[str, Any]] = []
         for offset, query_text in enumerate(queries):
@@ -429,7 +433,9 @@ def run_research_agent(
             db.commit()
         except Exception:
             db.rollback()
-        if not budget_settled:
+        if not budget_settled and synthesis_started is None:
+            # Only release a failed reservation before generation was attempted.
+            # A later verification/repair error can follow paid model calls.
             _settle_daily_budget(budget_key, budget_ttl, -reserve)
         raise
 
