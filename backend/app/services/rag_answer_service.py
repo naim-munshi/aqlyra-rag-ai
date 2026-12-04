@@ -7,6 +7,7 @@ from app.rag.answer_types import INSUFFICIENT_EVIDENCE_SENTINEL
 from sqlalchemy.orm import Session
 
 from app.config.settings import settings
+from app.llms.cloudflare_fallback import with_cloudflare_fallback
 from app.llms import (
     LLMProvider,
     create_configured_llm_provider,
@@ -317,7 +318,7 @@ def answer_question(
 
     active_provider = (
         provider
-        or create_configured_llm_provider()
+        or with_cloudflare_fallback(create_configured_llm_provider())
     )
 
     retrieval_started = time.perf_counter()
