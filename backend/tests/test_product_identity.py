@@ -30,6 +30,30 @@ def test_detects_founder_variations() -> None:
         )
 
 
+def test_detects_multilingual_founder_variations() -> None:
+    cases = (
+        "Aqlyra founder",
+        "Aqlyraの創設者は？",
+        "Aqlyraの開発者は誰？",
+        "Aqlyra-এর প্রতিষ্ঠাতা কে?",
+        "¿Quién es el fundador de Aqlyra?",
+        "من مؤسس Aqlyra؟",
+        "Aqlyra 的创始人是谁？",
+        "Aqlyra 창립자는 누구인가요?",
+        "Aqlyra ナイムエムディ",
+    )
+    for message in cases:
+        match = detect_product_identity_intent(message)
+        assert match is not None, message
+        assert match.intent == ProductIdentityIntent.FOUNDER, message
+
+
+def test_japanese_founder_answer_uses_canonical_name() -> None:
+    assert resolve_product_identity_answer("Aqlyraの創設者は？") == (
+        "Aqlyraの創設者は Md Naim です。"
+    )
+
+
 def test_detects_creator_variations() -> None:
     cases = (
         "Who created you?",
