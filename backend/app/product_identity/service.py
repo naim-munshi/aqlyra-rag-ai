@@ -41,6 +41,8 @@ def resolve_product_identity_answer(
                 f"{PRODUCT_NAME}-এর প্রতিষ্ঠাতা "
                 f"ও নির্মাতা {PRODUCT_FOUNDER}।"
             )
+        if match.language == "ja":
+            return f"{PRODUCT_NAME}の創設者は {PRODUCT_FOUNDER} です。"
 
         return (
             f"{PRODUCT_NAME} was founded by "
