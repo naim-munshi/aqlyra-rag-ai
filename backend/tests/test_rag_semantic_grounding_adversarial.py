@@ -528,3 +528,77 @@ def test_no_evidence_logs_stage_without_calling_verifier(
     assert len(stage_logs) == 1
     assert "verifier_calls=0" in stage_logs[0]
     assert "generation=0.00" in stage_logs[0]
+
+
+@pytest.mark.parametrize("supported", [True, False])
+def test_cloudflare_fallback_preserves_rag_citation_and_owner_boundary(monkeypatch, supported):
+    from types import SimpleNamespace
+    from unittest.mock import Mock
+    from app.llms.cloudflare_fallback import CloudflareFallback, CloudflareTextProvider
+    from app.llms.types import LLMProviderRateLimitError
+
+    primary = SequencedProvider(("unused",))
+    primary.generate = Mock(side_effect=LLMProviderRateLimitError("quota"))
+    draft = (
+        "JWT bearer tokens protect private API routes [S1]."
+        if supported else "All documents use AES-256 encryption [S1]."
+    )
+    verdict = "SUPPORTED" if supported else "UNSUPPORTED"
+
+    def response(text):
+        return {
+            "choices": [{"finish_reason": "stop", "message": {"content": text}}],
+            "usage": {"prompt_tokens": 40, "completion_tokens": 10, "total_tokens": 50},
+        }
+
+    create = Mock(side_effect=[response(text) for text in [draft, verdict] * 3])
+    cloudflare = CloudflareTextProvider(
+        account_id="a" * 32, api_token="synthetic", max_output_tokens=800,
+        timeout_seconds=2,
+        client=SimpleNamespace(chat=SimpleNamespace(
+            completions=SimpleNamespace(create=create),
+        )),
+    )
+    router = CloudflareFallback(primary, cloudflare)
+    monkeypatch.setattr(settings, "RAG_GROUNDING_VERIFIER_ENABLED", True)
+    retrieve = Mock(return_value=[])
+    monkeypatch.setattr(rag_service, "_retrieve_rag_hits", retrieve)
+    monkeypatch.setattr(rag_service, "build_evidence_context", lambda **kwargs: create_context())
+
+    result = rag_service.answer_question(
+        db=cast(Session, None), user_id="synthetic-owner",
+        document_ids=("document-1",), question="How are private routes protected?",
+        provider=router,
+    )
+    query = retrieve.call_args.kwargs["query"]
+    assert query.user_id == "synthetic-owner"
+    assert query.document_ids == ("document-1",)
+    assert primary.generate.call_count == 1
+    assert router.fallback_used
+    assert result.is_refusal is not supported
+    if supported:
+        assert result.citation_count == 1
+        assert result.citations[0].document_id == "document-1"
+        assert result.provider_name == "cloudflare"
+        assert create.call_count == 2
+    else:
+        assert result.citation_count == 0
+        assert result.citations == ()
+        assert create.call_count == 6
+
+
+def test_both_provider_throttles_preserve_429_through_verifier():
+    from app.llms.types import LLMProviderRateLimitError
+    from unittest.mock import Mock
+
+    provider = Mock()
+    provider.generate.side_effect = LLMProviderRateLimitError(
+        "rate limit", retry_after_seconds=90,
+    )
+    with pytest.raises(LLMProviderRateLimitError) as caught:
+        LLMGroundingVerifier(provider=provider).verify(
+            answer=create_validated_answer(
+                "JWT bearer tokens protect private API routes [S1]."
+            ),
+        )
+    assert caught.value.retry_after_seconds == 90
