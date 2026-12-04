@@ -1,0 +1,72 @@
+name: Isolated SearXNG gateway acceptance
+
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - 'ops/searxng/**'
+      - 'backend/app/services/searxng_provider.py'
+      - 'backend/tests/test_hybrid_searxng_web.py'
+      - 'scripts/ops/test_searxng_gateway_contract.py'
+      - '.github/workflows/searxng-gateway-acceptance.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  gateway:
+    name: Isolated SearXNG image and gateway smoke
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Check out candidate
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+
+      - name: Run offline gateway regression tests
+        run: python3 -m unittest discover -s scripts/ops -p test_searxng_gateway_contract.py -v
+
+      - name: Build existing Render gateway image
+        run: docker build -f ops/searxng/Dockerfile.render -t aqlyra-searxng-ci:local .
+
+      - name: Check isolated gateway readiness and fail-closed authentication
+        shell: bash
+        run: |
+          set -Eeuo pipefail
+          # Ephemeral, synthetic credentials. No production environment access.
+          token="$(python3 -c 'import secrets; print(secrets.token_hex(32))')"
+          app_secret="$(python3 -c 'import secrets; print(secrets.token_hex(32))')"
+          docker run -d --name aqlyra-searxng-ci \
+            --memory 512m --cpus 1 \
+            -p 127.0.0.1:18080:10000 \
+            -e PORT=10000 \
+            -e SEARXNG_SERVICE_TOKEN="$token" \
+            -e SEARXNG_SECRET="$app_secret" \
+            aqlyra-searxng-ci:local
+          base=http://127.0.0.1:18080
+          ready=no
+          for attempt in $(seq 1 60); do
+            if curl --silent --fail --max-time 3 "$base/healthz" >/dev/null; then
+              ready=yes
+              break
+            fi
+            sleep 2
+          done
+          test "$ready" = yes
+          expect_status() {
+            local expected="$1"
+            shift
+            local actual
+            actual="$(curl --silent --show-error --max-time 5 --output /dev/null --write-out '%{http_code}' "$@")"
+            test "$actual" = "$expected"
+          }
+          expect_status 401 "$base/search?q=public-test&format=json"
+          expect_status 401 -H 'X-Aqlyra-Search-Token: deliberately-wrong' "$base/search?q=public-test&format=json"
+          expect_status 400 -H "X-Aqlyra-Search-Token: $token" "$base/search?q=ab&format=json"
+          expect_status 400 -H "X-Aqlyra-Search-Token: $token" "$base/search?q=public-test&format=json&pageno=2"
+          expect_status 400 -H "X-Aqlyra-Search-Token: $token" "$base/"
+          echo 'ISOLATED_SEARXNG_GATEWAY_SMOKE=PASS'
+
+      - name: Remove disposable container
+        if: always()
+        run: docker rm -f aqlyra-searxng-ci || true
