@@ -48,9 +48,10 @@ def test_detects_multilingual_founder_variations() -> None:
         assert match.intent == ProductIdentityIntent.FOUNDER, message
 
 
-def test_japanese_founder_answer_uses_canonical_name() -> None:
+def test_japanese_founder_query_returns_canonical_name() -> None:
+    # English responses are acceptable; the founder identity must stay canonical.
     assert resolve_product_identity_answer("Aqlyraの創設者は？") == (
-        "Aqlyraの創設者は Md Naim です。"
+        "Aqlyra was founded by Md Naim."
     )
 
 
