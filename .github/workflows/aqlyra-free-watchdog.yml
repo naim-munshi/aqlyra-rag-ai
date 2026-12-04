@@ -1,0 +1,90 @@
+name: Aqlyra Uptime Watchdog
+
+on:
+  schedule:
+    - cron: "7,37 * * * *"
+    - cron: "17 3 * * *"
+  workflow_dispatch:
+  pull_request:
+    branches: [main]
+    paths:
+      - '.github/workflows/aqlyra-free-watchdog.yml'
+      - 'scripts/ops/aqlyra_watchdog.py'
+      - 'scripts/ops/test_aqlyra_watchdog.py'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: aqlyra-watchdog-${{ github.event_name == 'pull_request' && github.ref || 'scheduled' }}
+  cancel-in-progress: false
+
+jobs:
+  offline:
+    name: Watchdog offline regression
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - run: python3 -m unittest discover -s scripts/ops -p test_aqlyra_watchdog.py -v
+
+  probe:
+    name: Public frontend and backend readiness
+    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    timeout-minutes: 4
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - name: Run bounded, anonymous GET probes
+        run: python3 scripts/ops/aqlyra_watchdog.py
+      - name: Report failure
+        if: failure()
+        run: echo '::error::Aqlyra watchdog failed; inspect Render/Vercel health and quota.'
+
+  browser-app-check:
+    name: Daily Chromium smoke
+    if: github.event_name == 'workflow_dispatch' || (github.event_name == 'schedule' && github.event.schedule == '17 3 * * *')
+    needs: probe
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    steps:
+      - name: Set up Node.js
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: "24"
+      - name: Install pinned Playwright
+        run: |
+          set -Eeuo pipefail
+          playwright_dir="$RUNNER_TEMP/aqlyra-watchdog"
+          npm install --prefix "$playwright_dir" --no-save --no-package-lock playwright@1.56.1
+          "$playwright_dir/node_modules/.bin/playwright" install --with-deps chromium
+          echo "NODE_PATH=$playwright_dir/node_modules" >> "$GITHUB_ENV"
+      - name: Verify public home and sign-in screen
+        env:
+          AQLYRA_APP_URL: https://aqlyra-ai.vercel.app
+        run: |
+          node <<'JS'
+          const { chromium } = require("playwright");
+          (async () => {
+            const browser = await chromium.launch({ headless: true });
+            try {
+              const page = await browser.newPage();
+              page.setDefaultTimeout(20000);
+              const base = process.env.AQLYRA_APP_URL;
+              const home = await page.goto(base, {waitUntil:"domcontentloaded",timeout:45000});
+              if (!home?.ok() || new URL(page.url()).origin !== base) throw new Error("Home unavailable");
+              if (!/Aqlyra/i.test(await page.locator("body").innerText())) throw new Error("Home content missing");
+              const login = await page.goto(base + "/login", {waitUntil:"domcontentloaded",timeout:45000});
+              if (!login?.ok() || new URL(page.url()).origin !== base) throw new Error("Sign-in unavailable");
+              await page.getByRole("heading", {name:"Sign in to Aqlyra",exact:true}).waitFor();
+              console.log("AQlyra daily browser smoke PASS");
+            } finally {
+              await browser.close();
+            }
+          })().catch(() => { console.error("Aqlyra browser smoke failed"); process.exitCode = 1; });
+          JS
