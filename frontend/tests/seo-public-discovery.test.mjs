@@ -231,7 +231,7 @@ test("Aqlyra founder identity is visible and consistently connected to a Person 
   for (const page of [about, home]) {
     assert.match(page, /"@type": "Person"/);
     assert.ok(page.includes("https://aqlyra-ai.vercel.app/about#founder"));
-    assert.ok(page.includes('"name": "Md Naim"'));
+    assert.match(page, /name: "Md Naim"/);
     assert.ok(page.includes("https://github.com/naim-munshi"));
     assert.ok(page.includes("https://www.linkedin.com/in/md-naim-166111214/"));
     assert.match(page, /founder and developer of Aqlyra AI/i);
