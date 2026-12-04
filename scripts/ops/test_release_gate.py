@@ -23,13 +23,18 @@ class ReleaseGateTests(unittest.TestCase):
             "conditions": {
                 "ref_name": {"include": ["~DEFAULT_BRANCH"], "exclude": []}
             },
+            "bypass_actors": [],
             "rules": [
                 {"type": "deletion"},
                 {"type": "non_fast_forward"},
                 {"type": "pull_request", "parameters": {
-                    "required_approving_review_count": 1
+                    "required_approving_review_count": 1,
+                    "require_last_push_approval": True,
+                    "dismiss_stale_reviews_on_push": True,
+                    "required_review_thread_resolution": True,
                 }},
                 {"type": "required_status_checks", "parameters": {
+                    "strict_required_status_checks_policy": True,
                     "required_status_checks": [
                         {"context": context} for context in gate.CHECK_CONTEXTS
                     ]
@@ -91,7 +96,7 @@ class ReleaseGateTests(unittest.TestCase):
             self.main, self.release, self.runs, self.rulesets
         )
         self.assertFalse(ok)
-        self.assertTrue(any("No verified active main ruleset" in x for x in errors))
+        self.assertTrue(any("No verified active default-branch ruleset" in x for x in errors))
 
     def test_ruleset_without_required_job_or_force_push_protection_fails(self):
         self.rulesets[0]["rules"].pop(1)  # non_fast_forward
@@ -120,6 +125,42 @@ class ReleaseGateTests(unittest.TestCase):
         )
         self.assertFalse(ok)
         self.assertTrue(any("Required CI not green" in x for x in errors))
+
+    def test_ruleset_requires_latest_push_stale_dismissal_and_resolved_threads(self):
+        parameters = self.rulesets[0]["rules"][2]["parameters"]
+        for key in (
+            "require_last_push_approval",
+            "dismiss_stale_reviews_on_push",
+            "required_review_thread_resolution",
+        ):
+            original = parameters[key]
+            parameters[key] = False
+            ok, _, _ = gate.evaluate(
+                self.main, self.release, self.runs, self.rulesets
+            )
+            self.assertFalse(ok, key)
+            parameters[key] = original
+
+    def test_ruleset_with_any_bypass_actor_fails_closed(self):
+        self.rulesets[0]["bypass_actors"] = [{"actor_id": 123, "bypass_mode": "always"}]
+        ok, _, _ = gate.evaluate(
+            self.main, self.release, self.runs, self.rulesets
+        )
+        self.assertFalse(ok)
+
+    def test_ruleset_requires_strict_exact_required_status_contexts(self):
+        parameters = self.rulesets[0]["rules"][3]["parameters"]
+        parameters["strict_required_status_checks_policy"] = False
+        ok, _, _ = gate.evaluate(
+            self.main, self.release, self.runs, self.rulesets
+        )
+        self.assertFalse(ok)
+        parameters["strict_required_status_checks_policy"] = True
+        parameters["required_status_checks"].append({"context": "unreviewed-extra-check"})
+        ok, _, _ = gate.evaluate(
+            self.main, self.release, self.runs, self.rulesets
+        )
+        self.assertFalse(ok)
 
     def test_release_gate_defaults_to_scoped_core_branch(self):
         self.assertEqual(

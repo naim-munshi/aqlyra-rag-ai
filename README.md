@@ -1,17 +1,19 @@
 # Aqlyra AI
 
-**Production status reviewed: 23 November 2026 (JST) · Deployed engineering beta, not enterprise-production certified**
+**Production status reviewed: 4 December 2026 (JST) · Deployed engineering beta, not enterprise-production certified**
 
 Aqlyra is a full-stack AI application for general conversations and private-document Knowledge RAG. The public website is a real deployed application; the public scripted portfolio preview has been retired.
 
 ## Current deployment topology
 
-- **Frontend:** Vercel production project `aqlyra`, [aqlyra-ai.vercel.app](https://aqlyra-ai.vercel.app), READY at commit `e2c15a9` from `fix/center-empty-chat-composer-20261102`. The former `/demo` route now requires sign-in.
-- **Core API:** Render service `aqlyra-api-free-launch`, deployment LIVE at `1f8bbc8`, from `release/core-without-study-abroad-20261027`.
-- **Semantic worker:** Render service `aqlyra-semantic-worker`, deployment LIVE at `28542fe`, from the backend release branch. This is the embedding worker, not the LiveKit voice agent.
-- **Release separation:** Vercel and Render use different source branches. The default `main` branch is a historical ancestor, not the branch currently deployed to either provider.
+- **Frontend:** Vercel production project `aqlyra`, [aqlyra-ai.vercel.app](https://aqlyra-ai.vercel.app), READY at commit `ae75660` on `main` (PR #247 dependency-security fix).
+- **Core API:** Render service `aqlyra-api-free-launch`, LIVE at `aa3decc` from `release/core-without-study-abroad-20261027`. Public `/api/v1/health` and `/api/v1/readiness` return healthy/ready; PostgreSQL and Redis are ready.
+- **Semantic worker:** Render service `aqlyra-semantic-worker`, LIVE; `/health` reports model `bekko-static-multilingual-int8-mrl384-v1`, dimension 384. Its current live deployment is `28542fe`.
+- **Source/deploy behavior:** Vercel follows `main`; the two Render services remain linked to the historical release branch and have auto-deploy disabled. Do not assume a push to `main` updates Render. The PR #36 merge commit and the API's `aa3decc` source have the same application tree; the later Vercel `ae75660` commit changes only the frontend lockfile.
 
-Render's latest reviewed startup logs show the API process starting, a successful root request, a successful API-side LiveKit credential probe, and the semantic worker's `/health` request returning 200. Both Render services currently have no configured health-check path; the earlier intermittent 503 reports have not been conclusively explained. See the [current production-state report](docs/PRODUCTION_STATE_2026-11-23.md).
+The public readiness response currently reports `storage=writes_disabled`, `artifact_storage=ephemeral_test_only`, `cloud_uploads=private_proxy_configured`, and `public_web_research=configured_unverified`. These are configuration/status labels, not proof of durable artifact storage or a successful real web-research request. The semantic worker health endpoint returns ready. The Vercel production runtime error query found no errors in the inspected 24-hour window.
+
+**Release verification:** PR #247 updated only `frontend/package-lock.json`; its exact-head CI passed 13/13, including full npm audit, frontend lint/typecheck/build, backend tests, Docker image build and native ARM64 full-stack acceptance. The full npm audit is now clean. This does not establish the outstanding external acceptance below.
 
 ## Knowledge retrieval: measured limitations
 
@@ -21,11 +23,11 @@ The deployed static multilingual 384D encoder's offline dense-retrieval Hit Rate
 
 ## Acceptance and security boundaries
 
-Aqlyra is not yet an enterprise-certified service. Independent two-account authentication and RAG E2E, real LiveKit room/audio acceptance, complete durable-storage lifecycle, encrypted off-site database/object restore, and production operations acceptance remain outstanding. Database RLS is staged but **not enabled in production**; company/organization-level multi-tenancy is not implemented. Browser Agent execution remains disabled.
+Aqlyra is not yet an enterprise-certified service. Disposable two-owner authentication and RAG E2E pass in CI, but real-user production acceptance (including actual SMTP/Google OAuth), LiveKit room/audio acceptance, complete durable-storage lifecycle, a real encrypted off-site database/object restore, and production operations acceptance remain outstanding. Database RLS is staged but **not enabled in production**; company/organization-level multi-tenancy is not implemented. Browser Agent execution remains disabled.
 
-The active GitHub branch ruleset targets only `main`, not the two deployed release branches. The Render services have automatic deployment disabled. Do not merge the divergent release branches wholesale or treat successful CI/deployment as production acceptance.
+The active GitHub branch ruleset targets `main`. The Render services still use the historical release branch and have automatic deployment disabled. Do not merge the divergent release branches wholesale or treat successful CI/deployment as production acceptance. A disposable CI backup/restore rehearsal passed; an independently owned off-site S3 export and restore have not been verified.
 
-**Detailed evidence and remediation order:** [Production state — 23 November 2026](docs/PRODUCTION_STATE_2026-11-23.md).
+**Historical evidence:** [Production state — 23 November 2026](docs/PRODUCTION_STATE_2026-11-23.md). This report predates the PR #36 and PR #247 merges.
 
 ---
 
