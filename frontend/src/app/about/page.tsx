@@ -6,7 +6,7 @@ const description =
   "Aqlyra AI is a document RAG and AI chat workspace founded and developed by Md Naim. Explore private knowledge search, cited answers and research.";
 
 export const metadata: Metadata = {
-  title: "What Is Aqlyra AI? | AI Chat and Document RAG",
+  title: "About Aqlyra AI and Its Founder | Md Naim",
   description,
   alternates: { canonical },
   robots: { index: true, follow: true },
