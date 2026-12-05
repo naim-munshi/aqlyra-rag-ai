@@ -20,6 +20,8 @@ from app.config.settings import settings
 from app.core.datetime_utils import utc_now_naive
 from app.core.rate_limit import get_rate_limit_redis
 from app.llms import create_configured_llm_provider
+from app.llms.groq_provider import GroqLLMProvider
+from app.llms.cloudflare_fallback import CloudflareFallback, with_cloudflare_fallback
 from app.models.agent_trace import AgentDailyUsage, AgentRun, AgentStep
 from app.retrieval import RetrievalQuery
 from app.services.rag_answer_service import (
@@ -126,7 +128,12 @@ def _pricing() -> tuple[Decimal, Decimal]:
     output_rate = settings.AGENT_OUTPUT_PRICE_PER_1M_USD
     if input_rate is None or output_rate is None:
         raise AgentBudgetUnavailable("Model input/output prices must be configured before enabling the research agent.")
-    return Decimal(str(input_rate)), Decimal(str(output_rate))
+    rates = Decimal(str(input_rate)), Decimal(str(output_rate))
+    if settings.CLOUDFLARE_LLM_FALLBACK_ENABLED:
+        # Published same-model fallback rates; use the greater configured rate
+        # for both providers rather than underprice mixed-provider generations.
+        return max(rates[0], Decimal("0.20")), max(rates[1], Decimal("0.30"))
+    return rates
 
 
 def _maximum_reservation(input_rate: Decimal, output_rate: Decimal) -> Decimal:
@@ -240,6 +247,7 @@ def run_research_agent(
     )
     steps: list[AgentStep] = []
     budget_settled = False
+    synthesis_started = None
 
     try:
         db.add(run)
@@ -262,7 +270,9 @@ def run_research_agent(
             latency_ms=(time.perf_counter() - plan_started) * 1000,
         ))
 
-        provider = create_configured_llm_provider()
+        provider = with_cloudflare_fallback(create_configured_llm_provider())
+        if isinstance(provider, (GroqLLMProvider, CloudflareFallback)):
+            provider.check_available()
         retrieved_by_id: dict[str, Any] = {}
         retrieval_summaries: list[dict[str, Any]] = []
         for offset, query_text in enumerate(queries):
@@ -363,6 +373,22 @@ def run_research_agent(
             # Conservative ceiling when the configured provider omits usage.
             actual_cost = reserve
             cost_basis = "upper_bound_usage_unavailable"
+        if isinstance(provider, CloudflareFallback) and provider.generation_count:
+            # Include verifier/repair calls, not just the final draft. Never
+            # credit an omitted usage response as free. Estimates use the
+            # larger of the configured primary and fallback rates.
+            input_tokens = provider.input_tokens
+            output_tokens = provider.output_tokens
+            measured = (
+                Decimal(input_tokens) * input_rate
+                + Decimal(output_tokens) * output_rate
+            ) / Decimal(1_000_000)
+            if provider.usage_complete:
+                actual_cost = measured
+                cost_basis = "conservative_multi_provider_usage"
+            else:
+                actual_cost = max(reserve, measured)
+                cost_basis = "reserved_usage_unavailable"
         actual_cost = actual_cost.quantize(Decimal("0.00000001"), rounding=ROUND_HALF_UP)
 
         run.status = "refused" if answer.is_refusal or not answer.citations else "completed"
@@ -383,6 +409,9 @@ def run_research_agent(
             "price_input_per_1m_usd": str(input_rate),
             "price_output_per_1m_usd": str(output_rate),
             "budget_reservation_usd": str(reserve),
+            **({"fallback_used": provider.fallback_used,
+                "generation_providers": sorted(provider.generation_providers)}
+               if isinstance(provider, CloudflareFallback) else {}),
         }
         run.completed_at = utc_now_naive()
         db.add_all(steps)
@@ -429,7 +458,9 @@ def run_research_agent(
             db.commit()
         except Exception:
             db.rollback()
-        if not budget_settled:
+        if not budget_settled and synthesis_started is None:
+            # Only release a failed reservation before generation was attempted.
+            # A later verification/repair error can follow paid model calls.
             _settle_daily_budget(budget_key, budget_ttl, -reserve)
         raise
 
