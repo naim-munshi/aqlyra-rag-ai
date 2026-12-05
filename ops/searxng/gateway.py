@@ -89,7 +89,8 @@ def wikipedia_public_search(query: str, *, limit: int = 5) -> list[dict[str, str
         if len(raw) > 180000:
             return []
         payload = json.loads(raw)
-        hits = payload.get("query", {}).get("search", [])
+        query_payload = payload.get("query") if isinstance(payload, dict) else None
+        hits = query_payload.get("search", []) if isinstance(query_payload, dict) else []
         if not isinstance(hits, list):
             return []
         results: list[dict[str, str]] = []
