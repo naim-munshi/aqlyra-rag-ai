@@ -20,3 +20,15 @@ PYTHONPATH=backend python -m semantic_worker.benchmark_ja_mixed_corpus \
 ```
 
 One short passage per synthetic document, no production chunking, search fusion with lexical scores, answer generation or citation scoring. Ten questions per source language is directional evidence, not an estimate of production quality.
+
+## Follow-up: protect Japanese result positions
+On both frozen fixtures, reranking only result slots already occupied by English sources preserved every Japanese or unknown-source result rank. A missing translation returned the original ranking. The result JSON reproduced byte-for-byte on two runs.
+
+| Corpus | Original Hit@1 | Replace Japanese | Protect non-English slots |
+| --- | ---: | ---: | ---: |
+| Original English-source corpus | 35% | 60% | 60% |
+| Mixed, overall | 75% | 75% | 75% |
+| Mixed, Japanese sources | 90% | 50% | 90% |
+| Mixed, English sources | 60% | 100% | 60% |
+
+On the mixed fixture the protected version's Hit@3 rose from 95% to 100%, with no Hit@1 improvement. It still misses the original 70% Hit@1 gate. [Raw JSON](evidence/ja-protected-slots-20261206.json) and [runner](../semantic_worker/benchmark_ja_protected_slots.py). This is an offline experiment with fixture-provided language labels, not a staging or live deployment. Do not assume those labels exist or are accurate on indexed production chunks. No runtime or production settings changed.
