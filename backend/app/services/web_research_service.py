@@ -26,6 +26,7 @@ from app.llms.registry import (
     create_bounded_web_fallback_provider,
 )
 from app.llms import create_configured_llm_provider
+from app.llms.cloudflare_fallback import CloudflareFallback, with_cloudflare_fallback
 from app.llms.types import LLMProvider, LLMGeneration, LLMProviderRateLimitError, LLMError
 from app.schemas.web_research import (
     WebResearchMode,
@@ -125,11 +126,26 @@ def _generate_with_web_rate_limit_fallback(
     *, llm: LLMProvider, instructions: str, input_text: str,
     allow_alternate: bool,
 ) -> tuple[LLMGeneration | None, LLMProvider]:
-    """At most one alternate-model call, with no extra retry or user data."""
+    """Use at most one alternate provider for public evidence synthesis.
+
+    Injected providers stay untouched. No private chat history or document
+    context is introduced by this adapter. If the selected fallback fails,
+    return sourced degradation rather than calling a third provider.
+    """
+    if allow_alternate:
+        try:
+            llm = with_cloudflare_fallback(
+                llm, timeout_seconds=settings.WEB_RESEARCH_LLM_TIMEOUT_SECONDS,
+            )
+        except LLMError as exc:
+            logger.warning("web_cloudflare_configuration_failed error_type=%s", type(exc).__name__)
+            # Retain the existing primary/alternate Groq behavior if construction fails.
     try:
         return llm.generate(instructions=instructions, input_text=input_text), llm
     except LLMProviderRateLimitError:
         logger.warning("web_research_llm_throttled stage=primary_synthesis")
+        if isinstance(llm, CloudflareFallback) and llm.fallback_used:
+            return None, llm
         try:
             alternative = (
                 create_bounded_web_fallback_provider() if allow_alternate else None
@@ -154,6 +170,11 @@ def _generate_with_web_rate_limit_fallback(
                 type(exc).__name__,
             )
             return None, llm
+    except LLMError as exc:
+        if isinstance(llm, CloudflareFallback) and llm.fallback_used:
+            logger.warning("web_cloudflare_fallback_failed error_type=%s", type(exc).__name__)
+            return None, llm
+        raise
 
 
 def safe_public_url(value: object) -> str | None:
