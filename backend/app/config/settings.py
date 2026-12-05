@@ -178,6 +178,11 @@ class Settings(BaseSettings):
     # Provider credentials
     OPENAI_API_KEY: str = ""
     GROQ_API_KEY: str = ""
+    # Guest inference is isolated from the authenticated provider's key.
+    GUEST_CHAT_ENABLED: bool = False
+    GUEST_PROXY_SECRET: str = ""
+    GUEST_GROQ_API_KEY: str = ""
+    GUEST_GROQ_MODEL: str = ""
     # Private-context inference requires explicit operator approval; off by default.
     CLOUDFLARE_LLM_FALLBACK_ENABLED: bool = False
     CLOUDFLARE_ACCOUNT_ID: str = ""
@@ -218,6 +223,7 @@ class Settings(BaseSettings):
     WEB_RESEARCH_LLM_MAX_RETRIES: int = Field(default=0, ge=0, le=2)
     WEB_RESEARCH_LLM_TIMEOUT_SECONDS: float = Field(default=20.0, ge=3, le=60)
     # Optional bounded second model only for public web synthesis on 429.
+    WEB_RESEARCH_CLOUDFLARE_FALLBACK_ENABLED: bool = False
     WEB_RESEARCH_GROQ_FALLBACK_ENABLED: bool = False
     WEB_RESEARCH_GROQ_FALLBACK_MODEL: str = "openai/gpt-oss-20b"
     # Temporary one-shot operator-only E2E check; OFF after validation.
@@ -636,6 +642,12 @@ class Settings(BaseSettings):
                 "EMBEDDING_MODEL "
                 "cannot be empty"
             )
+
+        if (
+            self.WEB_RESEARCH_CLOUDFLARE_FALLBACK_ENABLED
+            and not self.CLOUDFLARE_LLM_FALLBACK_ENABLED
+        ):
+            raise ValueError("Web Research Cloudflare fallback requires Cloudflare to be configured")
 
         if self.CLOUDFLARE_LLM_FALLBACK_ENABLED:
             if (

@@ -15,11 +15,11 @@ test("real login offers a guest chat path instead of scripted demo", () => {
   assert.match(login, /Continue without login/);
 });
 
-test("guest UI explicitly gates uploads and discloses short IP retention", () => {
+test("guest UI explicitly gates uploads and discloses hourly rate limiting", () => {
   assert.match(guest, /href="\/register"/);
   assert.match(guest, /Paperclip/);
   assert.match(guest, /IP address/);
-  assert.match(guest, /24 hours/);
+  assert.match(guest, /hourly rate-limit counter/);
   assert.match(guest, /not saved/);
   assert.match(guest, /external\s+AI provider/);
   assert.match(guest, /privacy terms/);
@@ -33,6 +33,8 @@ test("guest proxy signs body and Vercel-controlled IP, not browser headers", () 
   assert.match(proxy, /createHmac\("sha256", secret\)/);
   assert.match(proxy, /createHash\("sha256"\)/);
   assert.match(proxy, /X-Aqlyra-Guest-Signature/);
+  assert.match(proxy, /\.update\("chat:"/);
+  assert.match(visitProxy, /\.update\("visit:"/);
   assert.match(proxy, /backendUrl\("\/guest\/chat"\)/);
   assert.match(proxy, /"Cache-Control": "private, no-store"/);
   assert.doesNotMatch(proxy, /getAccessToken/);

@@ -45,6 +45,7 @@ export async function GET() {
       {
         method: "GET",
         cache: "no-store",
+        redirect: "error",
         signal: controller.signal,
       },
     );
@@ -66,7 +67,9 @@ export async function GET() {
         requestId;
     }
 
-    if (!response.ok) {
+    // A platform warm-up page or a JSON error can still return HTTP 200.
+    const payload = response.ok ? await response.json().catch(() => null) : null;
+    if (response.status !== 200 || payload?.status !== "ready") {
       return Response.json(
         {
           status: "unavailable",

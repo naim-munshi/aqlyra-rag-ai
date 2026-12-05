@@ -698,7 +698,7 @@ def _research_web_tavily(
         return None
 
     problem = validation_error(text)
-    if problem is not None:
+    if problem is not None and generation.provider_name != "cloudflare":
         # Bounded one-shot format repair, using the *same* approved evidence.
         # No uncited answer is ever returned, even when repair fails.
         logger.warning(
