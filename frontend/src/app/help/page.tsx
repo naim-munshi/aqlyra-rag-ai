@@ -33,7 +33,7 @@ const topics = [
   },
   {
     heading: "Privacy and safety",
-    text: "Your documents are account-scoped. Treat AI output as research assistance rather than guaranteed professional advice. Avoid uploading secrets you do not want the configured model provider to process.",
+    text: "Your documents are account-scoped. To generate answers, Aqlyra may send your question, relevant chat context, or excerpts from selected documents to its AI provider. Groq is the primary provider; when the Cloudflare Workers AI fallback is enabled, it may process the same relevant inputs if Groq reaches a rate limit. Avoid submitting passwords or other secrets. Treat AI output as research assistance, not professional advice.",
   },
 ];
 

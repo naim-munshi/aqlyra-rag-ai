@@ -4,6 +4,8 @@ from types import SimpleNamespace
 from uuid import uuid4
 
 import pytest
+from sqlalchemy import select
+from sqlalchemy.orm import Session
 
 from app.config.settings import settings
 from app.core.datetime_utils import utc_now_naive
@@ -112,6 +114,43 @@ def test_reclaim_only_stale_processing(db_session):
     db_session.refresh(recent)
     assert old.status == "queued"
     assert recent.status == "processing"
+
+
+def test_reclaim_skips_locked_processing_and_recovers_after_release(db_session):
+    user = _user(db_session, "lock")
+    doc = _doc(db_session, user, "active", status="processing")
+    doc.updated_at = utc_now_naive() - timedelta(minutes=45)
+    db_session.commit()
+    document_id = doc.id
+
+    with Session(db_session.bind) as active_worker:
+        active_worker.scalar(
+            select(Document).where(Document.id == document_id).with_for_update()
+        )
+        assert queue.reclaim_stale_processing(db_session) == 0
+        db_session.refresh(doc)
+        assert doc.status == "processing"
+
+    assert queue.reclaim_stale_processing(db_session) == 1
+    db_session.refresh(doc)
+    assert doc.status == "queued"
+
+
+def test_old_attempt_cannot_overwrite_new_processing_claim(db_session):
+    user = _user(db_session, "fence")
+    doc = _doc(db_session, user, "reclaimed", status="processing")
+    stale_claim = utc_now_naive() - timedelta(minutes=45)
+    doc.updated_at = stale_claim
+    db_session.commit()
+
+    assert queue.reclaim_stale_processing(db_session) == 1
+    assert queue.claim_next_document(db_session) == doc.id
+    queue.mark_processing_claim_failed(
+        db_session, doc.id, stale_claim, RuntimeError("stale failure"),
+    )
+    db_session.refresh(doc)
+    assert doc.status == "processing"
+    assert doc.error_message is None
 
 
 def test_lexical_fallback_preserves_owner_scoped_pages_without_fake_vectors(

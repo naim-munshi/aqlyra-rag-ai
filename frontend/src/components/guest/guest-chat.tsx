@@ -1,7 +1,7 @@
 "use client";
 
 import Link from "next/link";
-import { FormEvent, useEffect, useState } from "react";
+import { FormEvent, useState } from "react";
 import { ArrowUp, LockKeyhole, Paperclip, Sparkles } from "lucide-react";
 
 import { AqlyraLogo } from "@/components/brand/aqlyra-logo";
@@ -19,12 +19,6 @@ export function GuestChat() {
   const [working, setWorking] = useState(false);
   const [error, setError] = useState("");
   const [usage, setUsage] = useState(5);
-
-  useEffect(() => {
-    // Same-origin Vercel proxy signs the visitor IP; browser cannot set it.
-    // Only visit counts/IP are retained, never guest chat contents.
-    void fetch("/api/guest/visit", { method: "POST" }).catch(() => {});
-  }, []);
 
   async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
@@ -88,9 +82,9 @@ export function GuestChat() {
             Study Abroad documents require an account.
           </p>
           <p className="mt-2 text-xs leading-5 text-slate-400">
-            Privacy: your public IP address and request count are visible only
-            to Aqlyra administrators for up to 24 hours for security and traffic
-            monitoring. Guest messages are not saved in Aqlyra accounts.
+            Privacy: your IP address is used to enforce usage limits.
+            The guest chat service stores an hourly rate-limit counter, not
+            your raw IP address or messages.
             Your question and recent guest turns are processed by an external
             AI provider to generate responses, subject to that provider&apos;s privacy terms.
           </p>
