@@ -16,7 +16,7 @@ permissions:
 
 jobs:
   granite-real-embeddings:
-    name: Real Granite 384D / 60 English-Japanese-Bengali synthetic queries
+    name: Real Granite 384D / 80 English-Japanese-Bengali-Banglish synthetic queries
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     env:
@@ -43,7 +43,7 @@ jobs:
         run: |
           python backend/scripts/benchmark_real_granite_offline.py \
             --output backend/evaluation/reports/granite-97m-offline-ci.json
-      - name: Evaluate 60 labeled cross-language synthetic queries
+      - name: Evaluate 80 labeled EN/JA/BN/Banglish synthetic queries
         run: |
           python backend/scripts/benchmark_real_granite_cross_language.py \
             --output backend/evaluation/reports/granite-97m-cross-language-ci.json
