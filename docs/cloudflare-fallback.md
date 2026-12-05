@@ -4,7 +4,14 @@ Default: OFF. Groq remains primary. The only alternative is Cloudflare-hosted
 `@cf/openai/gpt-oss-20b` for Groq `openai/gpt-oss-20b`. This is not an embedding
 migration or a new data store. No schema changes. It does not enable guest chat,
 replace web-search routing, switch the vision model or change the voice session
-provider. Normal user-facing text and Knowledge/RAG synthesis (including
+provider. Public Web Research synthesis can opt in independently with
+`WEB_RESEARCH_CLOUDFLARE_FALLBACK_ENABLED=true` after updating its disclosure and
+verifying synthetic citation acceptance. It is off by default. If enabled, it
+makes one bounded alternate call on Groq HTTP 429, using only the submitted
+research question and retrieved public evidence. It does not forward selected
+private documents or conversation history. The existing citation and allowed-link
+checks remain in force. If both providers throttle, Aqlyra returns the sourced
+evidence without generated claims. Normal user-facing text and Knowledge/RAG synthesis (including
 Harness grounding and repair) are eligible after explicit opt-in.
 
 ## Prerequisites
