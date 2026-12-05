@@ -49,8 +49,22 @@ const structuredData = {
       applicationCategory: "BusinessApplication",
       operatingSystem: "Web",
       sameAs: "https://github.com/naim-munshi/aqlyra-rag-ai",
+      creator: { "@id": "https://aqlyra-ai.vercel.app/about#founder" },
       description:
         "Aqlyra AI document RAG workspace with private knowledge retrieval, source citations, AI chat and supported research tools.",
+    },
+    {
+      "@type": "Person",
+      "@id": "https://aqlyra-ai.vercel.app/about#founder",
+      name: "Md Naim",
+      jobTitle: "Founder and developer of Aqlyra AI",
+      url: "https://github.com/naim-munshi",
+      sameAs: [
+        "https://github.com/naim-munshi",
+        "https://www.linkedin.com/in/md-naim-166111214/",
+      ],
+      description: "Md Naim is the founder and developer of Aqlyra AI.",
+      mainEntityOfPage: "https://aqlyra-ai.vercel.app/about",
     },
   ],
 };
@@ -106,6 +120,21 @@ export function PublicHomePage() {
               Protected workspace features require an account.
             </p>
           </div>
+        </section>
+
+        <section aria-labelledby="founder-heading" className="border-t border-[var(--aq-border)] py-12">
+          <p className="text-xs font-semibold uppercase tracking-[0.2em] text-[var(--aq-cyan)]">Founder</p>
+          <h2 id="founder-heading" className="mt-3 text-2xl font-bold sm:text-3xl">
+            Aqlyra AI is founded and developed by Md Naim
+          </h2>
+          <p className="mt-4 max-w-3xl text-sm leading-8 text-[var(--aq-muted)]">
+            Md Naim builds Aqlyra as an AI knowledge workspace for document
+            retrieval, source-grounded answers and research. Read the product
+            background and connect with the founder.
+          </p>
+          <Link href="/about" className="mt-5 inline-block text-sm font-semibold text-[var(--aq-blue)] hover:underline">
+            About Aqlyra and its founder
+          </Link>
         </section>
 
         <section aria-labelledby="features-heading" className="border-t border-[var(--aq-border)] py-16">

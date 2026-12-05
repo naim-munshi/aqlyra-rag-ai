@@ -223,3 +223,21 @@ test("Study Abroad pages and same-origin API proxy remain available and private"
   assert.ok(source("src/components/marketing/public-home.tsx").includes("Study Abroad research"));
   assert.ok(source("src/app/about/page.tsx").includes("Study Abroad planning"));
 });
+
+
+test("Aqlyra founder identity is visible and consistently connected to a Person entity", () => {
+  const about = source("src/app/about/page.tsx");
+  const home = source("src/components/marketing/public-home.tsx");
+  for (const page of [about, home]) {
+    assert.match(page, /"@type": "Person"/);
+    assert.ok(page.includes("https://aqlyra-ai.vercel.app/about#founder"));
+    assert.match(page, /name: "Md Naim"/);
+    assert.ok(page.includes("https://github.com/naim-munshi"));
+    assert.ok(page.includes("https://www.linkedin.com/in/md-naim-166111214/"));
+    assert.match(page, /founder and developer of Aqlyra AI/i);
+  }
+  assert.match(about, /Who founded Aqlyra AI\?/);
+  assert.match(about, /Aqlyra AI was founded and is developed by/);
+  assert.match(home, /Aqlyra AI is founded and developed by Md Naim/);
+  assert.match(home, /creator: \{ "@id": "https:\/\/aqlyra-ai\.vercel\.app\/about#founder" \}/);
+});
