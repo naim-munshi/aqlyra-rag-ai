@@ -33,7 +33,7 @@ rich==15.0.0
 safetensors==0.8.0
 scikit-learn==1.9.1
 scipy==1.17.1
-setuptools==79.0.1
+setuptools==84.1.0
 sentence-transformers==5.7.0
 shellingham==1.5.4
 sympy==1.14.0
