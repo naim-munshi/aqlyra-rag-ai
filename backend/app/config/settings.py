@@ -178,6 +178,10 @@ class Settings(BaseSettings):
     # Provider credentials
     OPENAI_API_KEY: str = ""
     GROQ_API_KEY: str = ""
+    # Private-context inference requires explicit operator approval; off by default.
+    CLOUDFLARE_LLM_FALLBACK_ENABLED: bool = False
+    CLOUDFLARE_ACCOUNT_ID: str = ""
+    CLOUDFLARE_AI_API_TOKEN: str = ""
     CONVERSE_VISION_MODEL: str = (
         "qwen/qwen3.8-27b"
     )
@@ -632,6 +636,17 @@ class Settings(BaseSettings):
                 "EMBEDDING_MODEL "
                 "cannot be empty"
             )
+
+        if self.CLOUDFLARE_LLM_FALLBACK_ENABLED:
+            if (
+                self.LLM_PROVIDER != "groq"
+                or self.LLM_MODEL != "openai/gpt-oss-20b"
+                or not re.fullmatch(r"[0-9a-fA-F]{32}", self.CLOUDFLARE_ACCOUNT_ID)
+                or not self.CLOUDFLARE_AI_API_TOKEN.strip()
+            ):
+                raise ValueError(
+                    "Cloudflare fallback requires Groq GPT-OSS 20B, a valid account ID and API token"
+                )
 
         if not self.LLM_MODEL.strip():
             raise ValueError(
