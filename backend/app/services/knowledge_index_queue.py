@@ -25,12 +25,24 @@ from app.services.document_processing_service import (
 from app.parsers.types import DocumentParsingError
 
 
+_IMAGE_INDEX_FAILURE_REASONS = {
+    "Image OCR exceeds supported pixel limit": "image_ocr_pixel_limit",
+    "Tesseract OCR is not installed or cannot be found": "image_ocr_unavailable",
+    "Tesseract could not process the image": "image_ocr_failed",
+    "Image OCR timed out": "image_ocr_timeout",
+    "The image could not be opened": "image_invalid",
+    "OCR could not extract readable text from the image": "image_ocr_no_readable_text",
+}
+
+
 # Whitelist only constant parser error categories; never write user bytes,
 # exception trace, page text, file names, or provider token into logs.
 def safe_index_failure_reason(exc: Exception) -> str:
     if not isinstance(exc, DocumentParsingError):
         return type(exc).__name__
     message = str(exc)
+    if message in _IMAGE_INDEX_FAILURE_REASONS:
+        return _IMAGE_INDEX_FAILURE_REASONS[message]
     if "no searchable text" in message:
         return "pdf_no_searchable_text"
     if "OCR page limit" in message:

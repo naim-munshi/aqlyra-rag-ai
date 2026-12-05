@@ -11,6 +11,7 @@ from app.config.settings import settings
 from app.core.datetime_utils import utc_now_naive
 from app.models.document import Document
 from app.models.user import User
+from app.parsers.types import DocumentParsingError
 from app.services import knowledge_index_queue as queue
 from app.services import rag_answer_service as rag
 from app.embeddings import EmbeddingProviderRequestError
@@ -91,6 +92,19 @@ def test_supported_ocr_images_are_queued_and_failed_can_retry(db_session, monkey
 def test_ocr_parser_types_are_indexable(ext):
     assert queue.should_index(ext)
     assert queue.should_index(ext.upper())
+
+
+@pytest.mark.parametrize("message,category", [
+    ("Image OCR exceeds supported pixel limit", "image_ocr_pixel_limit"),
+    ("Tesseract OCR is not installed or cannot be found", "image_ocr_unavailable"),
+    ("Tesseract could not process the image", "image_ocr_failed"),
+    ("Image OCR timed out", "image_ocr_timeout"),
+    ("The image could not be opened", "image_invalid"),
+    ("OCR could not extract readable text from the image", "image_ocr_no_readable_text"),
+    ("Image OCR timed out: sample private text", "document_parse_error_other"),
+])
+def test_image_failure_logs_only_exact_allowlisted_reason(message, category):
+    assert queue.safe_index_failure_reason(DocumentParsingError(message)) == category
 
 
 def test_unsupported_binary_never_enters_automatic_queue(db_session, monkeypatch):
