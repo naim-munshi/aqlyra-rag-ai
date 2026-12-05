@@ -192,7 +192,9 @@ class CloudflareFallback:
             yield event
 
 
-def with_cloudflare_fallback(provider: LLMProvider) -> LLMProvider:
+def with_cloudflare_fallback(
+    provider: LLMProvider, *, timeout_seconds: float | None = None,
+) -> LLMProvider:
     # Preserve injected, deterministic, high-quality-tier, web and other
     # providers. Only the explicitly opted-in same Groq model is eligible.
     if (
@@ -207,6 +209,9 @@ def with_cloudflare_fallback(provider: LLMProvider) -> LLMProvider:
             account_id=settings.CLOUDFLARE_ACCOUNT_ID,
             api_token=settings.CLOUDFLARE_AI_API_TOKEN,
             max_output_tokens=provider.info.max_output_tokens,
-            timeout_seconds=min(settings.LLM_TIMEOUT_SECONDS, 20.0),
+            timeout_seconds=min(
+                settings.LLM_TIMEOUT_SECONDS, 20.0,
+                timeout_seconds if timeout_seconds is not None else 20.0,
+            ),
         ),
     )
