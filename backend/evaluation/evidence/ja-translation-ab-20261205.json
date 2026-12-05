@@ -1,0 +1,306 @@
+{
+  "encoder": {
+    "model": "bekko-static-multilingual-int8-mrl384-v1",
+    "repo": "hotchpotch/bekko-static-embedding-v1",
+    "revision": "c18167b8f244c1bc6de21ce9b710bac8a29c4615",
+    "dimensions": 384
+  },
+  "translation": {
+    "model": "onnx-community/opus-mt-ja-en",
+    "revision": "05470cd69b62aa32e3ee64ccfd41279789ee4b1e",
+    "file_sha256": "529f56c0a8bf9b9bdec4577e9dd91292604d5aae1ef47f19444c3140809e9d81",
+    "translation_p50_ms": 156.5,
+    "p50_warm_measurement_only": true
+  },
+  "source_file_sha256": {
+    "continuity_plan.md": "ba996d65e73a35ba0063cb6123ba6723d6c67a03c8069d956e3bcd462bfdf303",
+    "data_governance.md": "6c478bd945b0d74f202111ad646f0e3c49f13de96d3727e2962e538f182f8d2d",
+    "deployment_guide.md": "bc516d3aa8fdeeda36676148eb2ad7162315de50746399d68a788b76114de173",
+    "finance_controls.md": "08d18eb3ff72da10b9b743a009016a4596623966775bc634f3a150d32dd242d0",
+    "operations_policy.md": "19d0ff42417b1520e6cc4c93cbf82664fada7e05036c7066d89c98140e6e114b",
+    "platform_handbook.md": "27703101efe8be3496568c79443d9f180b1220a7209d26ac574e87a3cccde2b4",
+    "privacy_standard.md": "56f4d1a9e272e3ea3b7e75ae089d7f3a62e3db6e4020a93660340283cc11366c",
+    "research_notes.md": "b0470fc43bb1d5fdb5619593adfcaecbfc89be1e9c1b933618abb8151cf52184",
+    "security_policy.md": "c10453f6780d7af2442766452b49a8ee7f2690da4ce068382e4ab67105afc3f5",
+    "support_manual.md": "a29f869b8505f0ebade7e685f3d236200e707b04b5f71c3fc626a7210c11450d"
+  },
+  "dataset_sha256": {
+    "retrieval_cases.json": "2e008a72a80c5a2eff896b8b755c44191d45aee177fc089d0baa521cd877fa53",
+    "retrieval_cases_cross_language.json": "dc073b562fe805a83d00674d38675462586971bd86cf993b55e0beed2ca1ecec"
+  },
+  "results": {
+    "ja_original": {
+      "cases": 20,
+      "hit_at_1": 0.35,
+      "hit_at_3": 0.55,
+      "hit_at_5": 0.65,
+      "per_query": [
+        {
+          "query_id": "security-review-month",
+          "first_relevant_rank": 1
+        },
+        {
+          "query_id": "security-emergency-code",
+          "first_relevant_rank": 10
+        },
+        {
+          "query_id": "incident-retention",
+          "first_relevant_rank": 2
+        },
+        {
+          "query_id": "sev1-acknowledgement",
+          "first_relevant_rank": 3
+        },
+        {
+          "query_id": "vector-backup-time",
+          "first_relevant_rank": 30
+        },
+        {
+          "query_id": "retrieval-cache-ttl",
+          "first_relevant_rank": 1
+        },
+        {
+          "query_id": "orbit-sample-count",
+          "first_relevant_rank": 1
+        },
+        {
+          "query_id": "validation-split",
+          "first_relevant_rank": 17
+        },
+        {
+          "query_id": "p1-escalation",
+          "first_relevant_rank": 1
+        },
+        {
+          "query_id": "recovery-signals",
+          "first_relevant_rank": 1
+        },
+        {
+          "query_id": "export-deadline",
+          "first_relevant_rank": 6
+        },
+        {
+          "query_id": "audit-log-retention",
+          "first_relevant_rank": 2
+        },
+        {
+          "query_id": "canary-traffic",
+          "first_relevant_rank": 3
+        },
+        {
+          "query_id": "rollback-threshold",
+          "first_relevant_rank": 5
+        },
+        {
+          "query_id": "invoice-approval",
+          "first_relevant_rank": 13
+        },
+        {
+          "query_id": "monthly-close-lock",
+          "first_relevant_rank": 21
+        },
+        {
+          "query_id": "dataset-registry-label",
+          "first_relevant_rank": 1
+        },
+        {
+          "query_id": "telemetry-retention",
+          "first_relevant_rank": 1
+        },
+        {
+          "query_id": "recovery-time-objective",
+          "first_relevant_rank": 14
+        },
+        {
+          "query_id": "failover-schedule",
+          "first_relevant_rank": 5
+        }
+      ],
+      "query_encoding_seconds": 0.0028
+    },
+    "ja_en_machine": {
+      "cases": 20,
+      "hit_at_1": 0.6,
+      "hit_at_3": 0.65,
+      "hit_at_5": 0.85,
+      "per_query": [
+        {
+          "query_id": "security-review-month",
+          "first_relevant_rank": 1
+        },
+        {
+          "query_id": "security-emergency-code",
+          "first_relevant_rank": 2
+        },
+        {
+          "query_id": "incident-retention",
+          "first_relevant_rank": 25
+        },
+        {
+          "query_id": "sev1-acknowledgement",
+          "first_relevant_rank": 1
+        },
+        {
+          "query_id": "vector-backup-time",
+          "first_relevant_rank": 1
+        },
+        {
+          "query_id": "retrieval-cache-ttl",
+          "first_relevant_rank": 1
+        },
+        {
+          "query_id": "orbit-sample-count",
+          "first_relevant_rank": 1
+        },
+        {
+          "query_id": "validation-split",
+          "first_relevant_rank": 5
+        },
+        {
+          "query_id": "p1-escalation",
+          "first_relevant_rank": 1
+        },
+        {
+          "query_id": "recovery-signals",
+          "first_relevant_rank": 1
+        },
+        {
+          "query_id": "export-deadline",
+          "first_relevant_rank": 4
+        },
+        {
+          "query_id": "audit-log-retention",
+          "first_relevant_rank": 1
+        },
+        {
+          "query_id": "canary-traffic",
+          "first_relevant_rank": 1
+        },
+        {
+          "query_id": "rollback-threshold",
+          "first_relevant_rank": 11
+        },
+        {
+          "query_id": "invoice-approval",
+          "first_relevant_rank": 1
+        },
+        {
+          "query_id": "monthly-close-lock",
+          "first_relevant_rank": 4
+        },
+        {
+          "query_id": "dataset-registry-label",
+          "first_relevant_rank": 1
+        },
+        {
+          "query_id": "telemetry-retention",
+          "first_relevant_rank": 1
+        },
+        {
+          "query_id": "recovery-time-objective",
+          "first_relevant_rank": 9
+        },
+        {
+          "query_id": "failover-schedule",
+          "first_relevant_rank": 5
+        }
+      ],
+      "query_encoding_seconds": 0.0018
+    },
+    "en_labeled_reference_not_machine": {
+      "cases": 20,
+      "hit_at_1": 0.7,
+      "hit_at_3": 0.9,
+      "hit_at_5": 0.95,
+      "per_query": [
+        {
+          "query_id": "security-review-month",
+          "first_relevant_rank": 1
+        },
+        {
+          "query_id": "security-emergency-code",
+          "first_relevant_rank": 1
+        },
+        {
+          "query_id": "incident-retention",
+          "first_relevant_rank": 2
+        },
+        {
+          "query_id": "sev1-acknowledgement",
+          "first_relevant_rank": 1
+        },
+        {
+          "query_id": "vector-backup-time",
+          "first_relevant_rank": 1
+        },
+        {
+          "query_id": "retrieval-cache-ttl",
+          "first_relevant_rank": 1
+        },
+        {
+          "query_id": "orbit-sample-count",
+          "first_relevant_rank": 1
+        },
+        {
+          "query_id": "validation-split",
+          "first_relevant_rank": 1
+        },
+        {
+          "query_id": "p1-escalation",
+          "first_relevant_rank": 1
+        },
+        {
+          "query_id": "recovery-signals",
+          "first_relevant_rank": 1
+        },
+        {
+          "query_id": "export-deadline",
+          "first_relevant_rank": 2
+        },
+        {
+          "query_id": "audit-log-retention",
+          "first_relevant_rank": 1
+        },
+        {
+          "query_id": "canary-traffic",
+          "first_relevant_rank": 2
+        },
+        {
+          "query_id": "rollback-threshold",
+          "first_relevant_rank": 5
+        },
+        {
+          "query_id": "invoice-approval",
+          "first_relevant_rank": 1
+        },
+        {
+          "query_id": "monthly-close-lock",
+          "first_relevant_rank": 2
+        },
+        {
+          "query_id": "dataset-registry-label",
+          "first_relevant_rank": 1
+        },
+        {
+          "query_id": "telemetry-retention",
+          "first_relevant_rank": 1
+        },
+        {
+          "query_id": "recovery-time-objective",
+          "first_relevant_rank": 6
+        },
+        {
+          "query_id": "failover-schedule",
+          "first_relevant_rank": 1
+        }
+      ],
+      "query_encoding_seconds": 0.0019
+    }
+  },
+  "limitations": [
+    "Twenty paired Japanese queries on ten synthetic English-language documents.",
+    "Offline dense cosine retrieval only. No reranker, hybrid search, production traffic or answer grading.",
+    "The existing labeled English query reference is not a machine translation result.",
+    "This fixture should be complemented by a separate held-out mixed-language corpus before activation."
+  ]
+}
