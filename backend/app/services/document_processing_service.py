@@ -70,19 +70,24 @@ def _resolve_stored_document_path(
     return document_path
 
 
-def _mark_document_failed(
+def mark_processing_claim_failed(
     db: Session,
     document_id: str,
+    claimed_at: datetime,
     error: Exception,
 ) -> None:
     db.rollback()
 
-    failed_document = db.get(
-        Document,
-        document_id,
+    failed_document = db.scalar(
+        select(Document).where(
+            Document.id == document_id,
+            Document.status == "processing",
+            Document.updated_at == claimed_at,
+        ).with_for_update().execution_options(populate_existing=True)
     )
 
     if failed_document is None:
+        db.rollback()
         return
 
     # Avoid leaking provider tokens/URLs into user-visible document status.
@@ -110,26 +115,43 @@ def process_document(
     verified_source_path: Path | None = None,
     claimed_for_worker: bool = False,
 ) -> Document:
-    if document.status == "ready":
-        raise DocumentProcessingConflictError(
-            "Document has already been processed"
-        )
-
-    if document.status in {"processing", "queued"} and not (
-        claimed_for_worker and document.status == "processing"
-    ):
-        raise DocumentProcessingConflictError(
-            f"Document is currently {document.status}"
-        )
-
     document_id = document.id
-
-    document.status = "processing"
-    document.error_message = None
+    if not claimed_for_worker:
+        # Serialize manual claims with each other and with background workers.
+        document = db.scalar(
+            select(Document).where(Document.id == document_id)
+            .with_for_update().execution_options(populate_existing=True)
+        )
+        if document is None or document.status not in {"uploaded", "failed"}:
+            status = document.status if document is not None else None
+            db.rollback()
+            if status == "ready":
+                raise DocumentProcessingConflictError("Document has already been processed")
+            if status is not None:
+                raise DocumentProcessingConflictError(f"Document is currently {status}")
+            raise DocumentProcessingConflictError("Document is not available to process")
+        claim_time = utc_now_naive()
+        document.status = "processing"
+        document.error_message = None
+        document.updated_at = claim_time
+        db.commit()
+    else:
+        # Caller holds the row lock for the precise claimed revision.
+        if document.status != "processing":
+            raise DocumentProcessingConflictError("Document no longer has an active claim")
+        claim_time = document.updated_at
 
     try:
-        db.commit()
-        db.refresh(document)
+        if not claimed_for_worker:
+            document = db.scalar(
+                select(Document).where(
+                    Document.id == document_id,
+                    Document.status == "processing",
+                    Document.updated_at == claim_time,
+                ).with_for_update().execution_options(populate_existing=True)
+            )
+            if document is None:
+                raise DocumentProcessingConflictError("Document processing claim expired")
 
         if document.storage_path.startswith("cloud://"):
             if verified_source_path is None or not verified_source_path.is_file():
@@ -265,9 +287,10 @@ def process_document(
         return document
 
     except Exception as exc:
-        _mark_document_failed(
+        mark_processing_claim_failed(
             db=db,
             document_id=document_id,
+            claimed_at=claim_time,
             error=exc,
         )
 
