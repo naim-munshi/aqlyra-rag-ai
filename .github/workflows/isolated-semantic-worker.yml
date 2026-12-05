@@ -11,6 +11,7 @@ on:
       - "backend/evaluation/corpus/**"
       - "backend/evaluation/retrieval_cases.json"
       - "backend/evaluation/retrieval_cases_cross_language.json"
+      - "backend/evaluation/ja_machine_translations.json"
   push:
     branches: ["release/**"]
     paths:
@@ -51,12 +52,24 @@ jobs:
             --mount "type=bind,src=$PWD/backend/app/chunking,dst=/app/app/chunking,readonly" \
             --mount "type=bind,src=$RUNNER_TEMP/aqlyra-semantic-benchmark,dst=/reports" \
             --entrypoint python aqlyra-semantic-worker-test -m semantic_worker.benchmark
+      - name: Score pinned Japanese translation fixture against the same Japanese labels
+        run: |
+          set -Eeuo pipefail
+          docker run --rm --memory=512m --memory-swap=512m \
+            --mount "type=bind,src=$PWD/backend/evaluation,dst=/app/evaluation,readonly" \
+            --mount "type=bind,src=$PWD/backend/app/chunking,dst=/app/app/chunking,readonly" \
+            --mount "type=bind,src=$RUNNER_TEMP/aqlyra-semantic-benchmark,dst=/reports" \
+            --entrypoint python aqlyra-semantic-worker-test -m semantic_worker.benchmark_ja_translation \
+            --root /app/evaluation --machine-translations /app/evaluation/ja_machine_translations.json \
+            --output /reports/ja-translation-ab.json
       - name: Preserve measured source-model benchmark evidence
         if: always()
         uses: actions/upload-artifact@v4
         with:
           name: aqlyra-static-384d-real-worker-cross-language
-          path: ${{ runner.temp }}/aqlyra-semantic-benchmark/static-384d-crosslang.json
+          path: |
+            ${{ runner.temp }}/aqlyra-semantic-benchmark/static-384d-crosslang.json
+            ${{ runner.temp }}/aqlyra-semantic-benchmark/ja-translation-ab.json
           if-no-files-found: warn
           retention-days: 30
       - name: Verify isolated authenticated HTTP and health
