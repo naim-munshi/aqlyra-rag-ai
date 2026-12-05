@@ -38,8 +38,18 @@ class WatchdogTests(unittest.TestCase):
         self.assertEqual([call.args[1] for call in probe.call_args_list], [watchdog.API + "/readiness", watchdog.FRONTEND + "/api/health"])
 
     def test_dependency_failure_fails_job(self):
-        with patch.object(watchdog, "probe", side_effect=[False, True]), patch.dict(watchdog.os.environ, {"GITHUB_STEP_SUMMARY": ""}):
+        with patch.object(watchdog, "probe", side_effect=[False, True, False]), patch.dict(watchdog.os.environ, {"GITHUB_STEP_SUMMARY": ""}):
             self.assertEqual(watchdog.main(), 1)
+
+    def test_cold_start_recovers_after_frontend_warmup(self):
+        with patch.object(watchdog, "probe", side_effect=[False, True, True]) as probe, patch.dict(watchdog.os.environ, {"GITHUB_STEP_SUMMARY": ""}):
+            self.assertEqual(watchdog.main(), 0)
+        self.assertEqual(probe.call_args_list[-1].args[1], watchdog.API + "/readiness")
+
+    def test_both_failed_does_not_repeat(self):
+        with patch.object(watchdog, "probe", side_effect=[False, False]) as probe, patch.dict(watchdog.os.environ, {"GITHUB_STEP_SUMMARY": ""}):
+            self.assertEqual(watchdog.main(), 1)
+        self.assertEqual(probe.call_count, 2)
 
     def test_redirect_is_not_followed(self):
         self.assertIsNone(watchdog.NoRedirect().redirect_request(None, None, 302, "", {}, "https://example.invalid"))

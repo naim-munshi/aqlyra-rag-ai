@@ -2,15 +2,15 @@
 import json
 import os
 import time
-from urllib.error import URLError
+from urllib.error import HTTPError, URLError
 from urllib.request import HTTPRedirectHandler, Request, build_opener
 
 FRONTEND = "https://aqlyra-ai.vercel.app"
 API = "https://aqlyra-api-free-launch.onrender.com/api/v1"
 MAX_BYTES = 512_000
-ATTEMPTS = 5
+ATTEMPTS = 6
 TIMEOUT = 15
-RETRY_DELAY = 10
+RETRY_DELAY = 15
 
 
 class NoRedirect(HTTPRedirectHandler):
@@ -58,8 +58,11 @@ def probe(label, url, validate, *, fetch=get, sleep=time.sleep):
             if validate(fetch(url)):
                 print(f"PASS {label} attempt={attempt}", flush=True)
                 return True
-        except (URLError, OSError, ValueError):
-            pass  # Never log response bodies or connection exception text.
+        except HTTPError as exc:
+            print(f"HTTP {label} status={exc.code}", flush=True)
+        except (URLError, OSError, ValueError) as exc:
+            # Only class name; never log URLs, payloads or exception text.
+            print(f"ERROR {label} type={type(exc).__name__}", flush=True)
         print(f"RETRY {label} attempt={attempt}/{ATTEMPTS}", flush=True)
         if attempt < ATTEMPTS:
             sleep(RETRY_DELAY)
@@ -72,6 +75,10 @@ def main():
     # Do not ping the other Render services: workspace free hours are shared.
     direct = probe("API dependency readiness", API + "/readiness", api_ready)
     frontend = probe("Frontend readiness proxy", FRONTEND + "/api/health", frontend_ready)
+    # A free instance can finish waking during the frontend probe.
+    # One bounded final direct check avoids a false outage in that case.
+    if not direct and frontend:
+        direct = probe("API dependency readiness after warmup", API + "/readiness", api_ready)
     ready = direct and frontend
     summary = os.environ.get("GITHUB_STEP_SUMMARY")
     if summary:
