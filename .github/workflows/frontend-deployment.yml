@@ -2,9 +2,9 @@ name: Frontend and Deployment Checks
 
 on:
   push:
-    branches: [main]
+    branches: [main, release/core-without-study-abroad-20261027]
   pull_request:
-    branches: [main]
+    branches: [main, release/core-without-study-abroad-20261027]
   workflow_dispatch:
 
 permissions:

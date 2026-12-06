@@ -4,10 +4,12 @@ on:
   push:
     branches:
       - main
+      - release/core-without-study-abroad-20261027
 
   pull_request:
     branches:
       - main
+      - release/core-without-study-abroad-20261027
 
   workflow_dispatch:
 
