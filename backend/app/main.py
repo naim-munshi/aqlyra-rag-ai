@@ -70,6 +70,14 @@ async def root():
 
 @app.on_event("startup")
 def start_knowledge_index_worker() -> None:
+    if settings.CLOUDFLARE_SYNTHETIC_PROBE_ON_STARTUP:
+        from threading import Thread
+        from app.services.cloudflare_live_probe import run_cloudflare_live_probe
+        Thread(
+            target=run_cloudflare_live_probe,
+            name="aqlyra-cloudflare-synthetic-probe",
+            daemon=True,
+        ).start()
     # One-shot synthetic Neon S3 durability probe. The flag is temporary and
     # defaults OFF; the probe writes/reads/deletes only a fresh ops/ object.
     probe_enabled = os.getenv(
