@@ -6,6 +6,7 @@ import logging
 import re
 import time
 import uuid
+from collections.abc import Iterator
 from dataclasses import dataclass
 from datetime import datetime, time as datetime_time, timedelta, timezone
 from decimal import Decimal, ROUND_HALF_UP
@@ -21,6 +22,7 @@ from app.core.datetime_utils import utc_now_naive
 from app.core.rate_limit import get_rate_limit_redis
 from app.llms import create_configured_llm_provider
 from app.llms.groq_provider import GroqLLMProvider
+from app.llms.types import LLMGeneration, LLMProvider, LLMProviderInfo, LLMStreamEvent
 from app.llms.cloudflare_fallback import CloudflareFallback, with_cloudflare_fallback
 from app.models.agent_trace import AgentDailyUsage, AgentRun, AgentStep
 from app.retrieval import RetrievalQuery
@@ -79,6 +81,41 @@ class AgentExecutionResult:
     answer_text: str
     cost_usd: Decimal
     cost_basis: str
+
+
+class _HarnessUsageMeter:
+    """Measure draft, verifier and repair calls for non-fallback providers."""
+
+    def __init__(self, provider: LLMProvider) -> None:
+        self._provider = provider
+        self.generation_count = 0
+        self.input_tokens = 0
+        self.output_tokens = 0
+        self.usage_complete = True
+
+    @property
+    def info(self) -> LLMProviderInfo:
+        return self._provider.info
+
+    def _record(self, generation: LLMGeneration) -> None:
+        self.generation_count += 1
+        for field in ("input_tokens", "output_tokens"):
+            count = getattr(generation, field)
+            if count is None or count < 0:
+                self.usage_complete = False
+            else:
+                setattr(self, field, getattr(self, field) + count)
+
+    def generate(self, *, instructions: str, input_text: str) -> LLMGeneration:
+        generation = self._provider.generate(instructions=instructions, input_text=input_text)
+        self._record(generation)
+        return generation
+
+    def stream(self, *, instructions: str, input_text: str) -> Iterator[LLMStreamEvent]:
+        for event in self._provider.stream(instructions=instructions, input_text=input_text):
+            if event.generation is not None:
+                self._record(event.generation)
+            yield event
 
 
 def redact_pii(value: str) -> str:
@@ -241,7 +278,7 @@ def run_research_agent(
         metadata_json={
             "tool_allowlist": ["knowledge.search_documents"],
             "max_retrieval_steps": min(settings.AGENT_MAX_RETRIEVALS, settings.AGENT_MAX_STEPS - 4),
-            "cost_scope": "llm_generation_tokens_only; embeddings and verifier internals are not itemized",
+            "cost_scope": "reported_draft_verifier_and_repair_tokens; excludes embeddings and unreported provider attempts",
         },
         created_at=created,
     )
@@ -315,6 +352,7 @@ def run_research_agent(
             )
         combined_hits = combined_hits[: min(24, max(top_k, top_k * 2))]
 
+        usage_meter = provider if isinstance(provider, CloudflareFallback) else _HarnessUsageMeter(provider)
         synthesis_started = time.perf_counter()
         answer = answer_question(
             db=db, user_id=user_id, question=safe_question,
@@ -322,7 +360,7 @@ def run_research_agent(
             document_ids=document_ids, chunk_roles=chunk_roles,
             max_context_tokens=max_context_tokens,
             max_source_tokens=min(700, max_context_tokens),
-            max_sources=8, provider=provider,
+            max_sources=8, provider=usage_meter,
             precomputed_hits=combined_hits,
         )
         synthesis_latency = (time.perf_counter() - synthesis_started) * 1000
@@ -373,23 +411,32 @@ def run_research_agent(
             # Conservative ceiling when the configured provider omits usage.
             actual_cost = reserve
             cost_basis = "upper_bound_usage_unavailable"
-        if isinstance(provider, CloudflareFallback) and provider.generation_count:
-            # Include verifier/repair calls, not just the final draft. Never
-            # credit an omitted usage response as free. Estimates use the
-            # larger of the configured primary and fallback rates.
-            input_tokens = provider.input_tokens
-            output_tokens = provider.output_tokens
+        if usage_meter.generation_count:
+            # Include every returned draft, verifier and repair call. Never
+            # credit an omitted usage response as free. When fallback is
+            # enabled, use the larger of the primary and fallback rates.
+            input_tokens = usage_meter.input_tokens
+            output_tokens = usage_meter.output_tokens
             measured = (
                 Decimal(input_tokens) * input_rate
                 + Decimal(output_tokens) * output_rate
             ) / Decimal(1_000_000)
-            if provider.usage_complete:
+            if usage_meter.usage_complete:
                 actual_cost = measured
-                cost_basis = "conservative_multi_provider_usage"
+                cost_basis = (
+                    "conservative_multi_provider_usage"
+                    if isinstance(provider, CloudflareFallback)
+                    else "measured_generation_tokens"
+                )
             else:
                 actual_cost = max(reserve, measured)
                 cost_basis = "reserved_usage_unavailable"
         actual_cost = actual_cost.quantize(Decimal("0.00000001"), rounding=ROUND_HALF_UP)
+        budget_delta = actual_cost - reserve
+        if budget_delta > 0:
+            # The provider has already consumed these estimated units. Debit
+            # the overage even if recording/refreshing the trace later fails.
+            _settle_daily_budget(budget_key, budget_ttl, budget_delta)
 
         run.status = "refused" if answer.is_refusal or not answer.citations else "completed"
         run.answer_redacted = answer_text
@@ -420,17 +467,21 @@ def run_research_agent(
             input_tokens=input_tokens, output_tokens=output_tokens, cost=actual_cost,
         )
         db.commit()
-        # Usage is now durable. A subsequent refresh/telemetry failure must
-        # never release the reservation and allow the same spend twice.
+        # Never credit unused budget before the usage record is durable.
         budget_settled = True
+        if budget_delta < 0:
+            _settle_daily_budget(budget_key, budget_ttl, budget_delta)
         db.refresh(run)
-        _settle_daily_budget(budget_key, budget_ttl, actual_cost - reserve)
         return AgentExecutionResult(
             run=run, steps=tuple(steps), answer=answer,
             answer_text=answer_text, cost_usd=actual_cost, cost_basis=cost_basis,
         )
     except Exception as exc:
         db.rollback()
+        if budget_settled:
+            # A post-commit reload error does not undo successful execution
+            # or its usage entry. Do not overwrite the committed trace.
+            raise
         try:
             failed = db.get(AgentRun, run_id)
             if failed is None:

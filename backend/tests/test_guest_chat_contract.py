@@ -1,0 +1,112 @@
+"""Guest API regression tests with synthetic inputs and mocked inference."""
+import hashlib
+import hmac
+import json
+from types import SimpleNamespace
+
+from fastapi import FastAPI
+from fastapi.testclient import TestClient
+import pytest
+
+from app.api import guest
+from app.llms import LLMProviderRateLimitError
+
+
+@pytest.fixture
+def guest_client(monkeypatch):
+    cfg = SimpleNamespace(
+        GUEST_CHAT_ENABLED=True,
+        RATE_LIMIT_ENABLED=True,
+        GUEST_PROXY_SECRET="synthetic-testing-secret-not-for-production",
+        GUEST_GROQ_API_KEY="isolated-test-only",
+        GUEST_GROQ_MODEL="test-model",
+        GROQ_API_KEY="authenticated-test-only",
+    )
+    monkeypatch.setattr(guest, "settings", cfg)
+    monkeypatch.setattr(guest.time, "time", lambda: 1796480640)
+    app = FastAPI()
+    app.include_router(guest.router)
+    return TestClient(app), cfg
+
+
+def _signed(cfg, operation, payload):
+    body = json.dumps(payload, ensure_ascii=False, separators=(",", ":")).encode()
+    digest = hashlib.sha256(body).hexdigest()
+    timestamp, ip = "1796480640", "192.0.2.4"
+    signature = hmac.new(
+        cfg.GUEST_PROXY_SECRET.encode(),
+        f"{operation}:{timestamp}:{ip}:{digest}".encode(),
+        hashlib.sha256,
+    ).hexdigest()
+    return {
+        "headers": {
+            "X-Aqlyra-Guest-IP": ip,
+            "X-Aqlyra-Guest-Timestamp": timestamp,
+            "X-Aqlyra-Guest-Signature": signature,
+            "Content-Type": "application/json",
+        },
+        "content": body,
+    }
+
+
+@pytest.mark.parametrize("setting", ["GUEST_CHAT_ENABLED", "RATE_LIMIT_ENABLED"])
+def test_guest_unavailable_without_both_rollout_guards(guest_client, monkeypatch, setting):
+    client, cfg = guest_client
+    setattr(cfg, setting, False)
+    monkeypatch.setattr(guest, "create_llm_provider", lambda **_: pytest.fail("should not infer"))
+    result = client.post("/guest/chat", **_signed(cfg, "chat", {"message": "Hi"}))
+    assert result.status_code == 503
+
+
+def test_guest_runs_bounded_inference_after_two_limits(guest_client, monkeypatch):
+    client, cfg = guest_client
+    limits, inference = [], []
+    monkeypatch.setattr(guest, "enforce_rate_limit", lambda **kwargs: limits.append(kwargs))
+
+    def make_provider(**kwargs):
+        assert len(limits) == 2
+        assert kwargs["api_key"] == cfg.GUEST_GROQ_API_KEY
+        assert kwargs["max_retries"] == 0
+        return SimpleNamespace(generate=generate)
+
+    def generate(**kwargs):
+        inference.append(json.loads(kwargs["input_text"]))
+        return SimpleNamespace(text=" こんにちは ")
+
+    monkeypatch.setattr(guest, "create_llm_provider", make_provider)
+    result = client.post("/guest/chat", **_signed(cfg, "chat", {"message": "こんにちは"}))
+    assert result.status_code == 200
+    assert result.json() == {"answer": "こんにちは", "hourly_limit": 5}
+    assert result.headers["cache-control"] == "private, no-store"
+    assert [limit["limit"] for limit in limits] == [5, 30]
+    assert limits[0]["identity"] != "192.0.2.4"
+    assert inference == [{"message": "こんにちは", "history": []}]
+
+
+def test_guest_visit_never_calls_provider_or_retains_visits(guest_client, monkeypatch):
+    client, cfg = guest_client
+    monkeypatch.setattr(guest, "create_llm_provider", lambda **_: pytest.fail("should not infer"))
+    monkeypatch.setattr(guest, "enforce_rate_limit", lambda **_: pytest.fail("visit should not write counters"))
+    result = client.post("/guest/visit", **_signed(cfg, "visit", {}))
+    assert result.status_code == 200
+    assert result.json() == {"ok": True}
+
+
+def test_guest_reports_provider_throttling_without_error_detail(guest_client, monkeypatch):
+    client, cfg = guest_client
+    monkeypatch.setattr(guest, "enforce_rate_limit", lambda **_: None)
+
+    def raise_limit(**_):
+        raise LLMProviderRateLimitError("synthetic upstream details")
+
+    monkeypatch.setattr(guest, "create_llm_provider", lambda **_: SimpleNamespace(generate=raise_limit))
+    result = client.post("/guest/chat", **_signed(cfg, "chat", {"message": "Hi"}))
+    assert result.status_code == 429
+    assert "synthetic upstream details" not in result.text
+
+
+def test_guest_rejects_feature_fields_in_text_request(guest_client, monkeypatch):
+    client, cfg = guest_client
+    monkeypatch.setattr(guest, "create_llm_provider", lambda **_: pytest.fail("should not infer"))
+    result = client.post("/guest/chat", **_signed(cfg, "chat", {"message": "Hi", "file_ids": ["synthetic"]}))
+    assert result.status_code == 400

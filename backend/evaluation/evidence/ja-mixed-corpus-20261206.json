@@ -1,0 +1,268 @@
+{
+  "fixture_sha256": "fd66561928f2a059281d17a90c8369be7a3fbaccd90093c46b5eeca440fe4c99",
+  "embedding": [
+    "bekko-static-multilingual-int8-mrl384-v1",
+    "c18167b8f244c1bc6de21ce9b710bac8a29c4615"
+  ],
+  "translation": [
+    "onnx-community/opus-mt-ja-en",
+    "05470cd69b62aa32e3ee64ccfd41279789ee4b1e"
+  ],
+  "translation_p50_ms": 191.68,
+  "notes": "Separate synthetic corpus, single short passages, local dense similarity only, no reranker.",
+  "metrics": {
+    "original": {
+      "all": {
+        "hit_at_1": 0.75,
+        "hit_at_3": 0.95,
+        "hit_at_5": 1.0
+      },
+      "ja": {
+        "hit_at_1": 0.9,
+        "hit_at_3": 1.0,
+        "hit_at_5": 1.0
+      },
+      "en": {
+        "hit_at_1": 0.6,
+        "hit_at_3": 0.9,
+        "hit_at_5": 1.0
+      }
+    },
+    "translation": {
+      "all": {
+        "hit_at_1": 0.75,
+        "hit_at_3": 1.0,
+        "hit_at_5": 1.0
+      },
+      "ja": {
+        "hit_at_1": 0.5,
+        "hit_at_3": 1.0,
+        "hit_at_5": 1.0
+      },
+      "en": {
+        "hit_at_1": 1.0,
+        "hit_at_3": 1.0,
+        "hit_at_5": 1.0
+      }
+    },
+    "original_plus_translation_rrf": {
+      "all": {
+        "hit_at_1": 0.75,
+        "hit_at_3": 1.0,
+        "hit_at_5": 1.0
+      },
+      "ja": {
+        "hit_at_1": 0.8,
+        "hit_at_3": 1.0,
+        "hit_at_5": 1.0
+      },
+      "en": {
+        "hit_at_1": 0.7,
+        "hit_at_3": 1.0,
+        "hit_at_5": 1.0
+      }
+    }
+  },
+  "cases": [
+    {
+      "language": "ja",
+      "passage": "停電時に実験用冷凍庫を保護するには、非常用発電機に切り替えた後、庫内がマイナス60度以下になるまで開けない。",
+      "query": "電気が止まったら冷凍サンプルをどう守る？",
+      "translated": "How do you protect a frozen sample when the lights stop?",
+      "translation_ms": 145.81,
+      "original_rank": 1,
+      "translation_rank": 1,
+      "original_plus_translation_rrf_rank": 1
+    },
+    {
+      "language": "en",
+      "passage": "If a field recorder is submerged, remove the batteries before drying it, and save the memory card in a separate moisture-proof bag.",
+      "query": "水に落とした録音機は最初に何を外せばいい？",
+      "translated": "What should I remove first the recording machine that dropped it into the water?",
+      "translation_ms": 202.39,
+      "original_rank": 4,
+      "translation_rank": 1,
+      "original_plus_translation_rrf_rank": 2
+    },
+    {
+      "language": "ja",
+      "passage": "研究用のカメラを学外に持ち出すには、使用日より前に機材貸出票を事務室に提出し、担当者の承認を受ける。",
+      "query": "大学の外で撮影するためにカメラを借りるには？",
+      "translated": "How can I borrow a camera to shoot outside of college?",
+      "translation_ms": 146.63,
+      "original_rank": 1,
+      "translation_rank": 2,
+      "original_plus_translation_rrf_rank": 1
+    },
+    {
+      "language": "en",
+      "passage": "Antenna calibration requires an unobstructed line of sight and a reference beacon positioned at least 30 meters away.",
+      "query": "アンテナ調整のための基準信号はどれくらい離して置く？",
+      "translated": "How much do you want to keep the standard signal for antenna control away?",
+      "translation_ms": 189.19,
+      "original_rank": 1,
+      "translation_rank": 1,
+      "original_plus_translation_rrf_rank": 1
+    },
+    {
+      "language": "ja",
+      "passage": "面接の録音に参加者から同意が得られない場合は、録音せず、許可をもらって手書きのメモだけを残す。",
+      "query": "インタビューで録音を断られたらどう記録する？",
+      "translated": "What if I can't get a recording in an interview?",
+      "translation_ms": 156.05,
+      "original_rank": 1,
+      "translation_rank": 2,
+      "original_plus_translation_rrf_rank": 1
+    },
+    {
+      "language": "en",
+      "passage": "To redact sensitive details before sharing a transcript, replace colleague names with stable participant codes and remove email addresses.",
+      "query": "聞き取り記録を共有する前に、個人が分かる情報をどう処理する？",
+      "translated": "How do you handle information that you can personally understand before you share your hearing records?",
+      "translation_ms": 226.29,
+      "original_rank": 1,
+      "translation_rank": 1,
+      "original_plus_translation_rrf_rank": 1
+    },
+    {
+      "language": "ja",
+      "passage": "共同研究の交通費精算では、電子領収書のPDFと訪問目的を出張後10営業日以内に提出する。",
+      "query": "研究の移動費を立て替えた。支払い証明はいつまでに出す？",
+      "translated": "I re-associated the transfer costs of the study. How soon will the payment be paid?",
+      "translation_ms": 310.9,
+      "original_rank": 1,
+      "translation_rank": 2,
+      "original_plus_translation_rrf_rank": 1
+    },
+    {
+      "language": "en",
+      "passage": "For international research reimbursement, convert the transaction to yen using the card issuer's statement rate, not today's exchange rate.",
+      "query": "海外調査の立替経費は、どの為替レートで円に換算する？",
+      "translated": "What is the exchange rate of foreign research?",
+      "translation_ms": 102.68,
+      "original_rank": 2,
+      "translation_rank": 1,
+      "original_plus_translation_rrf_rank": 1
+    },
+    {
+      "language": "ja",
+      "passage": "河川調査の採水容器は、分析対象の水で三回すすいだ後、流れに向けて口を開けて試料を入れる。",
+      "query": "川で水質検査用の水を取る前に容器はどう準備する？",
+      "translated": "How do you prepare the container before you take water for water in the river?",
+      "translation_ms": 220.36,
+      "original_rank": 1,
+      "translation_rank": 1,
+      "original_plus_translation_rrf_rank": 1
+    },
+    {
+      "language": "en",
+      "passage": "Transport urban soil samples in clean glass jars and label every jar with depth and the collection site's coordinates.",
+      "query": "街の土壌サンプルを運ぶ瓶には何を記載する？",
+      "translated": "What do you write on a bottle that carries a city soil sample?",
+      "translation_ms": 177.24,
+      "original_rank": 1,
+      "translation_rank": 1,
+      "original_plus_translation_rrf_rank": 1
+    },
+    {
+      "language": "ja",
+      "passage": "情報倫理講習を完了した証明書は受講ポータルの履歴からダウンロードでき、共同研究者にも提出を求める。",
+      "query": "研究倫理に関する研修の修了証はどこで手に入る？",
+      "translated": "Where do you get your diplomas on research ethics?",
+      "translation_ms": 128.76,
+      "original_rank": 1,
+      "translation_rank": 1,
+      "original_plus_translation_rrf_rank": 1
+    },
+    {
+      "language": "en",
+      "passage": "To access restricted lab rooms on weekends, file an after-hours card access request with the department coordinator at least three days ahead.",
+      "query": "土日に実験室へ入る権限を付けてもらうには誰に頼む？",
+      "translated": "Who would ask for permission to enter the lab on Saturday?",
+      "translation_ms": 149.47,
+      "original_rank": 3,
+      "translation_rank": 1,
+      "original_plus_translation_rrf_rank": 2
+    },
+    {
+      "language": "ja",
+      "passage": "雷注意報が発表されたら、屋上の風速測定を中止し、観測班は最寄りの建物内に避難する。",
+      "query": "雷の予報が出たとき屋上での観測は続ける？",
+      "translated": "When the lightning strikes, will the observation on the roof continue?",
+      "translation_ms": 160.88,
+      "original_rank": 1,
+      "translation_rank": 1,
+      "original_plus_translation_rrf_rank": 1
+    },
+    {
+      "language": "en",
+      "passage": "If the campus air-quality monitor shows unusually high particulate readings, cross-check the neighboring station before labeling the data as a sensor fault.",
+      "query": "粒子濃度が異常に高い。測定機の故障と判断する前に何を確認する？",
+      "translated": "The concentration is unusually high. What do you want to check before judging it as a reading failure?",
+      "translation_ms": 306.51,
+      "original_rank": 1,
+      "translation_rank": 1,
+      "original_plus_translation_rrf_rank": 1
+    },
+    {
+      "language": "ja",
+      "passage": "資料の貸出期間を延長できるのは、次の利用者による取り置き予約が入っていない場合に限る。",
+      "query": "借りた本をもう少し持っていたい。どんなとき更新できない？",
+      "translated": "I want to have a little more books I borrowed. When can't I update them?",
+      "translation_ms": 265.66,
+      "original_rank": 2,
+      "translation_rank": 2,
+      "original_plus_translation_rrf_rank": 2
+    },
+    {
+      "language": "en",
+      "passage": "When a journal issue cannot be borrowed from the library, use the scan request form to obtain a copy of one article.",
+      "query": "雑誌を持ち出せない場合、掲載記事だけ入手する方法は？",
+      "translated": "If you can't take the magazine out, how can you get only a press article?",
+      "translation_ms": 264.74,
+      "original_rank": 1,
+      "translation_rank": 1,
+      "original_plus_translation_rrf_rank": 1
+    },
+    {
+      "language": "ja",
+      "passage": "研究発表用の要旨は日本語なら400字以内とし、参考文献を文字数に含める。",
+      "query": "学内発表の短い概要に引用文献を書くと字数に入る？",
+      "translated": "Do you want to write a quote in a short summary of the academic announcement to make a number?",
+      "translation_ms": 285.79,
+      "original_rank": 1,
+      "translation_rank": 1,
+      "original_plus_translation_rrf_rank": 1
+    },
+    {
+      "language": "en",
+      "passage": "Poster presenters must attach the board number to the top-right corner and use removable tape supplied at the registration desk.",
+      "query": "ポスター発表では受付で何を受け取って掲示する？",
+      "translated": "What do you get at the reception at the poster announcement?",
+      "translation_ms": 143.5,
+      "original_rank": 3,
+      "translation_rank": 1,
+      "original_plus_translation_rrf_rank": 2
+    },
+    {
+      "language": "ja",
+      "passage": "温室の湿度が70パーセントを超えたら換気窓を開き、30分後にも高ければ除湿装置を使用する。",
+      "query": "栽培室の湿気が多すぎるとき、まず何をする？",
+      "translated": "What do you do first when you're too damp in the garden?",
+      "translation_ms": 194.17,
+      "original_rank": 1,
+      "translation_rank": 2,
+      "original_plus_translation_rrf_rank": 2
+    },
+    {
+      "language": "en",
+      "passage": "If a plant growth lamp has failed, mark the outage in the notebook and rotate trays across working lamps only after recording their original position.",
+      "query": "植物育成用の照明が切れた。苗を動かす前に何を書き留める？",
+      "translated": "The plant- growing lighting has been cut. What should I write down before I move the seed?",
+      "translation_ms": 286.98,
+      "original_rank": 1,
+      "translation_rank": 1,
+      "original_plus_translation_rrf_rank": 1
+    }
+  ]
+}

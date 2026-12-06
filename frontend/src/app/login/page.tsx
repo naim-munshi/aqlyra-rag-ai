@@ -79,10 +79,10 @@ export default function LoginPage() {
                     href="/guest"
                     className="mt-5 flex w-full items-center justify-center rounded-xl border border-violet-500/30 bg-violet-500/10 px-4 py-3 text-sm font-semibold text-violet-200 transition hover:bg-violet-500/20"
                   >
-                    Continue without login · Limited AI chat
+                    Continue without login
                   </Link>
                   <p className="mt-2 text-center text-[11px] text-[var(--aq-muted)]">
-                    Guest messages are not saved. File uploads require sign-up.
+                    Chats without an account are not saved.
                   </p>
                 </>
               )}

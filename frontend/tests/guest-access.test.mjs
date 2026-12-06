@@ -15,13 +15,26 @@ test("real login offers a guest chat path instead of scripted demo", () => {
   assert.match(login, /Continue without login/);
 });
 
-test("guest UI explicitly gates uploads and discloses short IP retention", () => {
-  assert.match(guest, /href="\/register"/);
-  assert.match(guest, /Paperclip/);
+test("signed-out chat has no guest badge and shares the login prompt for both advanced actions", () => {
+  assert.doesNotMatch(guest, /Guest Chat · limited access/);
+  assert.doesNotMatch(guestPage, /title: "Guest Chat/);
+  assert.doesNotMatch(login, /Guest messages|Limited AI chat/);
+  assert.match(guest, /For more advanced work, please log in\./);
+  for (const label of ["Upload files", "Start voice call"]) {
+    assert.match(guest, new RegExp(String.raw`<button type="button" aria-label="${label}" aria-haspopup="dialog"\s+onClick=\{showLoginPrompt\}`));
+  }
+  assert.match(guest, /loginDialog\.current\?\.showModal\(\)/);
+  assert.match(guest, /<dialog ref=\{loginDialog\} aria-labelledby="advanced-login-title"/);
+  assert.match(guest, /<Link href="\/login"/);
+  assert.doesNotMatch(guest, /<input[^>]+type="file"|getUserMedia\(/);
+});
+
+test("signed-out chat retains its privacy and hourly limits disclosure", () => {
+  assert.match(guest, /<summary[^>]*>Chat privacy and limits<\/summary>/);
   assert.match(guest, /IP address/);
-  assert.match(guest, /24 hours/);
+  assert.match(guest, /rate-limit counter/);
   assert.match(guest, /not saved/);
-  assert.match(guest, /external\s+AI provider/);
+  assert.match(guest, /external AI provider/);
   assert.match(guest, /privacy terms/);
   assert.match(guest, /\/api\/guest\/chat/);
   assert.doesNotMatch(guest, /localStorage/);
@@ -33,6 +46,8 @@ test("guest proxy signs body and Vercel-controlled IP, not browser headers", () 
   assert.match(proxy, /createHmac\("sha256", secret\)/);
   assert.match(proxy, /createHash\("sha256"\)/);
   assert.match(proxy, /X-Aqlyra-Guest-Signature/);
+  assert.match(proxy, /\.update\("chat:"/);
+  assert.match(visitProxy, /\.update\("visit:"/);
   assert.match(proxy, /backendUrl\("\/guest\/chat"\)/);
   assert.match(proxy, /"Cache-Control": "private, no-store"/);
   assert.doesNotMatch(proxy, /getAccessToken/);

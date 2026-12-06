@@ -51,21 +51,39 @@ def test_staged_harness_reads_and_usage_are_scoped_to_current_tenant() -> None:
             for model in (AgentRun, AgentStep, AgentDailyUsage):
                 assert conn.execute(select(func.count()).select_from(model)).scalar_one() == 0
 
-            conn.execute(
-                text("SELECT set_config('aqlyra.tenant_user_id', :tenant, true)"),
-                {"tenant": "fixture-alice"},
-            )
-            for model in (AgentRun, AgentStep, AgentDailyUsage):
-                assert conn.execute(select(model.id)).scalars().all() == ["fixture-alice"]
+            for owner, other in (
+                ("fixture-alice", "fixture-ben"),
+                ("fixture-ben", "fixture-alice"),
+            ):
+                tenant_scope = conn.begin_nested()
+                try:
+                    conn.execute(
+                        text("SELECT set_config('aqlyra.tenant_user_id', :tenant, true)"),
+                        {"tenant": owner},
+                    )
+                    for model in (AgentRun, AgentStep, AgentDailyUsage):
+                        assert conn.execute(select(model.id)).scalars().all() == [owner]
+                        assert conn.execute(
+                            select(model.id).where(model.id == other)
+                        ).scalar_one_or_none() is None
 
-            stmt = pg_insert(AgentDailyUsage).values(
-                id="unused-upsert-id", user_id="fixture-alice",
-                usage_date=date(2026, 1, 1), request_count=1,
-            )
-            conn.execute(stmt.on_conflict_do_update(
-                constraint="uq_agent_daily_usage_user_date",
-                set_={"request_count": AgentDailyUsage.request_count + 1},
-            ))
-            assert conn.execute(select(AgentDailyUsage.request_count)).scalar_one() == 1
+                    stmt = pg_insert(AgentDailyUsage).values(
+                        id=f"unused-upsert-id-{owner}", user_id=owner,
+                        usage_date=date(2026, 1, 1), request_count=1,
+                    )
+                    conn.execute(stmt.on_conflict_do_update(
+                        constraint="uq_agent_daily_usage_user_date",
+                        set_={"request_count": AgentDailyUsage.request_count + 1},
+                    ))
+                    assert conn.execute(
+                        select(AgentDailyUsage.request_count)
+                    ).scalar_one() == 1
+                finally:
+                    tenant_scope.rollback()
+
+                for model in (AgentRun, AgentStep, AgentDailyUsage):
+                    assert conn.execute(
+                        select(func.count()).select_from(model)
+                    ).scalar_one() == 0
         finally:
             tx.rollback()
