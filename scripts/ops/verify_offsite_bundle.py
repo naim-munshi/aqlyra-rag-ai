@@ -83,7 +83,8 @@ def verify_objects(directory, identity, report):
             raise InvalidBackup("Object decryption pipe unavailable")
         with tarfile.open(fileobj=age.stdout, mode="r|") as tar:
             first = tar.next()
-            if first is None or first.name != "manifest.json" or first.size > 5_000_000:
+            if (first is None or not first.isfile() or first.name != "manifest.json"
+                    or first.size > 5_000_000):
                 raise InvalidBackup("Invalid object manifest")
             handle = tar.extractfile(first)
             if handle is None:
@@ -100,7 +101,8 @@ def verify_objects(directory, identity, report):
             if len(expected) != report["object_count"]:
                 raise InvalidBackup("Object count differs from published marker")
             checked = set()
-            for member in tar:
+            # Iterating TarFile would replay cached entries, including the manifest.
+            while (member := tar.next()) is not None:
                 if not member.isfile() or not re.fullmatch(
                     r"objects/[0-9a-f]{64}\.bin", member.name
                 ):
@@ -121,10 +123,15 @@ def verify_objects(directory, identity, report):
                 checked.add(member.name)
             if checked != set(expected):
                 raise InvalidBackup("Incomplete private object archive")
-        age.stdout.close()
+        # Tar may stop before the producer reaches EOF. Let age finish authenticating
+        # the ciphertext instead of closing the pipe early and masking its exit status.
+        while age.stdout.read(1024 * 1024):
+            pass
         if age.wait() != 0:
             raise InvalidBackup("Object archive could not be decrypted")
     finally:
+        if age.stdout is not None:
+            age.stdout.close()
         if age.poll() is None:
             age.kill()
         age.wait()
