@@ -317,6 +317,9 @@ class Settings(BaseSettings):
     # Default OFF until production read-only coverage and CI acceptance.
     KNOWLEDGE_SKIP_DENSE_WHEN_UNINDEXED_ENABLED: bool = False
     KNOWLEDGE_INDEX_POLL_SECONDS: int = Field(default=8, ge=2, le=120)
+    # Default off until low-CPU deployment has passed synthetic OCR recovery.
+    KNOWLEDGE_IMAGE_OCR_RECOVERY_ENABLED: bool = False
+    KNOWLEDGE_IMAGE_OCR_RECOVERY_TIMEOUT_SECONDS: int = Field(default=90, ge=30, le=120)
     KNOWLEDGE_PDF_OCR_ENABLED: bool = False
     KNOWLEDGE_PDF_OCR_MAX_PAGES: int = Field(default=20, ge=1, le=50)
     KNOWLEDGE_PDF_OCR_PAGE_TIMEOUT_SECONDS: int = Field(default=15, ge=5, le=45)
