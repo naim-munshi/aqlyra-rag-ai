@@ -25,7 +25,8 @@ from app.llms.groq_provider import GroqLLMProvider
 from app.llms.types import LLMGeneration, LLMProvider, LLMProviderInfo, LLMStreamEvent
 from app.llms.cloudflare_fallback import CloudflareFallback, with_cloudflare_fallback
 from app.models.agent_trace import AgentDailyUsage, AgentRun, AgentStep
-from app.retrieval import RetrievalQuery
+from app.retrieval import RetrievalHit, RetrievalQuery
+from app.retrieval.research_evidence import order_research_evidence
 from app.services.rag_answer_service import (
     INSUFFICIENT_EVIDENCE_MESSAGE,
     RAGAnswerResult,
@@ -310,7 +311,7 @@ def run_research_agent(
         provider = with_cloudflare_fallback(create_configured_llm_provider())
         if isinstance(provider, (GroqLLMProvider, CloudflareFallback)):
             provider.check_available()
-        retrieved_by_id: dict[str, Any] = {}
+        query_hits: list[list[RetrievalHit]] = []
         retrieval_summaries: list[dict[str, Any]] = []
         for offset, query_text in enumerate(queries):
             if offset + 2 >= settings.AGENT_MAX_STEPS:
@@ -323,10 +324,7 @@ def run_research_agent(
                     document_ids=document_ids, chunk_roles=chunk_roles,
                 ),
             )
-            for hit in hits:
-                current = retrieved_by_id.get(hit.chunk_id)
-                if current is None:
-                    retrieved_by_id[hit.chunk_id] = hit
+            query_hits.append(hits)
             latency = (time.perf_counter() - retrieval_started) * 1000
             retrieval_summaries.append({
                 "query": query_text,
@@ -341,16 +339,10 @@ def run_research_agent(
                 latency_ms=latency,
             ))
 
-        combined_hits = list(retrieved_by_id.values())
-        if combined_hits:
-            combined_hits.sort(
-                key=lambda item: (
-                    item.ranking_score if item.ranking_score is not None
-                    else item.similarity_score
-                ),
-                reverse=True,
-            )
-        combined_hits = combined_hits[: min(24, max(top_k, top_k * 2))]
+        fusion_enabled = settings.AGENT_MULTI_QUERY_FUSION_ENABLED
+        combined_hits = order_research_evidence(
+            query_hits, limit=min(24, max(top_k, top_k * 2)), use_rank_fusion=fusion_enabled,
+        )
 
         usage_meter = provider if isinstance(provider, CloudflareFallback) else _HarnessUsageMeter(provider)
         synthesis_started = time.perf_counter()
@@ -453,6 +445,11 @@ def run_research_agent(
             "query_count": len(queries),
             "retrieval_count": len(retrieval_summaries),
             "unique_chunks": len(combined_hits),
+            "retrieval_ranking": (
+                "multi_query_rrf"
+                if fusion_enabled and sum(bool(hits) for hits in query_hits) >= 2
+                else "legacy"
+            ),
             "price_input_per_1m_usd": str(input_rate),
             "price_output_per_1m_usd": str(output_rate),
             "budget_reservation_usd": str(reserve),

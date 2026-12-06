@@ -73,6 +73,21 @@ The feature stays off by default. Enable it only after applying the additive Ale
 
 Do not copy placeholder prices into production. Update the two price values whenever the configured LLM model changes. The feature is disabled if either value is missing, and Redis must be reachable. The migration is additive; it is not run automatically by this feature branch.
 
+## Optional multi-query evidence ranking
+
+`AGENT_MULTI_QUERY_FUSION_ENABLED` defaults to `false`. In isolated
+evaluation, set it to `true` to combine multiple ranked search results by
+position rather than comparing raw scores across queries. A chunk found by
+multiple queries gains support; duplicates in one query count once. Empty or
+single-query results keep the existing ranking. There are no additional
+searches, generation calls, or tool permissions.
+
+Before rollout, compare against the unchanged ranking on the same held-out
+multi-part and conflicting-source questions. Check gold-source Hit@1/3,
+citation support, appropriate refusals and latency. Include cases where a
+necessary source appears in only one query so overlap cannot hide regression.
+The synthetic regression tests alone do not establish better answer quality.
+
 ## Evaluation and CI gate
 
 The golden fixture is `backend/evaluation/agent_harness_golden.json`. CI runs the guardrail and golden tests as a dedicated step before the full backend test suite. The API regression tests additionally exercise a deterministic grounded answer, citation presence, step limits, owner-only trace access and fail-closed disabled mode. Frontend static contract tests check the opt-in Knowledge toggle, BFF origin/session checks and trace viewer boundary.
