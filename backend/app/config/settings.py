@@ -209,6 +209,7 @@ class Settings(BaseSettings):
     # Knowledge research-agent harness stays off until per-model prices and
     # a daily spend limit are explicitly configured in the deployment.
     AGENT_HARNESS_ENABLED: bool = False
+    AGENT_STRICT_GENERATION_BUDGET_ENABLED: bool = False
     # Empty by default: only explicitly approved canary users may run or inspect Agent Harness traces.
     AGENT_HARNESS_ALLOWED_USER_IDS: str = ""
     AGENT_DAILY_BUDGET_USD: float = Field(default=0.25, gt=0, le=100)

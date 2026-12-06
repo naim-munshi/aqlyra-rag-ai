@@ -83,6 +83,83 @@ class AgentExecutionResult:
     cost_basis: str
 
 
+class _GenerationAllowance:
+    """Per-run preflight limits shared by primary and fallback calls.
+
+    A UTF-8 byte count plus framing allowance is conservative for typical
+    byte-tokenized inputs, not a contractual vendor billing bound. Reserve the
+    configured maximum output before dispatch. Unknown/failed usage is never
+    credited back. Provider-reported overages block subsequent calls.
+    """
+
+    def __init__(self, input_limit: int, output_limit: int) -> None:
+        self.input_limit = input_limit
+        self.output_limit = output_limit
+        self.input_used = 0
+        self.output_used = 0
+
+    def reserve(self, instructions: str, input_text: str, output_cap: int) -> tuple[int, int]:
+        input_bound = len(instructions.encode("utf-8")) + len(input_text.encode("utf-8")) + 512
+        if output_cap < 1:
+            raise AgentBudgetUnavailable("Invalid model output limit.")
+        if (
+            self.input_used + input_bound > self.input_limit
+            or self.output_used + output_cap > self.output_limit
+        ):
+            raise AgentBudgetExceeded("Research generation token allowance exhausted.")
+        self.input_used += input_bound
+        self.output_used += output_cap
+        return input_bound, output_cap
+
+    def reconcile(self, reserved: tuple[int, int], result: LLMGeneration) -> None:
+        for field, bound, used in (
+            ("input_tokens", reserved[0], "input_used"),
+            ("output_tokens", reserved[1], "output_used"),
+        ):
+            reported = getattr(result, field)
+            if isinstance(reported, int) and not isinstance(reported, bool) and reported >= 0:
+                setattr(self, used, getattr(self, used) + reported - bound)
+
+
+class _BudgetedGenerationProvider:
+    """Guard each actual model invocation (including Cloudflare failover)."""
+
+    def __init__(self, provider: LLMProvider, allowance: _GenerationAllowance) -> None:
+        self._provider = provider
+        self._allowance = allowance
+
+    @property
+    def info(self) -> LLMProviderInfo:
+        return self._provider.info
+
+    def check_available(self) -> None:
+        check = getattr(self._provider, "check_available", None)
+        if check is not None:
+            check()
+
+    def generate(self, *, instructions: str, input_text: str) -> LLMGeneration:
+        reservation = self._allowance.reserve(
+            instructions, input_text, self.info.max_output_tokens,
+        )
+        result = self._provider.generate(instructions=instructions, input_text=input_text)
+        self._allowance.reconcile(reservation, result)
+        return result
+
+    def stream(self, *, instructions: str, input_text: str) -> Iterator[LLMStreamEvent]:
+        # The Knowledge Harness uses complete generation and fail-closed
+        # citation verification. Do not permit an unmetered streaming path.
+        raise AgentBudgetUnavailable("Streaming is unavailable with strict research budgeting.")
+
+
+def _guard_generation_provider(provider: LLMProvider, allowance: _GenerationAllowance) -> LLMProvider:
+    if isinstance(provider, CloudflareFallback):
+        # Preserve the request-local sticky fallback and its usage meter.
+        provider.primary = _BudgetedGenerationProvider(provider.primary, allowance)
+        provider.fallback = _BudgetedGenerationProvider(provider.fallback, allowance)
+        return provider
+    return _BudgetedGenerationProvider(provider, allowance)
+
+
 class _HarnessUsageMeter:
     """Measure draft, verifier and repair calls for non-fallback providers."""
 
@@ -352,6 +429,12 @@ def run_research_agent(
             )
         combined_hits = combined_hits[: min(24, max(top_k, top_k * 2))]
 
+        allowance = None
+        if settings.AGENT_STRICT_GENERATION_BUDGET_ENABLED:
+            allowance = _GenerationAllowance(
+                settings.AGENT_MAX_INPUT_TOKENS, settings.AGENT_MAX_OUTPUT_TOKENS,
+            )
+            provider = _guard_generation_provider(provider, allowance)
         usage_meter = provider if isinstance(provider, CloudflareFallback) else _HarnessUsageMeter(provider)
         synthesis_started = time.perf_counter()
         answer = answer_question(
@@ -431,6 +514,16 @@ def run_research_agent(
             else:
                 actual_cost = max(reserve, measured)
                 cost_basis = "reserved_usage_unavailable"
+        if allowance is not None:
+            # Retain charges for failed attempts and missing usage. Never
+            # reimburse the part of the reservation that the guard consumed.
+            guarded_cost = (
+                Decimal(allowance.input_used) * input_rate
+                + Decimal(allowance.output_used) * output_rate
+            ) / Decimal(1_000_000)
+            if guarded_cost > actual_cost:
+                actual_cost = guarded_cost
+                cost_basis = "conservative_guarded_attempts"
         actual_cost = actual_cost.quantize(Decimal("0.00000001"), rounding=ROUND_HALF_UP)
         budget_delta = actual_cost - reserve
         if budget_delta > 0:
