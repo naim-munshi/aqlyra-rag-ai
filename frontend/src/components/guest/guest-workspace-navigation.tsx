@@ -1,10 +1,12 @@
 "use client";
 
+import Link from "next/link";
 import {
   BookOpen,
   FilePlus2,
   FileText,
   GraduationCap,
+  LogIn,
   MessageSquareText,
   Plus,
 } from "lucide-react";
@@ -29,7 +31,7 @@ const itemClass = "flex h-10 shrink-0 items-center gap-2 whitespace-nowrap round
 
 export function GuestWorkspaceNavigation({ onNewChat, onConverse, onPrivateFeature, working }: Props) {
   return (
-    <aside className="min-w-0 border-b border-[var(--aq-border)] bg-[var(--aq-bg-deep)] md:w-[228px] md:shrink-0 md:border-r md:border-b-0">
+    <aside className="min-w-0 border-b border-[var(--aq-border)] bg-[var(--aq-bg-deep)] md:flex md:w-[228px] md:shrink-0 md:flex-col md:border-r md:border-b-0">
       <nav aria-label="Aqlyra workspace" className="aq-scrollbar flex items-center gap-1 overflow-x-auto px-3 py-2 md:sticky md:top-0 md:flex-col md:items-stretch md:gap-2 md:px-4 md:py-5">
         <button type="button" disabled={working} onClick={onNewChat}
           className={`${itemClass} font-semibold disabled:opacity-50 md:bg-[var(--aq-control)]`}>
@@ -46,6 +48,11 @@ export function GuestWorkspaceNavigation({ onNewChat, onConverse, onPrivateFeatu
           </button>
         ))}
       </nav>
+      <div className="hidden md:sticky md:bottom-0 md:mt-auto md:block md:border-t md:border-[var(--aq-border)] md:bg-[var(--aq-bg-deep)] md:px-4 md:py-3">
+        <Link href="/login" prefetch={false} className={`${itemClass} font-semibold`}>
+          <LogIn size={17} aria-hidden="true" /> Sign in
+        </Link>
+      </div>
     </aside>
   );
 }
