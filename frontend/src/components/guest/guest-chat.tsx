@@ -17,9 +17,11 @@ const toolClass = "flex size-10 shrink-0 items-center justify-center rounded-xl 
 
 export function GuestChat() {
   const loginDialog = useRef<HTMLDialogElement>(null);
+  const inFlight = useRef(false);
   const [turns, setTurns] = useState<Turn[]>([]);
   const [message, setMessage] = useState("");
-  const [working, setWorking] = useState(false);
+  const [pending, setPending] = useState("");
+  const working = pending !== "";
   const [error, setError] = useState("");
   const [usage, setUsage] = useState(5);
 
@@ -30,8 +32,9 @@ export function GuestChat() {
   async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     const text = message.trim();
-    if (!text || working) return;
-    setWorking(true);
+    if (!text || inFlight.current) return;
+    inFlight.current = true;
+    setPending(text);
     setError("");
     setMessage("");
     try {
@@ -61,7 +64,8 @@ export function GuestChat() {
       setMessage(text);
       setError("Unable to connect to Aqlyra. Please try again.");
     } finally {
-      setWorking(false);
+      inFlight.current = false;
+      setPending("");
     }
   }
 
@@ -70,6 +74,7 @@ export function GuestChat() {
       <header className="flex items-center justify-between gap-3 border-b border-white/10 px-4 py-4 sm:px-8">
         <AqlyraLogo size={36} />
         <nav className="flex items-center gap-3 text-xs font-semibold sm:text-sm">
+          <Link href="/about" className="hidden text-slate-300 hover:text-white sm:inline">About</Link>
           <Link href="/login" className="text-slate-300 hover:text-white">Sign in</Link>
           <Link href="/register"
             className="rounded-lg bg-[var(--aq-blue)] px-4 py-2 text-white">
@@ -80,7 +85,7 @@ export function GuestChat() {
 
       <div className="mx-auto flex w-full max-w-3xl flex-1 flex-col px-4 py-6 sm:px-8">
         <div className="flex-1 space-y-4 py-7" aria-live="polite">
-          {turns.length === 0 ? (
+          {turns.length === 0 && !working ? (
             <div className="mt-10 text-center">
               <h1 className="text-2xl font-semibold sm:text-3xl">
                 What would you like to explore?
@@ -97,6 +102,12 @@ export function GuestChat() {
               {turn.content}
             </div>
           ))}
+          {working && (
+            <>
+              <div className="ml-auto max-w-[92%] whitespace-pre-wrap rounded-2xl bg-blue-600 px-4 py-3 text-sm leading-6 text-white">{pending}</div>
+              <p role="status" className="text-sm text-slate-400">Aqlyra is replying…</p>
+            </>
+          )}
         </div>
 
         <div className="sticky bottom-0 border-t border-white/10 bg-[#080b12] py-4">
@@ -109,6 +120,13 @@ export function GuestChat() {
             <label htmlFor="guest-question" className="sr-only">Ask Aqlyra</label>
             <textarea id="guest-question" rows={2} maxLength={800} required
               value={message}
+              readOnly={working}
+              onKeyDown={(event) => {
+                if (event.key === "Enter" && !event.shiftKey && !event.nativeEvent.isComposing) {
+                  event.preventDefault();
+                  if (message.trim() && !inFlight.current) event.currentTarget.form?.requestSubmit();
+                }
+              }}
               onChange={(e) => setMessage(e.target.value)}
               placeholder="Ask Aqlyra anything…"
               className="max-h-32 min-h-10 min-w-0 flex-1 resize-none bg-transparent p-2 text-sm text-white outline-none placeholder:text-slate-500" />
