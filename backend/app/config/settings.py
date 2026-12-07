@@ -210,6 +210,7 @@ class Settings(BaseSettings):
     # a daily spend limit are explicitly configured in the deployment.
     AGENT_HARNESS_ENABLED: bool = False
     AGENT_STRICT_GENERATION_BUDGET_ENABLED: bool = False
+    AGENT_MULTI_QUERY_FUSION_ENABLED: bool = False
     # Empty by default: only explicitly approved canary users may run or inspect Agent Harness traces.
     AGENT_HARNESS_ALLOWED_USER_IDS: str = ""
     AGENT_DAILY_BUDGET_USD: float = Field(default=0.25, gt=0, le=100)
@@ -219,6 +220,7 @@ class Settings(BaseSettings):
     AGENT_MAX_OUTPUT_TOKENS: int = Field(default=2_000, ge=100, le=20_000)
     AGENT_MAX_STEPS: int = Field(default=7, ge=5, le=7)
     AGENT_MAX_RETRIEVALS: int = Field(default=3, ge=1, le=3)
+    AGENT_RUN_DEADLINE_SECONDS: float | None = Field(default=None, gt=0, le=300)
     # Public research is never allowed to exhaust chat latency through
     # automatic provider retries. Override explicitly only after staging.
     WEB_RESEARCH_LLM_MAX_RETRIES: int = Field(default=0, ge=0, le=2)

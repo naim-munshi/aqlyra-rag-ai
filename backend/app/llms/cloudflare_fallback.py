@@ -16,6 +16,7 @@ from app.llms.groq_provider import GroqLLMProvider
 from app.llms.openai_provider import (
     OpenAILLMProvider, _classified_request_error, _optional_integer, _read_value,
 )
+from app.llms.request_deadline import scoped_generation_client
 from app.llms.types import (
     LLMGeneration, LLMProvider, LLMProviderRateLimitError,
     LLMProviderResponseError, LLMStreamEvent, LLMValidationError,
@@ -61,8 +62,9 @@ class CloudflareTextProvider(OpenAILLMProvider):
         if not instructions.strip() or not input_text.strip():
             raise LLMValidationError("LLM instructions and input cannot be empty")
         self.check_available()
+        client = scoped_generation_client(self._client, self._timeout_seconds)
         try:
-            response = self._client.chat.completions.create(
+            response = client.chat.completions.create(
                 model=FALLBACK_MODEL,
                 messages=[
                     {"role": "system", "content": instructions},

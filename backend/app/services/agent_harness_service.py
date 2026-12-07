@@ -10,6 +10,7 @@ from collections.abc import Iterator
 from dataclasses import dataclass
 from datetime import datetime, time as datetime_time, timedelta, timezone
 from decimal import Decimal, ROUND_HALF_UP
+from math import floor
 from typing import Any
 
 from redis.exceptions import RedisError
@@ -22,10 +23,13 @@ from app.core.datetime_utils import utc_now_naive
 from app.core.rate_limit import get_rate_limit_redis
 from app.llms import create_configured_llm_provider
 from app.llms.groq_provider import GroqLLMProvider
+from app.llms.request_deadline import AgentRunDeadlineExceeded, research_attempt_deadline
 from app.llms.types import LLMGeneration, LLMProvider, LLMProviderInfo, LLMStreamEvent
 from app.llms.cloudflare_fallback import CloudflareFallback, with_cloudflare_fallback
 from app.models.agent_trace import AgentDailyUsage, AgentRun, AgentStep
 from app.retrieval import RetrievalQuery
+from app.retrieval.research_evidence import order_research_evidence
+from app.services.agent_statement_limit import cap_agent_statements
 from app.services.rag_answer_service import (
     INSUFFICIENT_EVIDENCE_MESSAGE,
     RAGAnswerResult,
@@ -71,6 +75,21 @@ class AgentBudgetExceeded(RuntimeError):
 
 class AgentBudgetUnavailable(RuntimeError):
     """Pricing or Redis budget enforcement is unavailable."""
+
+
+def _check_deadline(expires_at: float | None, phase: str) -> None:
+    if expires_at is not None and time.perf_counter() >= expires_at:
+        raise AgentRunDeadlineExceeded(phase)
+
+
+def _cap_stage_statements(db: Session, expires_at: float | None, phase: str) -> None:
+    if expires_at is None:
+        return
+    milliseconds = floor((expires_at - time.perf_counter()) * 1000)
+    if milliseconds < 1:
+        raise AgentRunDeadlineExceeded(phase)
+    cap_agent_statements(db, milliseconds=milliseconds)
+    _check_deadline(expires_at, phase)
 
 
 @dataclass(frozen=True, slots=True)
@@ -343,6 +362,8 @@ def run_research_agent(
     reserve = _maximum_reservation(input_rate, output_rate)
     if reserve > Decimal(str(settings.AGENT_DAILY_BUDGET_USD)):
         raise AgentBudgetUnavailable("Configured per-run maximum exceeds the daily budget.")
+    duration = settings.AGENT_RUN_DEADLINE_SECONDS
+    expires_at = time.perf_counter() + duration if duration is not None else None
     budget_key, usage_date, budget_ttl = _reserve_daily_budget(user_id, reserve)
 
     started = time.perf_counter()
@@ -364,8 +385,10 @@ def run_research_agent(
     synthesis_started = None
 
     try:
+        _cap_stage_statements(db, expires_at, "trace_start")
         db.add(run)
         db.flush()
+        _check_deadline(expires_at, "plan")
         guardrail_started = time.perf_counter()
         steps.append(_step(
             run_id=run_id, index=0, step_type="input_guardrail",
@@ -384,14 +407,16 @@ def run_research_agent(
             latency_ms=(time.perf_counter() - plan_started) * 1000,
         ))
 
+        _check_deadline(expires_at, "provider_setup")
         provider = with_cloudflare_fallback(create_configured_llm_provider())
         if isinstance(provider, (GroqLLMProvider, CloudflareFallback)):
             provider.check_available()
-        retrieved_by_id: dict[str, Any] = {}
+        query_hits: list[list[Any]] = []
         retrieval_summaries: list[dict[str, Any]] = []
         for offset, query_text in enumerate(queries):
             if offset + 2 >= settings.AGENT_MAX_STEPS:
                 break
+            _cap_stage_statements(db, expires_at, "retrieval")
             retrieval_started = time.perf_counter()
             hits = _retrieve_rag_hits(
                 db=db,
@@ -400,10 +425,7 @@ def run_research_agent(
                     document_ids=document_ids, chunk_roles=chunk_roles,
                 ),
             )
-            for hit in hits:
-                current = retrieved_by_id.get(hit.chunk_id)
-                if current is None:
-                    retrieved_by_id[hit.chunk_id] = hit
+            query_hits.append(list(hits))
             latency = (time.perf_counter() - retrieval_started) * 1000
             retrieval_summaries.append({
                 "query": query_text,
@@ -418,17 +440,12 @@ def run_research_agent(
                 latency_ms=latency,
             ))
 
-        combined_hits = list(retrieved_by_id.values())
-        if combined_hits:
-            combined_hits.sort(
-                key=lambda item: (
-                    item.ranking_score if item.ranking_score is not None
-                    else item.similarity_score
-                ),
-                reverse=True,
-            )
-        combined_hits = combined_hits[: min(24, max(top_k, top_k * 2))]
+        fusion_enabled = settings.AGENT_MULTI_QUERY_FUSION_ENABLED
+        combined_hits = order_research_evidence(
+            query_hits, limit=min(24, max(top_k, top_k * 2)), use_rank_fusion=fusion_enabled,
+        )
 
+        _check_deadline(expires_at, "synthesis")
         allowance = None
         if settings.AGENT_STRICT_GENERATION_BUDGET_ENABLED:
             allowance = _GenerationAllowance(
@@ -437,15 +454,16 @@ def run_research_agent(
             provider = _guard_generation_provider(provider, allowance)
         usage_meter = provider if isinstance(provider, CloudflareFallback) else _HarnessUsageMeter(provider)
         synthesis_started = time.perf_counter()
-        answer = answer_question(
-            db=db, user_id=user_id, question=safe_question,
-            retrieval_question=safe_question, top_k=top_k,
-            document_ids=document_ids, chunk_roles=chunk_roles,
-            max_context_tokens=max_context_tokens,
-            max_source_tokens=min(700, max_context_tokens),
-            max_sources=8, provider=usage_meter,
-            precomputed_hits=combined_hits,
-        )
+        with research_attempt_deadline(expires_at, disable_retries=allowance is not None):
+            answer = answer_question(
+                db=db, user_id=user_id, question=safe_question,
+                retrieval_question=safe_question, top_k=top_k,
+                document_ids=document_ids, chunk_roles=chunk_roles,
+                max_context_tokens=max_context_tokens,
+                max_source_tokens=min(700, max_context_tokens),
+                max_sources=8, provider=usage_meter,
+                precomputed_hits=combined_hits,
+            )
         synthesis_latency = (time.perf_counter() - synthesis_started) * 1000
         steps.append(_step(
             run_id=run_id, index=len(steps), step_type="reason_and_cite",
@@ -546,6 +564,11 @@ def run_research_agent(
             "query_count": len(queries),
             "retrieval_count": len(retrieval_summaries),
             "unique_chunks": len(combined_hits),
+            "retrieval_ranking": (
+                "multi_query_rrf"
+                if fusion_enabled and sum(bool(hits) for hits in query_hits) >= 2
+                else "legacy"
+            ),
             "price_input_per_1m_usd": str(input_rate),
             "price_output_per_1m_usd": str(output_rate),
             "budget_reservation_usd": str(reserve),
@@ -575,6 +598,9 @@ def run_research_agent(
             # A post-commit reload error does not undo successful execution
             # or its usage entry. Do not overwrite the committed trace.
             raise
+        failure_metadata = {"error_type": type(exc).__name__}
+        if isinstance(exc, AgentRunDeadlineExceeded):
+            failure_metadata["deadline_phase"] = exc.phase
         try:
             failed = db.get(AgentRun, run_id)
             if failed is None:
@@ -584,7 +610,7 @@ def run_research_agent(
                 run.guardrail_status = "failed"
                 run.metadata_json = {
                     **(run.metadata_json or {}),
-                    "error_type": type(exc).__name__,
+                    **failure_metadata,
                 }
                 run.latency_ms = int((time.perf_counter() - started) * 1000)
                 run.completed_at = utc_now_naive()
@@ -595,7 +621,7 @@ def run_research_agent(
                 failed.guardrail_status = "failed"
                 failed.metadata_json = {
                     **(failed.metadata_json or {}),
-                    "error_type": type(exc).__name__,
+                    **failure_metadata,
                 }
                 failed.latency_ms = int((time.perf_counter() - started) * 1000)
                 failed.completed_at = utc_now_naive()
