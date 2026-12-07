@@ -334,7 +334,7 @@ jobs:
         working-directory: backend
         run: |
           python evaluation/agent_golden/validate.py
-          python -m unittest evaluation.agent_golden.test_validate
+          python -m unittest evaluation.agent_golden.test_validate evaluation.agent_golden.test_score_replay
           python -m pytest \
             tests/test_agent_harness_guardrails.py \
             tests/test_agent_harness_golden.py \
