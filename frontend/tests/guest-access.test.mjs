@@ -119,3 +119,9 @@ test("guest New chat clears local conversation and draft without opening private
   assert.match(guest, /function startNewChat\(\)\s*\{\s*if \(inFlight\.current\) return;\s*setTurns\(\[\]\);\s*setMessage\(""\);\s*setError\(""\)/);
   assert.match(guest, /Log in to use Knowledge and ask questions about your private documents\./);
 });
+
+test("desktop workspace keeps a direct sign-in link at the bottom while the header offers mobile sign-in", () => {
+  const nav = read("../src/components/guest/guest-workspace-navigation.tsx");
+  assert.match(nav, /<\/nav>\s*<div className="hidden md:sticky md:bottom-0 md:mt-auto md:block[^"]*">\s*<Link href="\/login" prefetch=\{false\}[^>]*>[\s\S]*?Sign in\s*<\/Link>/);
+  assert.match(guest, /<header[\s\S]+?<Link href="\/login"[^>]*>Sign in<\/Link>[\s\S]+?<\/header>/);
+});
