@@ -86,3 +86,18 @@ test("guest proxy enforces a byte cap while streaming, before JSON parsing", () 
   assert.match(proxy, /TextDecoder\("utf-8", \{ fatal: true \}\)/);
   assert.match(proxy, /status: 413/);
 });
+
+test("root opens text chat only for signed-out visitors when rollout is enabled", () => {
+  const home = read("../src/app/page.tsx");
+  assert.match(home, /if \(!user\)\s*\{\s*if \(process\.env\.NEXT_PUBLIC_AQLYRA_GUEST_ENABLED === "true"\)\s*\{\s*return <GuestChat \/>;/);
+  assert.match(home, /return <PublicHomePage \/>/);
+  assert.match(home, /return <ResponsiveWorkspaceShell user=\{user\} \/>/);
+  assert.match(home, /return <SessionServiceUnavailable \/>/);
+});
+
+test("guest composer sends Enter without swallowing multiline or IME input", () => {
+  assert.match(guest, /event\.key === "Enter" && !event\.shiftKey && !event\.nativeEvent\.isComposing/);
+  assert.match(guest, /event\.currentTarget\.form\?\.requestSubmit\(\)/);
+  assert.match(guest, /inFlight\.current = true/);
+  assert.match(guest, /role="status"[^>]*>Aqlyra is replying/);
+});
