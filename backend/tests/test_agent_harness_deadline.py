@@ -144,3 +144,25 @@ def test_expired_route_returns_private_timeout(run_setup, monkeypatch):
     assert response.headers["cache-control"].startswith("private, no-store")
     assert response.json() == {"detail": "Knowledge research ran out of time."}
     calls.answer.assert_not_called()
+
+
+def test_harness_shares_deadline_with_model_attempts_and_clears_it(run_setup, monkeypatch):
+    from app.llms import request_deadline
+
+    clock, calls = run_setup
+    monkeypatch.setattr(request_deadline, "perf_counter", lambda: clock.now)
+    sdk = Mock()
+
+    def synthesis(*args, **kwargs):
+        clock.now += 1.25
+        request_deadline.scoped_generation_client(sdk, 5)
+        clock.now += 0.75
+        request_deadline.scoped_generation_client(sdk, 5)
+
+    calls.answer.side_effect = synthesis
+    with pytest.raises(service.AgentRunDeadlineExceeded) as failure:
+        _run(calls.db)
+    assert failure.value.phase == "model_attempt"
+    sdk.with_options.assert_called_once_with(timeout=0.75, max_retries=0)
+    calls.settle.assert_not_called()
+    assert request_deadline.scoped_generation_client(sdk, 5) is sdk

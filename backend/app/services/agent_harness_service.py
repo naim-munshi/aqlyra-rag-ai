@@ -22,6 +22,7 @@ from app.core.datetime_utils import utc_now_naive
 from app.core.rate_limit import get_rate_limit_redis
 from app.llms import create_configured_llm_provider
 from app.llms.groq_provider import GroqLLMProvider
+from app.llms.request_deadline import AgentRunDeadlineExceeded, research_attempt_deadline
 from app.llms.types import LLMGeneration, LLMProvider, LLMProviderInfo, LLMStreamEvent
 from app.llms.cloudflare_fallback import CloudflareFallback, with_cloudflare_fallback
 from app.models.agent_trace import AgentDailyUsage, AgentRun, AgentStep
@@ -71,14 +72,6 @@ class AgentBudgetExceeded(RuntimeError):
 
 class AgentBudgetUnavailable(RuntimeError):
     """Pricing or Redis budget enforcement is unavailable."""
-
-
-class AgentRunDeadlineExceeded(RuntimeError):
-    """The run cannot start another stage within its configured time window."""
-
-    def __init__(self, phase: str) -> None:
-        super().__init__("Knowledge research ran out of time.")
-        self.phase = phase
 
 
 def _check_deadline(expires_at: float | None, phase: str) -> None:
@@ -374,15 +367,16 @@ def run_research_agent(
         _check_deadline(expires_at, "synthesis")
         usage_meter = provider if isinstance(provider, CloudflareFallback) else _HarnessUsageMeter(provider)
         synthesis_started = time.perf_counter()
-        answer = answer_question(
-            db=db, user_id=user_id, question=safe_question,
-            retrieval_question=safe_question, top_k=top_k,
-            document_ids=document_ids, chunk_roles=chunk_roles,
-            max_context_tokens=max_context_tokens,
-            max_source_tokens=min(700, max_context_tokens),
-            max_sources=8, provider=usage_meter,
-            precomputed_hits=combined_hits,
-        )
+        with research_attempt_deadline(expires_at):
+            answer = answer_question(
+                db=db, user_id=user_id, question=safe_question,
+                retrieval_question=safe_question, top_k=top_k,
+                document_ids=document_ids, chunk_roles=chunk_roles,
+                max_context_tokens=max_context_tokens,
+                max_source_tokens=min(700, max_context_tokens),
+                max_sources=8, provider=usage_meter,
+                precomputed_hits=combined_hits,
+            )
         synthesis_latency = (time.perf_counter() - synthesis_started) * 1000
         steps.append(_step(
             run_id=run_id, index=len(steps), step_type="reason_and_cite",
