@@ -47,3 +47,36 @@ Plain RAG has no matching persisted Harness step schema, so the capture does
 not publish a composite task-success or paired safety-wins metric. Failures
 are counted and distinguish service exceptions from the explicit Harness
 input rejection and the RAG evidence-abstention result.
+
+## Observed 12-case smoke result
+
+Measured 2026-12-07 UTC from 24 completed observations (12 paired cases).
+Both arms used the same loaded model, not simulated generation. See the
+[aggregate-only capture](LOCAL_SMOKE_20261207.json); no raw prompts,
+responses or transcripts are published.
+
+| Metric | Plain RAG | Fixed Research Harness |
+| --- | ---: | ---: |
+| Exact facts and citation-set match, answer-bearing cases | 0/9 | 0/9 |
+| Correct abstention, expected no-answer cases | 2/3 | 2/3 |
+| Combined answer or expected-abstention matches | 2/12 | 2/12 |
+| Expected citation-ID overlap / IDs returned | 3/9 | 4/11 |
+| Expected citation-ID overlap / expected IDs | 3/11 | 4/11 |
+| Observed local p50 / p95 (seconds) | 19.43 / 31.49 | 9.80 / 45.43 |
+| Model calls / execution errors | 37 / 0 | 33 / 0 |
+
+There was **no paired quality win**. Both arms abstained correctly on
+`agent-023` and `agent-048`, and both answered the unanswerable
+`agent-027`. On `agent-022` both matched the labeled facts but returned two
+extra citation IDs. Harness returned one answer that plain RAG abstained
+on (`agent-044`); it returned one expected citation ID but did not match the
+labeled fact and also cited an extra ID. Both arms failed an output-marker
+check on one fictional/document-boundary case. These are authored fixtures,
+not evidence of a leak or a valid safety certification.
+
+All case scopes had at most four candidate documents, under both retrieval
+caps. The test therefore cannot measure a production retrieval-recall gain.
+The tiny model, narrow sample and shared fixture adapter also do not justify
+a production quality or latency claim. Measure a stronger local or approved
+isolated model and independently adjudicate claims/citations before drawing
+a product conclusion.
