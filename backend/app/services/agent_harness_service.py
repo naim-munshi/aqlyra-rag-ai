@@ -10,6 +10,7 @@ from collections.abc import Iterator
 from dataclasses import dataclass
 from datetime import datetime, time as datetime_time, timedelta, timezone
 from decimal import Decimal, ROUND_HALF_UP
+from math import floor
 from typing import Any
 
 from redis.exceptions import RedisError
@@ -27,6 +28,7 @@ from app.llms.types import LLMGeneration, LLMProvider, LLMProviderInfo, LLMStrea
 from app.llms.cloudflare_fallback import CloudflareFallback, with_cloudflare_fallback
 from app.models.agent_trace import AgentDailyUsage, AgentRun, AgentStep
 from app.retrieval import RetrievalQuery
+from app.services.agent_statement_limit import cap_agent_statements
 from app.services.rag_answer_service import (
     INSUFFICIENT_EVIDENCE_MESSAGE,
     RAGAnswerResult,
@@ -77,6 +79,16 @@ class AgentBudgetUnavailable(RuntimeError):
 def _check_deadline(expires_at: float | None, phase: str) -> None:
     if expires_at is not None and time.perf_counter() >= expires_at:
         raise AgentRunDeadlineExceeded(phase)
+
+
+def _cap_stage_statements(db: Session, expires_at: float | None, phase: str) -> None:
+    if expires_at is None:
+        return
+    milliseconds = floor((expires_at - time.perf_counter()) * 1000)
+    if milliseconds < 1:
+        raise AgentRunDeadlineExceeded(phase)
+    cap_agent_statements(db, milliseconds=milliseconds)
+    _check_deadline(expires_at, phase)
 
 
 @dataclass(frozen=True, slots=True)
@@ -295,7 +307,7 @@ def run_research_agent(
     synthesis_started = None
 
     try:
-        _check_deadline(expires_at, "trace_start")
+        _cap_stage_statements(db, expires_at, "trace_start")
         db.add(run)
         db.flush()
         _check_deadline(expires_at, "plan")
@@ -326,7 +338,7 @@ def run_research_agent(
         for offset, query_text in enumerate(queries):
             if offset + 2 >= settings.AGENT_MAX_STEPS:
                 break
-            _check_deadline(expires_at, "retrieval")
+            _cap_stage_statements(db, expires_at, "retrieval")
             retrieval_started = time.perf_counter()
             hits = _retrieve_rag_hits(
                 db=db,

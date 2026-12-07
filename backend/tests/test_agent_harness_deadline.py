@@ -166,3 +166,18 @@ def test_harness_shares_deadline_with_model_attempts_and_clears_it(run_setup, mo
     sdk.with_options.assert_called_once_with(timeout=0.75, max_retries=0)
     calls.settle.assert_not_called()
     assert request_deadline.scoped_generation_client(sdk, 5) is sdk
+
+
+def test_agent_caps_trace_and_each_retrieval_without_rounding_to_zero(run_setup, monkeypatch):
+    clock, calls = run_setup
+    limits = Mock()
+    monkeypatch.setattr(service, "cap_agent_statements", limits)
+
+    def synthetic_lookup(*args, **kwargs):
+        clock.now += 1.0
+        return []
+
+    calls.retrieve.side_effect = synthetic_lookup
+    with pytest.raises(service.AgentRunDeadlineExceeded):
+        _run(calls.db)
+    assert [c.kwargs["milliseconds"] for c in limits.call_args_list] == [2000, 2000, 1000]
