@@ -73,6 +73,12 @@ The feature stays off by default. Enable it only after applying the additive Ale
 
 Do not copy placeholder prices into production. Update the two price values whenever the configured LLM model changes. The feature is disabled if either value is missing, and Redis must be reachable. The migration is additive; it is not run automatically by this feature branch.
 
+### Run time window (optional)
+
+`AGENT_RUN_DEADLINE_SECONDS` is unset by default. When configured for a canary, a monotonic clock starts before the initial Redis reservation. Once that window expires, the Harness will not begin a new retrieval or synthesis stage. A denied stage returns a private HTTP 504 and attempts to write the error class and stage name without exception text. A failure before synthesis releases the initial estimate; after synthesis starts, the failure path keeps the reservation because a billable call may have been attempted.
+
+This is **stage admission, not in-flight cancellation or a hard wall-clock timeout**. Redis, retrieval, database operations, model calls already underway, and failure cleanup can exceed the window. Do not use an orphan worker thread to claim a timeout while requests continue. To harden this further, pass a remaining timeout into each model attempt (including fallback, verification, and repair), give database work transaction-local timeouts, and bound Redis/socket waits and cleanup separately. Before activation, use isolated staging to check slow primary and fallback responses, delayed DB/Redis, and that pre-attempt versus post-attempt accounting stays conservative. Durable partial steps and stale-run recovery are separate work.
+
 ## Evaluation and CI gate
 
 The golden fixture is `backend/evaluation/agent_harness_golden.json`. CI runs the guardrail and golden tests as a dedicated step before the full backend test suite. The API regression tests additionally exercise a deterministic grounded answer, citation presence, step limits, owner-only trace access and fail-closed disabled mode. Frontend static contract tests check the opt-in Knowledge toggle, BFF origin/session checks and trace viewer boundary.

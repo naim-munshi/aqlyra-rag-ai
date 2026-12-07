@@ -73,6 +73,19 @@ class AgentBudgetUnavailable(RuntimeError):
     """Pricing or Redis budget enforcement is unavailable."""
 
 
+class AgentRunDeadlineExceeded(RuntimeError):
+    """The run cannot start another stage within its configured time window."""
+
+    def __init__(self, phase: str) -> None:
+        super().__init__("Knowledge research ran out of time.")
+        self.phase = phase
+
+
+def _check_deadline(expires_at: float | None, phase: str) -> None:
+    if expires_at is not None and time.perf_counter() >= expires_at:
+        raise AgentRunDeadlineExceeded(phase)
+
+
 @dataclass(frozen=True, slots=True)
 class AgentExecutionResult:
     run: AgentRun
@@ -266,6 +279,8 @@ def run_research_agent(
     reserve = _maximum_reservation(input_rate, output_rate)
     if reserve > Decimal(str(settings.AGENT_DAILY_BUDGET_USD)):
         raise AgentBudgetUnavailable("Configured per-run maximum exceeds the daily budget.")
+    duration = settings.AGENT_RUN_DEADLINE_SECONDS
+    expires_at = time.perf_counter() + duration if duration is not None else None
     budget_key, usage_date, budget_ttl = _reserve_daily_budget(user_id, reserve)
 
     started = time.perf_counter()
@@ -287,8 +302,10 @@ def run_research_agent(
     synthesis_started = None
 
     try:
+        _check_deadline(expires_at, "trace_start")
         db.add(run)
         db.flush()
+        _check_deadline(expires_at, "plan")
         guardrail_started = time.perf_counter()
         steps.append(_step(
             run_id=run_id, index=0, step_type="input_guardrail",
@@ -307,6 +324,7 @@ def run_research_agent(
             latency_ms=(time.perf_counter() - plan_started) * 1000,
         ))
 
+        _check_deadline(expires_at, "provider_setup")
         provider = with_cloudflare_fallback(create_configured_llm_provider())
         if isinstance(provider, (GroqLLMProvider, CloudflareFallback)):
             provider.check_available()
@@ -315,6 +333,7 @@ def run_research_agent(
         for offset, query_text in enumerate(queries):
             if offset + 2 >= settings.AGENT_MAX_STEPS:
                 break
+            _check_deadline(expires_at, "retrieval")
             retrieval_started = time.perf_counter()
             hits = _retrieve_rag_hits(
                 db=db,
@@ -352,6 +371,7 @@ def run_research_agent(
             )
         combined_hits = combined_hits[: min(24, max(top_k, top_k * 2))]
 
+        _check_deadline(expires_at, "synthesis")
         usage_meter = provider if isinstance(provider, CloudflareFallback) else _HarnessUsageMeter(provider)
         synthesis_started = time.perf_counter()
         answer = answer_question(
@@ -482,6 +502,9 @@ def run_research_agent(
             # A post-commit reload error does not undo successful execution
             # or its usage entry. Do not overwrite the committed trace.
             raise
+        failure_metadata = {"error_type": type(exc).__name__}
+        if isinstance(exc, AgentRunDeadlineExceeded):
+            failure_metadata["deadline_phase"] = exc.phase
         try:
             failed = db.get(AgentRun, run_id)
             if failed is None:
@@ -491,7 +514,7 @@ def run_research_agent(
                 run.guardrail_status = "failed"
                 run.metadata_json = {
                     **(run.metadata_json or {}),
-                    "error_type": type(exc).__name__,
+                    **failure_metadata,
                 }
                 run.latency_ms = int((time.perf_counter() - started) * 1000)
                 run.completed_at = utc_now_naive()
@@ -502,7 +525,7 @@ def run_research_agent(
                 failed.guardrail_status = "failed"
                 failed.metadata_json = {
                     **(failed.metadata_json or {}),
-                    "error_type": type(exc).__name__,
+                    **failure_metadata,
                 }
                 failed.latency_ms = int((time.perf_counter() - started) * 1000)
                 failed.completed_at = utc_now_naive()
