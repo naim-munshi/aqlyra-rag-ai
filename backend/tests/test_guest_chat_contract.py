@@ -110,3 +110,27 @@ def test_guest_rejects_feature_fields_in_text_request(guest_client, monkeypatch)
     monkeypatch.setattr(guest, "create_llm_provider", lambda **_: pytest.fail("should not infer"))
     result = client.post("/guest/chat", **_signed(cfg, "chat", {"message": "Hi", "file_ids": ["synthetic"]}))
     assert result.status_code == 400
+
+
+def test_guest_converse_uses_aqlyra_voice_without_relaxing_access(guest_client, monkeypatch):
+    client, cfg = guest_client
+    monkeypatch.setattr(guest, "enforce_rate_limit", lambda **_: None)
+    seen = []
+
+    def generate(**kwargs):
+        seen.append(kwargs)
+        return SimpleNamespace(text="Synthetic response for contract test")
+
+    monkeypatch.setattr(guest, "create_llm_provider", lambda **_: SimpleNamespace(generate=generate))
+    history = [{"role": "user", "content": "hi"}, {"role": "assistant", "content": "Hello!"}]
+    result = client.post("/guest/chat", **_signed(cfg, "chat", {"message": "Tumi ke?", "history": history}))
+    assert result.status_code == 200
+    assert json.loads(seen[0]["input_text"]) == {"message": "Tumi ke?", "history": history}
+    instructions = " ".join(seen[0]["instructions"].split())
+    assert instructions.startswith("You are Aqlyra, a conversational AI assistant.")
+    assert "Answer the latest message directly" in instructions
+    assert "mixed-language messages such as Banglish" in instructions
+    assert "without repeating introductions" in instructions
+    assert "Knowledge workspace" in instructions and "after they sign in" in instructions
+    assert "cannot use tools, access files or accounts, search live sources" in instructions
+    assert "limited guest assistant" not in instructions
