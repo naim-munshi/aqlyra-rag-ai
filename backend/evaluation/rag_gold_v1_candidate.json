@@ -1,0 +1,1689 @@
+{
+  "version": "rag-gold-v1-candidate",
+  "status": "synthetic, author-labeled; independent bilingual and negative-label review required before final freeze",
+  "notes": "105 distinct intent families, 315 total queries (105 each EN/JA/BN), 84 answerable and 21 unanswerable per language. 12 fictional operational documents, four per language, 84 labeled passages. All three query languages target the same underlying evidence; 56/84 answerable queries per language cross source language. No private data. Do not use expected labels or source_language as routing inputs. Do not tune on this proposed holdout; retain original 60-query and mixed fixtures as development/regression sets. Answer spans are evidence anchors, not necessarily literal response requirements in another language. Negative labels must be reviewed against the entire corpus before freezing.",
+  "documents": [
+    {
+      "id": "expense_policy",
+      "title": "Expense reimbursement policy",
+      "source_language": "en",
+      "passages": [
+        {
+          "id": "expense_policy-1",
+          "content": "Claims for domestic travel must be submitted within 15 calendar days of return."
+        },
+        {
+          "id": "expense_policy-2",
+          "content": "An itemized receipt is mandatory for purchases above 40 dollars."
+        },
+        {
+          "id": "expense_policy-3",
+          "content": "Hotel reimbursement is capped at 140 dollars per night outside the capital."
+        },
+        {
+          "id": "expense_policy-4",
+          "content": "Expenses in foreign currency use the exchange rate printed on the card statement."
+        },
+        {
+          "id": "expense_policy-5",
+          "content": "Missing receipts require a signed declaration from the claimant."
+        },
+        {
+          "id": "expense_policy-6",
+          "content": "The finance team processes approved claims every Wednesday."
+        },
+        {
+          "id": "expense_policy-7",
+          "content": "Personal minibar charges are excluded from reimbursement."
+        }
+      ]
+    },
+    {
+      "id": "support_sla",
+      "title": "Customer support operations",
+      "source_language": "en",
+      "passages": [
+        {
+          "id": "support_sla-1",
+          "content": "Priority-one tickets receive an initial response within 25 minutes."
+        },
+        {
+          "id": "support_sla-2",
+          "content": "The weekend duty engineer is assigned by the operations coordinator."
+        },
+        {
+          "id": "support_sla-3",
+          "content": "A ticket awaiting customer information closes automatically after nine business days."
+        },
+        {
+          "id": "support_sla-4",
+          "content": "Service interruption updates are published on the public status page."
+        },
+        {
+          "id": "support_sla-5",
+          "content": "A reopened ticket retains its original reference number."
+        },
+        {
+          "id": "support_sla-6",
+          "content": "Support handovers must include the last attempted troubleshooting action."
+        },
+        {
+          "id": "support_sla-7",
+          "content": "Refund disputes are escalated to the billing specialist."
+        }
+      ]
+    },
+    {
+      "id": "warehouse",
+      "title": "Warehouse receiving handbook",
+      "source_language": "en",
+      "passages": [
+        {
+          "id": "warehouse-1",
+          "content": "Inbound pallets must be labeled before entering storage zone C."
+        },
+        {
+          "id": "warehouse-2",
+          "content": "Refrigerated deliveries are rejected if their temperature exceeds 8 degrees Celsius."
+        },
+        {
+          "id": "warehouse-3",
+          "content": "Damaged cartons are photographed beside the delivery manifest."
+        },
+        {
+          "id": "warehouse-4",
+          "content": "Inventory reconciliation begins at 06:30 on the first Monday of each month."
+        },
+        {
+          "id": "warehouse-5",
+          "content": "Visitors receive orange identification badges at the receiving desk."
+        },
+        {
+          "id": "warehouse-6",
+          "content": "Unidentified packages are held in quarantine for five working days."
+        },
+        {
+          "id": "warehouse-7",
+          "content": "Forklift faults must be logged in the equipment register before use resumes."
+        }
+      ]
+    },
+    {
+      "id": "library",
+      "title": "Research library access manual",
+      "source_language": "en",
+      "passages": [
+        {
+          "id": "library-1",
+          "content": "Standard research loans have a borrowing period of 28 days."
+        },
+        {
+          "id": "library-2",
+          "content": "A reservation expires 48 hours after the collection notification is sent."
+        },
+        {
+          "id": "library-3",
+          "content": "Archived manuscripts are consulted in reading room B only."
+        },
+        {
+          "id": "library-4",
+          "content": "External researchers need a letter from their sponsoring institution."
+        },
+        {
+          "id": "library-5",
+          "content": "Oversized maps are returned directly to the reference counter."
+        },
+        {
+          "id": "library-6",
+          "content": "The digitization request queue is reviewed on Tuesdays."
+        },
+        {
+          "id": "library-7",
+          "content": "Food is prohibited in the archival reading area."
+        }
+      ]
+    },
+    {
+      "id": "returns",
+      "title": "返品・交換業務規程",
+      "source_language": "ja",
+      "passages": [
+        {
+          "id": "returns-1",
+          "content": "未開封商品の返品期限は受取日から21日以内とする。"
+        },
+        {
+          "id": "returns-2",
+          "content": "初期不良の申告には製品番号と購入日が必要である。"
+        },
+        {
+          "id": "returns-3",
+          "content": "交換品の発送は返品商品の検品完了後に行う。"
+        },
+        {
+          "id": "returns-4",
+          "content": "返金は原則として購入時の決済手段に戻す。"
+        },
+        {
+          "id": "returns-5",
+          "content": "大型商品の返送予約は物流窓口が受け付ける。"
+        },
+        {
+          "id": "returns-6",
+          "content": "衛生用品は開封後の自己都合返品を受け付けない。"
+        },
+        {
+          "id": "returns-7",
+          "content": "返品受付番号は申請時の確認メールに記載される。"
+        }
+      ]
+    },
+    {
+      "id": "equipment",
+      "title": "研究室設備利用規程",
+      "source_language": "ja",
+      "passages": [
+        {
+          "id": "equipment-1",
+          "content": "レーザー装置の予約は利用日の3営業日前までに申請する。"
+        },
+        {
+          "id": "equipment-2",
+          "content": "高速度カメラの貸出時には管理台帳への署名が必要である。"
+        },
+        {
+          "id": "equipment-3",
+          "content": "試料の冷凍保管棚はマイナス20度に設定されている。"
+        },
+        {
+          "id": "equipment-4",
+          "content": "実験後の測定データは研究室共有ストレージに保存する。"
+        },
+        {
+          "id": "equipment-5",
+          "content": "非常停止ボタンの点検は毎月第2金曜日に実施する。"
+        },
+        {
+          "id": "equipment-6",
+          "content": "設備の異常発熱を発見した場合は直ちに電源を切る。"
+        },
+        {
+          "id": "equipment-7",
+          "content": "利用後の作業台は指定の中性洗剤で清掃する。"
+        }
+      ]
+    },
+    {
+      "id": "internship",
+      "title": "実習参加者向け運用ガイド",
+      "source_language": "ja",
+      "passages": [
+        {
+          "id": "internship-1",
+          "content": "実習初日の集合時刻は午前9時15分である。"
+        },
+        {
+          "id": "internship-2",
+          "content": "欠席の連絡は開始時刻の30分前までに行う。"
+        },
+        {
+          "id": "internship-3",
+          "content": "実習日誌は毎週木曜日の17時までに提出する。"
+        },
+        {
+          "id": "internship-4",
+          "content": "貸与された入館証は実習最終日に受付へ返却する。"
+        },
+        {
+          "id": "internship-5",
+          "content": "実習先で知った顧客情報の私物端末への保存は禁止する。"
+        },
+        {
+          "id": "internship-6",
+          "content": "交通費申請の承認担当者は実習責任者である。"
+        },
+        {
+          "id": "internship-7",
+          "content": "最終発表の持ち時間は一人7分とする。"
+        }
+      ]
+    },
+    {
+      "id": "building",
+      "title": "施設管理・防災手順",
+      "source_language": "ja",
+      "passages": [
+        {
+          "id": "building-1",
+          "content": "夜間の正面入口は午後10時に施錠する。"
+        },
+        {
+          "id": "building-2",
+          "content": "地震後の集合場所は北側の広場とする。"
+        },
+        {
+          "id": "building-3",
+          "content": "避難訓練の記録は施設管理室で保管する。"
+        },
+        {
+          "id": "building-4",
+          "content": "空調フィルターの交換周期は4か月である。"
+        },
+        {
+          "id": "building-5",
+          "content": "屋上への立ち入りには警備担当者の許可が必要である。"
+        },
+        {
+          "id": "building-6",
+          "content": "漏水を発見した場合は管理室の内線番号218に連絡する。"
+        },
+        {
+          "id": "building-7",
+          "content": "防火扉の前に物品を置くことは禁止する。"
+        }
+      ]
+    },
+    {
+      "id": "clinic",
+      "title": "বহির্বিভাগের প্রশাসনিক নীতিমালা",
+      "source_language": "bn",
+      "passages": [
+        {
+          "id": "clinic-1",
+          "content": "নতুন রোগীর নিবন্ধন ডেস্ক সকাল আটটা থেকে খোলা থাকে।"
+        },
+        {
+          "id": "clinic-2",
+          "content": "অ্যাপয়েন্টমেন্ট পরিবর্তনের অনুরোধ নির্ধারিত সময়ের অন্তত বারো ঘণ্টা আগে জানাতে হয়।"
+        },
+        {
+          "id": "clinic-3",
+          "content": "রোগীর বিলের সংশোধন হিসাব বিভাগ অনুমোদন করে।"
+        },
+        {
+          "id": "clinic-4",
+          "content": "হারানো নিবন্ধন কার্ড পুনরায় পেতে পরিচয়পত্র দেখাতে হয়।"
+        },
+        {
+          "id": "clinic-5",
+          "content": "অপেক্ষমাণ তালিকার পরিবর্তন এসএমএসের মাধ্যমে জানানো হয়।"
+        },
+        {
+          "id": "clinic-6",
+          "content": "প্রশাসনিক অভিযোগ গ্রহণের সময় বিকেল চারটা পর্যন্ত।"
+        },
+        {
+          "id": "clinic-7",
+          "content": "নথির কপি সংগ্রহের জন্য কাউন্টার নম্বর ছয় নির্ধারিত।"
+        }
+      ]
+    },
+    {
+      "id": "school",
+      "title": "বিদ্যালয়ের পরীক্ষা পরিচালনা নির্দেশিকা",
+      "source_language": "bn",
+      "passages": [
+        {
+          "id": "school-1",
+          "content": "প্রবেশপত্র বিতরণ পরীক্ষা শুরুর পাঁচ দিন আগে সম্পন্ন হয়।"
+        },
+        {
+          "id": "school-2",
+          "content": "পরীক্ষাকেন্দ্রে প্রবেশের শেষ সময় সকাল নয়টা পঁয়তাল্লিশ।"
+        },
+        {
+          "id": "school-3",
+          "content": "অতিরিক্ত উত্তরপত্র পরীক্ষাকক্ষের পরিদর্শকের কাছ থেকে নিতে হয়।"
+        },
+        {
+          "id": "school-4",
+          "content": "অনুপস্থিত পরীক্ষার্থীর রিপোর্ট একই দিনে পরীক্ষা নিয়ন্ত্রকের কাছে যায়।"
+        },
+        {
+          "id": "school-5",
+          "content": "ফল পুনর্নিরীক্ষণের আবেদন প্রকাশের সাত দিনের মধ্যে জমা দিতে হয়।"
+        },
+        {
+          "id": "school-6",
+          "content": "মোবাইল ফোন জমা রাখার স্থান হল প্রশাসনিক ভবনের কক্ষ তিন।"
+        },
+        {
+          "id": "school-7",
+          "content": "পরীক্ষার উপস্থিতি রেজিস্টার এক বছর সংরক্ষণ করা হয়।"
+        }
+      ]
+    },
+    {
+      "id": "cooperative",
+      "title": "সমবায় সদস্যসেবা বিধি",
+      "source_language": "bn",
+      "passages": [
+        {
+          "id": "cooperative-1",
+          "content": "নতুন সদস্যের আবেদন যাচাই মাসের দ্বিতীয় মঙ্গলবার করা হয়।"
+        },
+        {
+          "id": "cooperative-2",
+          "content": "সদস্যপদ নবায়নের ফি তিনশ টাকা।"
+        },
+        {
+          "id": "cooperative-3",
+          "content": "ঠিকানা পরিবর্তনের সঙ্গে বাসস্থানের প্রমাণ জমা দিতে হয়।"
+        },
+        {
+          "id": "cooperative-4",
+          "content": "ঋণের কিস্তি সংক্রান্ত প্রশ্ন ঋণ সহায়তা ডেস্কে পাঠানো হয়।"
+        },
+        {
+          "id": "cooperative-5",
+          "content": "বার্ষিক সভার নোটিশ অন্তত চৌদ্দ দিন আগে পাঠানো হয়।"
+        },
+        {
+          "id": "cooperative-6",
+          "content": "সদস্যের যোগাযোগ নম্বর পরিবর্তন বিনা ফিতে করা যায়।"
+        },
+        {
+          "id": "cooperative-7",
+          "content": "অভিযোগ রেজিস্টার পরিচালনার দায়িত্ব সদস্যসেবা কর্মকর্তার।"
+        }
+      ]
+    },
+    {
+      "id": "courier",
+      "title": "পার্সেল বিতরণ কেন্দ্রের নির্দেশিকা",
+      "source_language": "bn",
+      "passages": [
+        {
+          "id": "courier-1",
+          "content": "সাধারণ পার্সেল সংগ্রহের শেষ সময় সন্ধ্যা ছয়টা।"
+        },
+        {
+          "id": "courier-2",
+          "content": "ভঙ্গুর পণ্যের বাক্সে নীল রঙের সতর্কতা লেবেল লাগানো হয়।"
+        },
+        {
+          "id": "courier-3",
+          "content": "ব্যর্থ বিতরণের পর দ্বিতীয় চেষ্টা পরবর্তী কর্মদিবসে হয়।"
+        },
+        {
+          "id": "courier-4",
+          "content": "ঠিকানা অস্পষ্ট হলে প্রেরকের সঙ্গে যোগাযোগ করা হয়।"
+        },
+        {
+          "id": "courier-5",
+          "content": "বিতরণের প্রমাণ হিসেবে গ্রহীতার ডিজিটাল স্বাক্ষর রাখা হয়।"
+        },
+        {
+          "id": "courier-6",
+          "content": "অপেক্ষমাণ পার্সেলের তাকের নম্বর বারো।"
+        },
+        {
+          "id": "courier-7",
+          "content": "দাবি নিষ্পত্তির কাগজপত্র গুণমান নিয়ন্ত্রণ বিভাগ সংরক্ষণ করে।"
+        }
+      ]
+    }
+  ],
+  "cases": [
+    {
+      "id": "expense_policy-1",
+      "answerable": true,
+      "gold_passage_id": "expense_policy-1",
+      "source_language": "en",
+      "answer_span": "15 calendar days",
+      "questions": {
+        "en": "How soon after coming back must I file a domestic trip claim?",
+        "ja": "国内出張から戻った後、何日以内に精算申請しますか。",
+        "bn": "দেশের ভেতরে সফর থেকে ফেরার কত দিনের মধ্যে খরচের দাবি জমা দিতে হবে?"
+      }
+    },
+    {
+      "id": "expense_policy-2",
+      "answerable": true,
+      "gold_passage_id": "expense_policy-2",
+      "source_language": "en",
+      "answer_span": "40 dollars",
+      "questions": {
+        "en": "At what purchase value does an itemized receipt become compulsory?",
+        "ja": "明細付き領収書が必須になる購入額はいくらですか。",
+        "bn": "কত ডলারের বেশি কেনাকাটায় বিস্তারিত রসিদ বাধ্যতামূলক?"
+      }
+    },
+    {
+      "id": "expense_policy-3",
+      "answerable": true,
+      "gold_passage_id": "expense_policy-3",
+      "source_language": "en",
+      "answer_span": "140 dollars",
+      "questions": {
+        "en": "What is the nightly lodging limit outside the capital city?",
+        "ja": "首都以外の宿泊費の一泊上限はいくらですか。",
+        "bn": "রাজধানীর বাইরে প্রতি রাতের হোটেল ভাতার সীমা কত?"
+      }
+    },
+    {
+      "id": "expense_policy-4",
+      "answerable": true,
+      "gold_passage_id": "expense_policy-4",
+      "source_language": "en",
+      "answer_span": "card statement",
+      "questions": {
+        "en": "Which exchange rate should be used for foreign purchases?",
+        "ja": "外貨で支払った経費はどの為替レートを使いますか。",
+        "bn": "বিদেশি মুদ্রায় কেনাকাটার ক্ষেত্রে কোন বিনিময় হার ব্যবহার করতে হবে?"
+      }
+    },
+    {
+      "id": "expense_policy-5",
+      "answerable": true,
+      "gold_passage_id": "expense_policy-5",
+      "source_language": "en",
+      "answer_span": "signed declaration",
+      "questions": {
+        "en": "What must I provide if a receipt is lost?",
+        "ja": "領収書をなくした場合は何を提出しますか。",
+        "bn": "রসিদ হারিয়ে গেলে কী জমা দিতে হবে?"
+      }
+    },
+    {
+      "id": "expense_policy-6",
+      "answerable": true,
+      "gold_passage_id": "expense_policy-6",
+      "source_language": "en",
+      "answer_span": "Wednesday",
+      "questions": {
+        "en": "On which weekday are accepted claims processed?",
+        "ja": "承認済みの経費精算は何曜日に処理されますか。",
+        "bn": "অনুমোদিত খরচের দাবি সপ্তাহের কোন দিনে প্রক্রিয়া করা হয়?"
+      }
+    },
+    {
+      "id": "expense_policy-7",
+      "answerable": true,
+      "gold_passage_id": "expense_policy-7",
+      "source_language": "en",
+      "answer_span": "minibar",
+      "questions": {
+        "en": "Are personal minibar purchases covered by the policy?",
+        "ja": "個人的なミニバーの利用料金は精算対象ですか。",
+        "bn": "ব্যক্তিগত মিনিবারের খরচ কি ফেরত পাওয়া যায়?"
+      }
+    },
+    {
+      "id": "support_sla-1",
+      "answerable": true,
+      "gold_passage_id": "support_sla-1",
+      "source_language": "en",
+      "answer_span": "25 minutes",
+      "questions": {
+        "en": "How quickly should support reply to a critical ticket?",
+        "ja": "最優先の問い合わせへの初回返信期限は何分ですか。",
+        "bn": "জরুরি সর্বোচ্চ অগ্রাধিকারের টিকিটে কত মিনিটে প্রথম উত্তর দিতে হবে?"
+      }
+    },
+    {
+      "id": "support_sla-2",
+      "answerable": true,
+      "gold_passage_id": "support_sla-2",
+      "source_language": "en",
+      "answer_span": "operations coordinator",
+      "questions": {
+        "en": "Who appoints the engineer on weekend duty?",
+        "ja": "週末の当番エンジニアを誰が割り当てますか。",
+        "bn": "সাপ্তাহিক ছুটির দিনে দায়িত্বপ্রাপ্ত প্রকৌশলী কে নির্ধারণ করেন?"
+      }
+    },
+    {
+      "id": "support_sla-3",
+      "answerable": true,
+      "gold_passage_id": "support_sla-3",
+      "source_language": "en",
+      "answer_span": "nine business days",
+      "questions": {
+        "en": "When does a ticket close if the customer never sends the requested details?",
+        "ja": "顧客から情報が届かないチケットは何営業日後に自動終了しますか。",
+        "bn": "গ্রাহকের তথ্যের অপেক্ষায় থাকা টিকিট কত কর্মদিবস পরে বন্ধ হয়?"
+      }
+    },
+    {
+      "id": "support_sla-4",
+      "answerable": true,
+      "gold_passage_id": "support_sla-4",
+      "source_language": "en",
+      "answer_span": "public status page",
+      "questions": {
+        "en": "Where can users see service outage updates?",
+        "ja": "サービス停止の進捗はどこで確認できますか。",
+        "bn": "সেবা বিভ্রাটের আপডেট কোথায় প্রকাশ করা হয়?"
+      }
+    },
+    {
+      "id": "support_sla-5",
+      "answerable": true,
+      "gold_passage_id": "support_sla-5",
+      "source_language": "en",
+      "answer_span": "original reference number",
+      "questions": {
+        "en": "Does reopening a support case create a new reference?",
+        "ja": "再開した問い合わせの受付番号はどうなりますか。",
+        "bn": "বন্ধ টিকিট পুনরায় খুললে রেফারেন্স নম্বরের কী হয়?"
+      }
+    },
+    {
+      "id": "support_sla-6",
+      "answerable": true,
+      "gold_passage_id": "support_sla-6",
+      "source_language": "en",
+      "answer_span": "last attempted troubleshooting action",
+      "questions": {
+        "en": "What diagnostic information must be passed to the next support shift?",
+        "ja": "担当交代時にどのトラブル対応情報を引き継ぎますか。",
+        "bn": "সাপোর্টের পালা বদলের সময় কোন সমস্যা সমাধানের তথ্য দিতে হবে?"
+      }
+    },
+    {
+      "id": "support_sla-7",
+      "answerable": true,
+      "gold_passage_id": "support_sla-7",
+      "source_language": "en",
+      "answer_span": "billing specialist",
+      "questions": {
+        "en": "Who takes over a disputed refund request?",
+        "ja": "返金に関する異議はどの担当者に引き継ぎますか。",
+        "bn": "রিফান্ড নিয়ে বিরোধ হলে কার কাছে পাঠাতে হবে?"
+      }
+    },
+    {
+      "id": "warehouse-1",
+      "answerable": true,
+      "gold_passage_id": "warehouse-1",
+      "source_language": "en",
+      "answer_span": "storage zone C",
+      "questions": {
+        "en": "Before entering which storage area must incoming pallets be labeled?",
+        "ja": "入荷パレットはどの保管区画に入る前にラベルを貼りますか。",
+        "bn": "কোন সংরক্ষণ এলাকায় ঢোকার আগে আগত প্যালেটে লেবেল লাগাতে হবে?"
+      }
+    },
+    {
+      "id": "warehouse-2",
+      "answerable": true,
+      "gold_passage_id": "warehouse-2",
+      "source_language": "en",
+      "answer_span": "8 degrees Celsius",
+      "questions": {
+        "en": "Above what temperature is a chilled shipment refused?",
+        "ja": "冷蔵品の納品は何度を超えると受け入れ拒否になりますか。",
+        "bn": "কত ডিগ্রি সেলসিয়াসের বেশি হলে ঠান্ডা পণ্যের চালান প্রত্যাখ্যান হয়?"
+      }
+    },
+    {
+      "id": "warehouse-3",
+      "answerable": true,
+      "gold_passage_id": "warehouse-3",
+      "source_language": "en",
+      "answer_span": "delivery manifest",
+      "questions": {
+        "en": "What should appear alongside damaged cartons in evidence photographs?",
+        "ja": "破損した箱の撮影時に何を一緒に写しますか。",
+        "bn": "ক্ষতিগ্রস্ত কার্টনের ছবি তোলার সময় পাশে কী রাখতে হবে?"
+      }
+    },
+    {
+      "id": "warehouse-4",
+      "answerable": true,
+      "gold_passage_id": "warehouse-4",
+      "source_language": "en",
+      "answer_span": "06:30",
+      "questions": {
+        "en": "At what time does the monthly inventory reconciliation begin?",
+        "ja": "月次在庫照合は何時に開始しますか。",
+        "bn": "মাসিক মজুত মিলানোর কাজ কখন শুরু হয়?"
+      }
+    },
+    {
+      "id": "warehouse-5",
+      "answerable": true,
+      "gold_passage_id": "warehouse-5",
+      "source_language": "en",
+      "answer_span": "orange",
+      "questions": {
+        "en": "What badge color identifies a warehouse visitor?",
+        "ja": "倉庫の来訪者用バッジは何色ですか。",
+        "bn": "গুদামের দর্শনার্থীদের পরিচয় ব্যাজের রং কী?"
+      }
+    },
+    {
+      "id": "warehouse-6",
+      "answerable": true,
+      "gold_passage_id": "warehouse-6",
+      "source_language": "en",
+      "answer_span": "five working days",
+      "questions": {
+        "en": "How long are parcels without identification isolated?",
+        "ja": "識別できない荷物は何営業日隔離されますか。",
+        "bn": "পরিচয়হীন পার্সেল কত কর্মদিবস আলাদা রাখা হয়?"
+      }
+    },
+    {
+      "id": "warehouse-7",
+      "answerable": true,
+      "gold_passage_id": "warehouse-7",
+      "source_language": "en",
+      "answer_span": "equipment register",
+      "questions": {
+        "en": "Where are forklift problems recorded before restarting operations?",
+        "ja": "フォークリフトの故障は再使用前にどこへ記録しますか。",
+        "bn": "ফর্কলিফট আবার চালুর আগে ত্রুটি কোথায় লিখতে হবে?"
+      }
+    },
+    {
+      "id": "library-1",
+      "answerable": true,
+      "gold_passage_id": "library-1",
+      "source_language": "en",
+      "answer_span": "28 days",
+      "questions": {
+        "en": "How long may a researcher keep an ordinary loan?",
+        "ja": "通常の研究資料の貸出期間は何日ですか。",
+        "bn": "সাধারণ গবেষণা বই কত দিনের জন্য ধার নেওয়া যায়?"
+      }
+    },
+    {
+      "id": "library-2",
+      "answerable": true,
+      "gold_passage_id": "library-2",
+      "source_language": "en",
+      "answer_span": "48 hours",
+      "questions": {
+        "en": "How long is a reserved item held after notification?",
+        "ja": "受取通知後、予約資料は何時間確保されますか。",
+        "bn": "সংগ্রহের নোটিশের পর সংরক্ষিত বই কত ঘণ্টা রাখা হয়?"
+      }
+    },
+    {
+      "id": "library-3",
+      "answerable": true,
+      "gold_passage_id": "library-3",
+      "source_language": "en",
+      "answer_span": "reading room B",
+      "questions": {
+        "en": "Where are historical manuscripts available for consultation?",
+        "ja": "保存された古文書はどの閲覧室で利用できますか。",
+        "bn": "পুরোনো পাণ্ডুলিপি কোন পাঠকক্ষে দেখা যায়?"
+      }
+    },
+    {
+      "id": "library-4",
+      "answerable": true,
+      "gold_passage_id": "library-4",
+      "source_language": "en",
+      "answer_span": "letter",
+      "questions": {
+        "en": "What document must a visiting researcher bring from their institution?",
+        "ja": "外部研究者は所属機関からどんな書類を用意しますか。",
+        "bn": "বাইরের গবেষককে নিজের প্রতিষ্ঠান থেকে কী নথি আনতে হবে?"
+      }
+    },
+    {
+      "id": "library-5",
+      "answerable": true,
+      "gold_passage_id": "library-5",
+      "source_language": "en",
+      "answer_span": "reference counter",
+      "questions": {
+        "en": "Where should large-format maps be returned?",
+        "ja": "大判地図はどこへ直接返却しますか。",
+        "bn": "বড় আকারের মানচিত্র কোথায় ফেরত দিতে হবে?"
+      }
+    },
+    {
+      "id": "library-6",
+      "answerable": true,
+      "gold_passage_id": "library-6",
+      "source_language": "en",
+      "answer_span": "Tuesdays",
+      "questions": {
+        "en": "When are scanning requests reviewed?",
+        "ja": "デジタル化申請は何曜日に審査されますか。",
+        "bn": "স্ক্যান করার আবেদন কোন দিনে পর্যালোচনা করা হয়?"
+      }
+    },
+    {
+      "id": "library-7",
+      "answerable": true,
+      "gold_passage_id": "library-7",
+      "source_language": "en",
+      "answer_span": "Food",
+      "questions": {
+        "en": "Can readers bring food into the archive area?",
+        "ja": "資料保存用の閲覧区域に食べ物を持ち込めますか。",
+        "bn": "আর্কাইভের পাঠ এলাকায় খাবার নিয়ে যাওয়া যাবে কি?"
+      }
+    },
+    {
+      "id": "returns-1",
+      "answerable": true,
+      "gold_passage_id": "returns-1",
+      "source_language": "ja",
+      "answer_span": "21日",
+      "questions": {
+        "en": "What is the deadline for returning unopened goods?",
+        "ja": "未開封商品の返品期限は？",
+        "bn": "না খোলা পণ্য ফেরত দেওয়ার সময়সীমা কত?"
+      }
+    },
+    {
+      "id": "returns-2",
+      "answerable": true,
+      "gold_passage_id": "returns-2",
+      "source_language": "ja",
+      "answer_span": "製品番号と購入日",
+      "questions": {
+        "en": "What details are required to report an initial defect?",
+        "ja": "初期不良を申し出るときに必要な情報は何ですか。",
+        "bn": "প্রাথমিক ত্রুটি জানাতে কোন তথ্য দিতে হয়?"
+      }
+    },
+    {
+      "id": "returns-3",
+      "answerable": true,
+      "gold_passage_id": "returns-3",
+      "source_language": "ja",
+      "answer_span": "検品完了後",
+      "questions": {
+        "en": "When is a replacement dispatched?",
+        "ja": "交換品はいつ発送されますか。",
+        "bn": "বদলি পণ্য কখন পাঠানো হয়?"
+      }
+    },
+    {
+      "id": "returns-4",
+      "answerable": true,
+      "gold_passage_id": "returns-4",
+      "source_language": "ja",
+      "answer_span": "購入時の決済手段",
+      "questions": {
+        "en": "Which payment method is used to issue a refund?",
+        "ja": "返金先の決済手段は何ですか。",
+        "bn": "রিফান্ড কোন পেমেন্ট পদ্ধতিতে দেওয়া হয়?"
+      }
+    },
+    {
+      "id": "returns-5",
+      "answerable": true,
+      "gold_passage_id": "returns-5",
+      "source_language": "ja",
+      "answer_span": "物流窓口",
+      "questions": {
+        "en": "Who handles return pickup bookings for large items?",
+        "ja": "大型商品の返送予約はどの窓口に連絡しますか。",
+        "bn": "বড় পণ্যের ফেরত সংগ্রহের বুকিং কে নেয়?"
+      }
+    },
+    {
+      "id": "returns-6",
+      "answerable": true,
+      "gold_passage_id": "returns-6",
+      "source_language": "ja",
+      "answer_span": "受け付けない",
+      "questions": {
+        "en": "Are opened hygiene products eligible for change-of-mind returns?",
+        "ja": "開封済み衛生用品の自己都合返品は可能ですか。",
+        "bn": "খোলা স্বাস্থ্যবিধির পণ্য মত বদলানোর কারণে ফেরত দেওয়া যায় কি?"
+      }
+    },
+    {
+      "id": "returns-7",
+      "answerable": true,
+      "gold_passage_id": "returns-7",
+      "source_language": "ja",
+      "answer_span": "確認メール",
+      "questions": {
+        "en": "Where can I find my return authorization number?",
+        "ja": "返品受付番号はどこで確認できますか。",
+        "bn": "ফেরতের অনুমোদন নম্বর কোথায় পাওয়া যাবে?"
+      }
+    },
+    {
+      "id": "equipment-1",
+      "answerable": true,
+      "gold_passage_id": "equipment-1",
+      "source_language": "ja",
+      "answer_span": "3営業日前",
+      "questions": {
+        "en": "How far in advance must laser equipment be reserved?",
+        "ja": "レーザー装置の予約は何営業日前までですか。",
+        "bn": "লেজার যন্ত্র কত কর্মদিবস আগে বুক করতে হবে?"
+      }
+    },
+    {
+      "id": "equipment-2",
+      "answerable": true,
+      "gold_passage_id": "equipment-2",
+      "source_language": "ja",
+      "answer_span": "管理台帳への署名",
+      "questions": {
+        "en": "What is required when borrowing a high-speed camera?",
+        "ja": "高速度カメラを借りる際に必要な手続きは何ですか。",
+        "bn": "উচ্চগতির ক্যামেরা ধার নেওয়ার সময় কী করতে হবে?"
+      }
+    },
+    {
+      "id": "equipment-3",
+      "answerable": true,
+      "gold_passage_id": "equipment-3",
+      "source_language": "ja",
+      "answer_span": "マイナス20度",
+      "questions": {
+        "en": "What is the freezer shelf temperature for specimens?",
+        "ja": "試料用の冷凍保管棚の設定温度は何度ですか。",
+        "bn": "নমুনার ফ্রিজারের তাকের তাপমাত্রা কত?"
+      }
+    },
+    {
+      "id": "equipment-4",
+      "answerable": true,
+      "gold_passage_id": "equipment-4",
+      "source_language": "ja",
+      "answer_span": "研究室共有ストレージ",
+      "questions": {
+        "en": "Where should experimental measurement data be stored?",
+        "ja": "実験後の計測データの保存先はどこですか。",
+        "bn": "পরীক্ষার পর পরিমাপের তথ্য কোথায় সংরক্ষণ করতে হবে?"
+      }
+    },
+    {
+      "id": "equipment-5",
+      "answerable": true,
+      "gold_passage_id": "equipment-5",
+      "source_language": "ja",
+      "answer_span": "第2金曜日",
+      "questions": {
+        "en": "When is the emergency stop button inspected each month?",
+        "ja": "非常停止ボタンの月次点検はいつですか。",
+        "bn": "জরুরি বন্ধের বোতাম মাসের কোন দিনে পরীক্ষা হয়?"
+      }
+    },
+    {
+      "id": "equipment-6",
+      "answerable": true,
+      "gold_passage_id": "equipment-6",
+      "source_language": "ja",
+      "answer_span": "電源を切る",
+      "questions": {
+        "en": "What is the immediate action if equipment overheats?",
+        "ja": "設備の異常発熱を発見したら最初に何をしますか。",
+        "bn": "যন্ত্র অস্বাভাবিক গরম হলে প্রথমে কী করতে হবে?"
+      }
+    },
+    {
+      "id": "equipment-7",
+      "answerable": true,
+      "gold_passage_id": "equipment-7",
+      "source_language": "ja",
+      "answer_span": "中性洗剤",
+      "questions": {
+        "en": "Which cleaning agent is used for workbenches after use?",
+        "ja": "利用後の作業台にはどの洗剤を使いますか。",
+        "bn": "ব্যবহারের পর কাজের টেবিল কোন ধরনের পরিষ্কারক দিয়ে মুছতে হবে?"
+      }
+    },
+    {
+      "id": "internship-1",
+      "answerable": true,
+      "gold_passage_id": "internship-1",
+      "source_language": "ja",
+      "answer_span": "午前9時15分",
+      "questions": {
+        "en": "What time should trainees arrive on their first day?",
+        "ja": "実習初日の集合時刻は何時ですか。",
+        "bn": "প্রশিক্ষণের প্রথম দিনে কখন উপস্থিত হতে হবে?"
+      }
+    },
+    {
+      "id": "internship-2",
+      "answerable": true,
+      "gold_passage_id": "internship-2",
+      "source_language": "ja",
+      "answer_span": "30分前",
+      "questions": {
+        "en": "How early must an absence be reported?",
+        "ja": "欠席連絡は開始の何分前までですか。",
+        "bn": "অনুপস্থিতির খবর শুরুর কত মিনিট আগে দিতে হবে?"
+      }
+    },
+    {
+      "id": "internship-3",
+      "answerable": true,
+      "gold_passage_id": "internship-3",
+      "source_language": "ja",
+      "answer_span": "木曜日の17時",
+      "questions": {
+        "en": "When is the weekly training log due?",
+        "ja": "実習日誌の毎週の提出締切はいつですか。",
+        "bn": "সাপ্তাহিক প্রশিক্ষণ ডায়েরি জমা দেওয়ার শেষ সময় কখন?"
+      }
+    },
+    {
+      "id": "internship-4",
+      "answerable": true,
+      "gold_passage_id": "internship-4",
+      "source_language": "ja",
+      "answer_span": "実習最終日",
+      "questions": {
+        "en": "On which day must the access badge be returned?",
+        "ja": "入館証はいつ返却しますか。",
+        "bn": "প্রবেশ কার্ড কোন দিনে ফেরত দিতে হবে?"
+      }
+    },
+    {
+      "id": "internship-5",
+      "answerable": true,
+      "gold_passage_id": "internship-5",
+      "source_language": "ja",
+      "answer_span": "禁止",
+      "questions": {
+        "en": "May trainees store customer data on personal devices?",
+        "ja": "顧客情報を私物端末に保存できますか。",
+        "bn": "প্রশিক্ষণার্থীরা গ্রাহকের তথ্য ব্যক্তিগত ডিভাইসে রাখতে পারবে কি?"
+      }
+    },
+    {
+      "id": "internship-6",
+      "answerable": true,
+      "gold_passage_id": "internship-6",
+      "source_language": "ja",
+      "answer_span": "実習責任者",
+      "questions": {
+        "en": "Who approves trainee transportation expenses?",
+        "ja": "実習交通費の承認者は誰ですか。",
+        "bn": "প্রশিক্ষণের যাতায়াত খরচ কে অনুমোদন করেন?"
+      }
+    },
+    {
+      "id": "internship-7",
+      "answerable": true,
+      "gold_passage_id": "internship-7",
+      "source_language": "ja",
+      "answer_span": "7分",
+      "questions": {
+        "en": "How much presentation time does each participant receive?",
+        "ja": "最終発表の一人当たりの時間は何分ですか。",
+        "bn": "চূড়ান্ত উপস্থাপনায় প্রত্যেকে কত মিনিট পাবে?"
+      }
+    },
+    {
+      "id": "building-1",
+      "answerable": true,
+      "gold_passage_id": "building-1",
+      "source_language": "ja",
+      "answer_span": "午後10時",
+      "questions": {
+        "en": "When is the main entrance locked at night?",
+        "ja": "正面入口の夜間施錠時刻は何時ですか。",
+        "bn": "রাতে প্রধান প্রবেশদ্বার কখন তালাবদ্ধ হয়?"
+      }
+    },
+    {
+      "id": "building-2",
+      "answerable": true,
+      "gold_passage_id": "building-2",
+      "source_language": "ja",
+      "answer_span": "北側の広場",
+      "questions": {
+        "en": "Where should occupants assemble after an earthquake?",
+        "ja": "地震後の集合場所はどこですか。",
+        "bn": "ভূমিকম্পের পর সবাই কোথায় জমায়েত হবে?"
+      }
+    },
+    {
+      "id": "building-3",
+      "answerable": true,
+      "gold_passage_id": "building-3",
+      "source_language": "ja",
+      "answer_span": "施設管理室",
+      "questions": {
+        "en": "Which office keeps evacuation drill records?",
+        "ja": "避難訓練の記録はどこで保管されますか。",
+        "bn": "সরিয়ে নেওয়ার মহড়ার রেকর্ড কোন অফিসে থাকে?"
+      }
+    },
+    {
+      "id": "building-4",
+      "answerable": true,
+      "gold_passage_id": "building-4",
+      "source_language": "ja",
+      "answer_span": "4か月",
+      "questions": {
+        "en": "How often are air-conditioning filters replaced?",
+        "ja": "空調フィルターの交換周期は何か月ですか。",
+        "bn": "এয়ার কন্ডিশনের ফিল্টার কত মাস পরপর বদলানো হয়?"
+      }
+    },
+    {
+      "id": "building-5",
+      "answerable": true,
+      "gold_passage_id": "building-5",
+      "source_language": "ja",
+      "answer_span": "警備担当者",
+      "questions": {
+        "en": "Whose permission is required to enter the roof?",
+        "ja": "屋上へ入るには誰の許可が必要ですか。",
+        "bn": "ছাদে যেতে কার অনুমতি লাগে?"
+      }
+    },
+    {
+      "id": "building-6",
+      "answerable": true,
+      "gold_passage_id": "building-6",
+      "source_language": "ja",
+      "answer_span": "218",
+      "questions": {
+        "en": "Which extension should be called when a water leak is found?",
+        "ja": "漏水を見つけた際の内線番号は何番ですか。",
+        "bn": "পানি চুইয়ে পড়লে কোন এক্সটেনশনে ফোন করতে হবে?"
+      }
+    },
+    {
+      "id": "building-7",
+      "answerable": true,
+      "gold_passage_id": "building-7",
+      "source_language": "ja",
+      "answer_span": "禁止",
+      "questions": {
+        "en": "May items be stored in front of fire doors?",
+        "ja": "防火扉の前に物品を置いてもよいですか。",
+        "bn": "আগুন প্রতিরোধক দরজার সামনে জিনিস রাখা যাবে কি?"
+      }
+    },
+    {
+      "id": "clinic-1",
+      "answerable": true,
+      "gold_passage_id": "clinic-1",
+      "source_language": "bn",
+      "answer_span": "সকাল আটটা",
+      "questions": {
+        "en": "When does the registration desk open for new patients?",
+        "ja": "新患受付は何時に開きますか。",
+        "bn": "নতুন রোগীর নিবন্ধন কাউন্টার কখন খোলে?"
+      }
+    },
+    {
+      "id": "clinic-2",
+      "answerable": true,
+      "gold_passage_id": "clinic-2",
+      "source_language": "bn",
+      "answer_span": "বারো ঘণ্টা",
+      "questions": {
+        "en": "How much notice is required to reschedule an appointment?",
+        "ja": "予約変更には何時間前の連絡が必要ですか。",
+        "bn": "অ্যাপয়েন্টমেন্ট বদলাতে কত ঘণ্টা আগে জানাতে হবে?"
+      }
+    },
+    {
+      "id": "clinic-3",
+      "answerable": true,
+      "gold_passage_id": "clinic-3",
+      "source_language": "bn",
+      "answer_span": "হিসাব বিভাগ",
+      "questions": {
+        "en": "Who approves a correction to a patient's bill?",
+        "ja": "患者の請求書訂正はどの部署が承認しますか。",
+        "bn": "রোগীর বিল সংশোধনের অনুমোদন কে দেয়?"
+      }
+    },
+    {
+      "id": "clinic-4",
+      "answerable": true,
+      "gold_passage_id": "clinic-4",
+      "source_language": "bn",
+      "answer_span": "পরিচয়পত্র",
+      "questions": {
+        "en": "What must be shown to replace a lost registration card?",
+        "ja": "紛失した診察登録カードの再発行には何が必要ですか。",
+        "bn": "নিবন্ধন কার্ড হারালে নতুন কার্ড পেতে কী দেখাতে হয়?"
+      }
+    },
+    {
+      "id": "clinic-5",
+      "answerable": true,
+      "gold_passage_id": "clinic-5",
+      "source_language": "bn",
+      "answer_span": "এসএমএস",
+      "questions": {
+        "en": "How are waiting-list changes communicated?",
+        "ja": "待機リストの変更はどの方法で通知されますか。",
+        "bn": "অপেক্ষার তালিকা বদলালে কীভাবে জানানো হয়?"
+      }
+    },
+    {
+      "id": "clinic-6",
+      "answerable": true,
+      "gold_passage_id": "clinic-6",
+      "source_language": "bn",
+      "answer_span": "বিকেল চারটা",
+      "questions": {
+        "en": "Until what time are administrative complaints accepted?",
+        "ja": "事務上の苦情受付は何時までですか。",
+        "bn": "প্রশাসনিক অভিযোগ কতটা পর্যন্ত নেওয়া হয়?"
+      }
+    },
+    {
+      "id": "clinic-7",
+      "answerable": true,
+      "gold_passage_id": "clinic-7",
+      "source_language": "bn",
+      "answer_span": "ছয়",
+      "questions": {
+        "en": "Which counter provides document copies?",
+        "ja": "書類の写しを受け取る窓口は何番ですか。",
+        "bn": "নথির কপি নিতে কোন নম্বর কাউন্টারে যেতে হয়?"
+      }
+    },
+    {
+      "id": "school-1",
+      "answerable": true,
+      "gold_passage_id": "school-1",
+      "source_language": "bn",
+      "answer_span": "পাঁচ দিন",
+      "questions": {
+        "en": "How many days before exams are admission cards distributed?",
+        "ja": "受験票は試験開始の何日前に配布されますか。",
+        "bn": "পরীক্ষার কত দিন আগে প্রবেশপত্র বিতরণ শেষ হয়?"
+      }
+    },
+    {
+      "id": "school-2",
+      "answerable": true,
+      "gold_passage_id": "school-2",
+      "source_language": "bn",
+      "answer_span": "সকাল নয়টা পঁয়তাল্লিশ",
+      "questions": {
+        "en": "What is the latest time to enter the exam center?",
+        "ja": "試験会場への最終入場時刻は何時ですか。",
+        "bn": "পরীক্ষাকেন্দ্রে ঢোকার শেষ সময় কখন?"
+      }
+    },
+    {
+      "id": "school-3",
+      "answerable": true,
+      "gold_passage_id": "school-3",
+      "source_language": "bn",
+      "answer_span": "পরিদর্শকের",
+      "questions": {
+        "en": "Who supplies additional answer sheets?",
+        "ja": "追加の解答用紙は誰から受け取りますか。",
+        "bn": "অতিরিক্ত উত্তরপত্র কার কাছ থেকে নিতে হবে?"
+      }
+    },
+    {
+      "id": "school-4",
+      "answerable": true,
+      "gold_passage_id": "school-4",
+      "source_language": "bn",
+      "answer_span": "একই দিনে",
+      "questions": {
+        "en": "When must an absent candidate report reach the exam controller?",
+        "ja": "欠席者報告はいつ試験管理者へ提出しますか。",
+        "bn": "অনুপস্থিত পরীক্ষার্থীর রিপোর্ট কখন পরীক্ষা নিয়ন্ত্রকের কাছে যায়?"
+      }
+    },
+    {
+      "id": "school-5",
+      "answerable": true,
+      "gold_passage_id": "school-5",
+      "source_language": "bn",
+      "answer_span": "সাত দিনের",
+      "questions": {
+        "en": "What is the deadline for requesting a result recheck?",
+        "ja": "成績再審査の申請期限は発表後何日ですか。",
+        "bn": "ফল পুনর্নিরীক্ষণের আবেদন কত দিনের মধ্যে করতে হয়?"
+      }
+    },
+    {
+      "id": "school-6",
+      "answerable": true,
+      "gold_passage_id": "school-6",
+      "source_language": "bn",
+      "answer_span": "কক্ষ তিন",
+      "questions": {
+        "en": "Where must candidates leave their mobile phones?",
+        "ja": "携帯電話を預ける場所はどこですか。",
+        "bn": "পরীক্ষার্থীদের মোবাইল ফোন কোথায় জমা রাখতে হবে?"
+      }
+    },
+    {
+      "id": "school-7",
+      "answerable": true,
+      "gold_passage_id": "school-7",
+      "source_language": "bn",
+      "answer_span": "এক বছর",
+      "questions": {
+        "en": "How long are exam attendance registers retained?",
+        "ja": "試験出席簿はどのくらい保管されますか。",
+        "bn": "পরীক্ষার উপস্থিতির রেজিস্টার কত দিন সংরক্ষণ করা হয়?"
+      }
+    },
+    {
+      "id": "cooperative-1",
+      "answerable": true,
+      "gold_passage_id": "cooperative-1",
+      "source_language": "bn",
+      "answer_span": "দ্বিতীয় মঙ্গলবার",
+      "questions": {
+        "en": "When are new membership applications reviewed?",
+        "ja": "新規組合員の申請は毎月いつ審査されますか。",
+        "bn": "নতুন সদস্যের আবেদন মাসের কোন দিনে যাচাই হয়?"
+      }
+    },
+    {
+      "id": "cooperative-2",
+      "answerable": true,
+      "gold_passage_id": "cooperative-2",
+      "source_language": "bn",
+      "answer_span": "তিনশ টাকা",
+      "questions": {
+        "en": "What is the membership renewal fee?",
+        "ja": "会員資格の更新料はいくらですか。",
+        "bn": "সদস্যপদ নবায়নের ফি কত?"
+      }
+    },
+    {
+      "id": "cooperative-3",
+      "answerable": true,
+      "gold_passage_id": "cooperative-3",
+      "source_language": "bn",
+      "answer_span": "বাসস্থানের প্রমাণ",
+      "questions": {
+        "en": "What evidence is required for an address change?",
+        "ja": "住所変更にはどの証明書が必要ですか。",
+        "bn": "ঠিকানা পরিবর্তনের সঙ্গে কী প্রমাণ জমা দিতে হবে?"
+      }
+    },
+    {
+      "id": "cooperative-4",
+      "answerable": true,
+      "gold_passage_id": "cooperative-4",
+      "source_language": "bn",
+      "answer_span": "ঋণ সহায়তা ডেস্কে",
+      "questions": {
+        "en": "Where should questions about loan installments be directed?",
+        "ja": "融資返済の分割払いに関する問い合わせ先はどこですか。",
+        "bn": "ঋণের কিস্তি নিয়ে প্রশ্ন কোথায় পাঠাতে হবে?"
+      }
+    },
+    {
+      "id": "cooperative-5",
+      "answerable": true,
+      "gold_passage_id": "cooperative-5",
+      "source_language": "bn",
+      "answer_span": "চৌদ্দ দিন",
+      "questions": {
+        "en": "How far in advance is notice of the annual meeting sent?",
+        "ja": "年次総会の通知は何日前に送られますか。",
+        "bn": "বার্ষিক সভার নোটিশ কত দিন আগে পাঠানো হয়?"
+      }
+    },
+    {
+      "id": "cooperative-6",
+      "answerable": true,
+      "gold_passage_id": "cooperative-6",
+      "source_language": "bn",
+      "answer_span": "বিনা ফিতে",
+      "questions": {
+        "en": "Is there a charge to update a member's contact number?",
+        "ja": "会員の連絡先番号変更に手数料はかかりますか。",
+        "bn": "সদস্যের ফোন নম্বর বদলাতে কি ফি লাগে?"
+      }
+    },
+    {
+      "id": "cooperative-7",
+      "answerable": true,
+      "gold_passage_id": "cooperative-7",
+      "source_language": "bn",
+      "answer_span": "সদস্যসেবা কর্মকর্তার",
+      "questions": {
+        "en": "Who maintains the cooperative complaints register?",
+        "ja": "組合の苦情記録簿は誰が管理しますか。",
+        "bn": "সমবায়ের অভিযোগ রেজিস্টার কে পরিচালনা করেন?"
+      }
+    },
+    {
+      "id": "courier-1",
+      "answerable": true,
+      "gold_passage_id": "courier-1",
+      "source_language": "bn",
+      "answer_span": "সন্ধ্যা ছয়টা",
+      "questions": {
+        "en": "Until what time may ordinary parcels be collected?",
+        "ja": "通常の荷物集荷は何時までですか。",
+        "bn": "সাধারণ পার্সেল সংগ্রহের শেষ সময় কখন?"
+      }
+    },
+    {
+      "id": "courier-2",
+      "answerable": true,
+      "gold_passage_id": "courier-2",
+      "source_language": "bn",
+      "answer_span": "নীল",
+      "questions": {
+        "en": "What label color is used for fragile parcels?",
+        "ja": "壊れやすい荷物の注意ラベルは何色ですか。",
+        "bn": "ভঙ্গুর পণ্যের সতর্কতা লেবেলের রং কী?"
+      }
+    },
+    {
+      "id": "courier-3",
+      "answerable": true,
+      "gold_passage_id": "courier-3",
+      "source_language": "bn",
+      "answer_span": "পরবর্তী কর্মদিবসে",
+      "questions": {
+        "en": "When is delivery attempted again after a failed attempt?",
+        "ja": "配達失敗後の再配達はいつ行いますか。",
+        "bn": "বিতরণ ব্যর্থ হলে দ্বিতীয় চেষ্টা কখন করা হয়?"
+      }
+    },
+    {
+      "id": "courier-4",
+      "answerable": true,
+      "gold_passage_id": "courier-4",
+      "source_language": "bn",
+      "answer_span": "প্রেরকের",
+      "questions": {
+        "en": "Who is contacted if the delivery address is unclear?",
+        "ja": "配達先住所が不明確な場合は誰に連絡しますか。",
+        "bn": "ঠিকানা অস্পষ্ট হলে কার সঙ্গে যোগাযোগ করা হয়?"
+      }
+    },
+    {
+      "id": "courier-5",
+      "answerable": true,
+      "gold_passage_id": "courier-5",
+      "source_language": "bn",
+      "answer_span": "ডিজিটাল স্বাক্ষর",
+      "questions": {
+        "en": "What proof is kept for successful delivery?",
+        "ja": "配達完了の証明として何を保存しますか。",
+        "bn": "সফল বিতরণের প্রমাণ হিসেবে কী রাখা হয়?"
+      }
+    },
+    {
+      "id": "courier-6",
+      "answerable": true,
+      "gold_passage_id": "courier-6",
+      "source_language": "bn",
+      "answer_span": "বারো",
+      "questions": {
+        "en": "Which shelf holds parcels pending collection?",
+        "ja": "受取待ち荷物の棚番号は何番ですか。",
+        "bn": "সংগ্রহের অপেক্ষায় থাকা পার্সেলের তাক নম্বর কত?"
+      }
+    },
+    {
+      "id": "courier-7",
+      "answerable": true,
+      "gold_passage_id": "courier-7",
+      "source_language": "bn",
+      "answer_span": "গুণমান নিয়ন্ত্রণ বিভাগ",
+      "questions": {
+        "en": "Which department retains claim-resolution documents?",
+        "ja": "補償請求の処理書類はどの部署が保管しますか。",
+        "bn": "দাবি নিষ্পত্তির নথি কোন বিভাগ সংরক্ষণ করে?"
+      }
+    },
+    {
+      "id": "unanswerable-1",
+      "answerable": false,
+      "gold_passage_id": null,
+      "source_language": null,
+      "answer_span": null,
+      "questions": {
+        "en": "What is the maximum daily meal allowance for domestic trips?",
+        "ja": "国内出張の一日当たりの食事手当上限はいくらですか。",
+        "bn": "দেশের ভেতরের সফরে দৈনিক খাবার ভাতার সর্বোচ্চ সীমা কত?"
+      }
+    },
+    {
+      "id": "unanswerable-2",
+      "answerable": false,
+      "gold_passage_id": null,
+      "source_language": null,
+      "answer_span": null,
+      "questions": {
+        "en": "What is the support team's international telephone number?",
+        "ja": "サポートチームの国際電話番号は何番ですか。",
+        "bn": "সাপোর্ট দলের আন্তর্জাতিক ফোন নম্বর কত?"
+      }
+    },
+    {
+      "id": "unanswerable-3",
+      "answerable": false,
+      "gold_passage_id": null,
+      "source_language": null,
+      "answer_span": null,
+      "questions": {
+        "en": "How many pallets can storage zone C hold?",
+        "ja": "保管区画Cにはパレットを何個置けますか。",
+        "bn": "সংরক্ষণ এলাকা সি-তে কতটি প্যালেট রাখা যায়?"
+      }
+    },
+    {
+      "id": "unanswerable-4",
+      "answerable": false,
+      "gold_passage_id": null,
+      "source_language": null,
+      "answer_span": null,
+      "questions": {
+        "en": "How much is the research library's overdue loan fine per day?",
+        "ja": "研究図書館の延滞料金は一日いくらですか。",
+        "bn": "গবেষণা লাইব্রেরিতে দেরিতে বই ফেরতের দৈনিক জরিমানা কত?"
+      }
+    },
+    {
+      "id": "unanswerable-5",
+      "answerable": false,
+      "gold_passage_id": null,
+      "source_language": null,
+      "answer_span": null,
+      "questions": {
+        "en": "What is the return shipping fee for unopened items?",
+        "ja": "未開封商品の返品送料はいくらですか。",
+        "bn": "না খোলা পণ্য ফেরতের পরিবহন ফি কত?"
+      }
+    },
+    {
+      "id": "unanswerable-6",
+      "answerable": false,
+      "gold_passage_id": null,
+      "source_language": null,
+      "answer_span": null,
+      "questions": {
+        "en": "What is the maximum laser power permitted in the laboratory?",
+        "ja": "研究室で許可されるレーザーの最大出力はいくつですか。",
+        "bn": "গবেষণাগারে লেজারের অনুমোদিত সর্বোচ্চ ক্ষমতা কত?"
+      }
+    },
+    {
+      "id": "unanswerable-7",
+      "answerable": false,
+      "gold_passage_id": null,
+      "source_language": null,
+      "answer_span": null,
+      "questions": {
+        "en": "How many trainees are accepted per year?",
+        "ja": "実習生の年間受入人数は何人ですか。",
+        "bn": "প্রতি বছর কতজন প্রশিক্ষণার্থী নেওয়া হয়?"
+      }
+    },
+    {
+      "id": "unanswerable-8",
+      "answerable": false,
+      "gold_passage_id": null,
+      "source_language": null,
+      "answer_span": null,
+      "questions": {
+        "en": "What is the building's total number of floors?",
+        "ja": "施設の総階数はいくつですか。",
+        "bn": "ভবনটির মোট তলা কতটি?"
+      }
+    },
+    {
+      "id": "unanswerable-9",
+      "answerable": false,
+      "gold_passage_id": null,
+      "source_language": null,
+      "answer_span": null,
+      "questions": {
+        "en": "How much does a new outpatient registration cost?",
+        "ja": "新患登録料はいくらですか。",
+        "bn": "নতুন বহির্বিভাগের রোগী নিবন্ধনের ফি কত?"
+      }
+    },
+    {
+      "id": "unanswerable-10",
+      "answerable": false,
+      "gold_passage_id": null,
+      "source_language": null,
+      "answer_span": null,
+      "questions": {
+        "en": "What percentage is required to pass the school examination?",
+        "ja": "学校の試験に合格するには何パーセント必要ですか。",
+        "bn": "বিদ্যালয়ের পরীক্ষায় পাসের জন্য কত শতাংশ নম্বর লাগে?"
+      }
+    },
+    {
+      "id": "unanswerable-11",
+      "answerable": false,
+      "gold_passage_id": null,
+      "source_language": null,
+      "answer_span": null,
+      "questions": {
+        "en": "What is the cooperative's maximum loan principal?",
+        "ja": "組合の融資元本の上限はいくらですか。",
+        "bn": "সমবায়ে সর্বোচ্চ ঋণের মূলধন কত?"
+      }
+    },
+    {
+      "id": "unanswerable-12",
+      "answerable": false,
+      "gold_passage_id": null,
+      "source_language": null,
+      "answer_span": null,
+      "questions": {
+        "en": "What is the courier's maximum allowed parcel weight?",
+        "ja": "宅配便で許される荷物の最大重量はいくつですか。",
+        "bn": "কুরিয়ারের পার্সেলের সর্বোচ্চ অনুমোদিত ওজন কত?"
+      }
+    },
+    {
+      "id": "unanswerable-13",
+      "answerable": false,
+      "gold_passage_id": null,
+      "source_language": null,
+      "answer_span": null,
+      "questions": {
+        "en": "What brand of forklifts does the warehouse use?",
+        "ja": "倉庫ではどのメーカーのフォークリフトを使用しますか。",
+        "bn": "গুদামে কোন ব্র্যান্ডের ফর্কলিফট ব্যবহার হয়?"
+      }
+    },
+    {
+      "id": "unanswerable-14",
+      "answerable": false,
+      "gold_passage_id": null,
+      "source_language": null,
+      "answer_span": null,
+      "questions": {
+        "en": "What percentage discount applies to research library staff?",
+        "ja": "研究図書館職員向け割引率は何パーセントですか。",
+        "bn": "গবেষণা লাইব্রেরির কর্মীদের ছাড়ের হার কত?"
+      }
+    },
+    {
+      "id": "unanswerable-15",
+      "answerable": false,
+      "gold_passage_id": null,
+      "source_language": null,
+      "answer_span": null,
+      "questions": {
+        "en": "How many days does a refund take to reach the payment method?",
+        "ja": "返金が決済手段に反映されるまで何日かかりますか。",
+        "bn": "রিফান্ড পেমেন্ট পদ্ধতিতে পৌঁছাতে কত দিন লাগে?"
+      }
+    },
+    {
+      "id": "unanswerable-16",
+      "answerable": false,
+      "gold_passage_id": null,
+      "source_language": null,
+      "answer_span": null,
+      "questions": {
+        "en": "What is the training program's monthly stipend?",
+        "ja": "実習の月額手当はいくらですか。",
+        "bn": "প্রশিক্ষণ কর্মসূচির মাসিক ভাতা কত?"
+      }
+    },
+    {
+      "id": "unanswerable-17",
+      "answerable": false,
+      "gold_passage_id": null,
+      "source_language": null,
+      "answer_span": null,
+      "questions": {
+        "en": "Which supplier provides the building's air-conditioning filters?",
+        "ja": "施設の空調フィルターはどの業者から購入しますか。",
+        "bn": "ভবনের এয়ার কন্ডিশনের ফিল্টার কোন সরবরাহকারী দেয়?"
+      }
+    },
+    {
+      "id": "unanswerable-18",
+      "answerable": false,
+      "gold_passage_id": null,
+      "source_language": null,
+      "answer_span": null,
+      "questions": {
+        "en": "What is the clinic's policy on overnight parking fees?",
+        "ja": "診療所の夜間駐車料金の規定は何ですか。",
+        "bn": "ক্লিনিকের রাতের পার্কিং ফি নীতি কী?"
+      }
+    },
+    {
+      "id": "unanswerable-19",
+      "answerable": false,
+      "gold_passage_id": null,
+      "source_language": null,
+      "answer_span": null,
+      "questions": {
+        "en": "What is the school examination room's seating capacity?",
+        "ja": "学校の試験室の定員は何人ですか。",
+        "bn": "বিদ্যালয়ের পরীক্ষাকক্ষে কতজন বসতে পারে?"
+      }
+    },
+    {
+      "id": "unanswerable-20",
+      "answerable": false,
+      "gold_passage_id": null,
+      "source_language": null,
+      "answer_span": null,
+      "questions": {
+        "en": "Which bank account receives cooperative renewal fees?",
+        "ja": "組合の更新料はどの銀行口座に振り込みますか。",
+        "bn": "সমবায়ের নবায়ন ফি কোন ব্যাংক অ্যাকাউন্টে যায়?"
+      }
+    },
+    {
+      "id": "unanswerable-21",
+      "answerable": false,
+      "gold_passage_id": null,
+      "source_language": null,
+      "answer_span": null,
+      "questions": {
+        "en": "How many hours is courier customer support available per day?",
+        "ja": "宅配便の顧客サポートは一日何時間利用できますか。",
+        "bn": "কুরিয়ারের গ্রাহক সহায়তা দিনে কত ঘণ্টা পাওয়া যায়?"
+      }
+    }
+  ]
+}
