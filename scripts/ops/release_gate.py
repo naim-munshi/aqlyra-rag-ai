@@ -10,6 +10,7 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import re
 import sys
 from urllib.error import HTTPError, URLError
 from urllib.parse import quote
@@ -104,13 +105,16 @@ def verified_main_ruleset(rulesets: list[dict]) -> bool:
 
 
 def evaluate(
-    main: dict, release: dict, runs: dict, rulesets: list[dict] | None = None
+    main: dict, release: dict, runs: dict, rulesets: list[dict] | None = None,
+    *, expected_sha: str | None = None,
 ) -> tuple[bool, list[str], str]:
     errors: list[str] = []
     sha = release.get("commit", {}).get("sha", "")
-    if not isinstance(sha, str) or len(sha) != 40:
+    if not isinstance(sha, str) or not re.fullmatch(r"[0-9a-f]{40}", sha):
         errors.append("Release branch HEAD is unknown")
         sha = ""
+    if expected_sha is not None and sha != expected_sha:
+        errors.append("Release branch HEAD does not match the expected commit")
     if main.get("protected") is not True:
         errors.append("main is NOT branch protected: enforce required reviews and checks")
     if not verified_main_ruleset(rulesets or []):
@@ -162,10 +166,17 @@ def main(argv: list[str] | None = None) -> int:
         "--release-branch", default=RELEASE_BRANCH,
         help="Exact GitHub release-candidate branch to verify (default: core release without Study Abroad)",
     )
+    parser.add_argument(
+        "--expected-sha",
+        help="Full lowercase commit SHA selected for verification",
+    )
     args = parser.parse_args(argv)
+    if args.expected_sha is not None and not re.fullmatch(r"[0-9a-f]{40}", args.expected_sha):
+        parser.error("--expected-sha requires a full lowercase 40-character commit SHA")
+    release_path = "/branches/" + quote(args.release_branch, safe="/")
     try:
         main_data = github_api("/branches/main")
-        release_data = github_api("/branches/" + quote(args.release_branch, safe="/"))
+        release_data = github_api(release_path)
         run_data = github_api(
             "/actions/runs?branch=" + quote(args.release_branch, safe="")
             + "&per_page=100"
@@ -185,13 +196,22 @@ def main(argv: list[str] | None = None) -> int:
             raise ValueError("Invalid ruleset details")
         if not isinstance(main_data, dict) or not isinstance(release_data, dict) or not isinstance(run_data, dict):
             raise ValueError("Invalid GitHub metadata")
-        ok, errors, sha = evaluate(main_data, release_data, run_data, rulesets)
+        ok, errors, sha = evaluate(
+            main_data, release_data, run_data, rulesets, expected_sha=args.expected_sha
+        )
+        if ok:
+            final_release = github_api(release_path)
+            final_commit = final_release.get("commit") if isinstance(final_release, dict) else None
+            if not isinstance(final_commit, dict) or final_commit.get("sha") != sha:
+                ok = False
+                errors.append("Release branch HEAD changed or became unverifiable during the check")
     except (HTTPError, URLError, OSError, TimeoutError, ValueError, KeyError) as exc:
         ok, errors, sha = False, ["GitHub verification unavailable: " + type(exc).__name__], ""
     report = {
         "repository": REPO,
         "release_branch": args.release_branch,
         "head_sha": sha,
+        "expected_sha": args.expected_sha,
         "automated_gate_passed": ok,
         "production_approved": False,
         "errors": errors,

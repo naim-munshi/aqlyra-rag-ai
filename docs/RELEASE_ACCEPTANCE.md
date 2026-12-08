@@ -26,10 +26,14 @@ On a checkout of the intended release branch:
 
 ```bash
 python3 -m unittest discover -s scripts/ops -p 'test_*.py' -v
-python3 scripts/ops/release_gate.py --json
+python3 scripts/ops/release_gate.py --expected-sha "$REVIEWED_COMMIT_SHA" --json
 # For another explicitly selected release candidate:
-# python3 scripts/ops/release_gate.py --release-branch BRANCH_NAME --json
+# python3 scripts/ops/release_gate.py --release-branch BRANCH_NAME --expected-sha "$REVIEWED_COMMIT_SHA" --json
 ```
+
+Set `REVIEWED_COMMIT_SHA` to the full SHA you reviewed, not a new lookup of the
+branch. The script checks the branch again before reporting success. This is
+a point-in-time check; pin the same SHA in any subsequent deployment step.
 
 The release script verifies that (1) `main` reports protected,
 (2) an **active enforced default-branch ruleset** requires at least one

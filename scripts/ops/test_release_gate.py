@@ -1,9 +1,13 @@
 """Offline checks for the Aqlyra release decision gate."""
 from __future__ import annotations
 
+import contextlib
 import importlib.util
+import io
+import json
 import pathlib
 import unittest
+from unittest.mock import patch
 
 path = pathlib.Path(__file__).with_name("release_gate.py")
 spec = importlib.util.spec_from_file_location("aqlyra_release_gate", path)
@@ -58,6 +62,41 @@ class ReleaseGateTests(unittest.TestCase):
         self.assertTrue(ok)
         self.assertEqual(issues, [])
         self.assertEqual(sha, self.sha)
+
+    def test_green_head_is_rejected_when_reviewed_commit_differs(self):
+        ok, errors, observed = gate.evaluate(
+            self.main, self.release, self.runs, self.rulesets, expected_sha="c" * 40
+        )
+        self.assertFalse(ok)
+        self.assertEqual(observed, self.sha)
+        self.assertIn("Release branch HEAD does not match the expected commit", errors)
+
+    def test_cli_rejects_short_sha_without_network(self):
+        with patch.object(gate, "github_api") as api, contextlib.redirect_stderr(io.StringIO()):
+            with self.assertRaises(SystemExit) as caught:
+                gate.main(["--expected-sha", self.sha[:7]])
+        self.assertEqual(caught.exception.code, 2)
+        api.assert_not_called()
+
+    def test_cli_rechecks_release_head_and_never_grants_production_approval(self):
+        for last_sha in (self.sha, "c" * 40):
+            with self.subTest(last_sha=last_sha):
+                responses = [
+                    self.main, self.release, self.runs,
+                    [{"target": "branch", "enforcement": "active", "id": 1}],
+                    self.rulesets[0], {"commit": {"sha": last_sha}},
+                ]
+                output = io.StringIO()
+                with patch.object(gate, "github_api", side_effect=responses) as api:
+                    with contextlib.redirect_stdout(output):
+                        code = gate.main(["--json", "--expected-sha", self.sha])
+                self.assertEqual(api.call_args_list[1], api.call_args_list[-1])
+                report = json.loads(output.getvalue())
+                stable = last_sha == self.sha
+                self.assertEqual(code, 0 if stable else 1)
+                self.assertIs(report["automated_gate_passed"], stable)
+                self.assertIs(report["production_approved"], False)
+                self.assertEqual(report["expected_sha"], self.sha)
 
     def test_unprotected_main_fails_even_with_all_checks_green(self):
         self.main["protected"] = False
