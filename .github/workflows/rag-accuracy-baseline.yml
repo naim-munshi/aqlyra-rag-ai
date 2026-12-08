@@ -30,6 +30,7 @@ jobs:
             --mount "type=bind,src=$PWD/backend/app/chunking,dst=/app/app/chunking,readonly" \
             --mount "type=bind,src=$RUNNER_TEMP/rag-baseline,dst=/reports" \
             --entrypoint python aqlyra-rag-baseline -m semantic_worker.benchmark
+          sudo chown -R "$(id -u):$(id -g)" "$RUNNER_TEMP/rag-baseline"
           git rev-parse HEAD > "$RUNNER_TEMP/rag-baseline/baseline-commit.txt"
           sha256sum backend/evaluation/retrieval_cases.json backend/evaluation/retrieval_cases_cross_language.json > "$RUNNER_TEMP/rag-baseline/labels.sha256"
           python - "$RUNNER_TEMP/rag-baseline/static-384d-crosslang.json" <<'PY'
