@@ -2,7 +2,9 @@
 
 ## Audited scope (2026-11-08)
 
-- Dataset: `backend/evaluation/retrieval_cases.json` has **20 labeled synthetic queries** over **10 synthetic corpus documents**, about **70 generated chunks** in the checked baseline. Each case references a filename and an evidence marker; the runner resolves these to existing chunk IDs.
+- Source labels: `backend/evaluation/retrieval_cases.json` has **20 labeled English synthetic queries** over **10 synthetic corpus documents** (about **70 generated chunks** in the checked baseline). Each case references an exact evidence marker.
+- Cross-language labels: `backend/evaluation/retrieval_cases_cross_language.json` has one Japanese, Bengali and Banglish variant for each of those same 20 query IDs. The real 384D worker and Granite runners therefore evaluate **80 query-language pairs total: 20 EN + 20 JA + 20 BN + 20 Banglish** against the same English evidence. Banglish is author-written, Latin-script romanized Bangla with English technical terms; it is not yet independently native-speaker adjudicated.
+- The dataset contract test checks all 20 IDs align and every language field is present. Passing this test validates fixture integrity only; it is not a quality score.
 - Existing baseline: `BASELINE.md` uses **deterministic SHA-256 embeddings**; this is retrieval-plumbing evidence, not semantic quality.
 - `app/retrieval/evaluation.py` implements binary-relevance Hit Rate@K, Recall@K, reciprocal rank / MRR and nDCG@K; this change adds **Precision@K** (relevant unique chunks in top K divided by K) and macro mean Precision@K.
 - Backend tests use fake providers or a synthetic database unless a real provider and exact model are explicitly recorded. Do not equate those tests with semantic accuracy.
@@ -43,4 +45,4 @@ Citation **syntax validation** and an LLM verifier are safety controls, but neit
 
 ## What remains unverified
 
-No real-provider semantic evaluation result, six-way ablation table, grounded-answer accuracy percentage, end-to-end latency benchmark or real Groq quota reliability is asserted here. Require dedicated staging credentials, explicit expense budget, independent dataset and repeated executed runs before entering any values into a portfolio report.
+No live Render semantic-provider/production HTTP + pgvector evaluation, six-way ablation table, grounded-answer accuracy percentage, or real Groq quota reliability is asserted here. The offline 384D ONNX and Granite runs use real public model weights but synthetic English source documents and author-written queries; they are not production E2E or answer-grounding evidence. Require dedicated staging credentials, explicit expense budget, independent native-speaker review and repeated executed runs before entering production-quality claims into a portfolio report.
