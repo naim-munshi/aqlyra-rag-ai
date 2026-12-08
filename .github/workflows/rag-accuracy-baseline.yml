@@ -1,0 +1,51 @@
+name: RAG accuracy baseline lock (isolated)
+on:
+  push:
+    branches: [feat/rag-accuracy-gated-20261209]
+    paths: [".github/workflows/rag-accuracy-baseline.yml"]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  baseline:
+    if: github.ref == 'refs/heads/feat/rag-accuracy-gated-20261209'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - name: Checkout exact pre-change baseline
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          ref: 520d1f0545b49d8272a494c67211d069bf52e3e2
+          persist-credentials: false
+      - name: Build pinned production-weight encoder
+        run: docker build -f backend/semantic_worker/Dockerfile -t aqlyra-rag-baseline backend
+      - name: Run original 60-question dense benchmark in isolation
+        run: |
+          set -Eeuo pipefail
+          test "$(git rev-parse HEAD)" = "520d1f0545b49d8272a494c67211d069bf52e3e2"
+          mkdir -p "$RUNNER_TEMP/rag-baseline"
+          sudo chown 10002:10002 "$RUNNER_TEMP/rag-baseline"
+          docker run --rm --network=none --memory=512m --memory-swap=512m \
+            --mount "type=bind,src=$PWD/backend/evaluation,dst=/app/evaluation,readonly" \
+            --mount "type=bind,src=$PWD/backend/app/chunking,dst=/app/app/chunking,readonly" \
+            --mount "type=bind,src=$RUNNER_TEMP/rag-baseline,dst=/reports" \
+            --entrypoint python aqlyra-rag-baseline -m semantic_worker.benchmark
+          git rev-parse HEAD > "$RUNNER_TEMP/rag-baseline/baseline-commit.txt"
+          sha256sum backend/evaluation/retrieval_cases.json backend/evaluation/retrieval_cases_cross_language.json > "$RUNNER_TEMP/rag-baseline/labels.sha256"
+          python - "$RUNNER_TEMP/rag-baseline/static-384d-crosslang.json" <<'PY'
+          import json, sys
+          with open(sys.argv[1]) as f:
+              report = json.load(f)
+          assert report["queries"] == 60
+          assert report["dimension"] == 384
+          for lang in ("en", "ja", "bn"):
+              assert report["scores_by_language"][lang]["cases"] == 20
+          print(json.dumps(report["scores_by_language"], indent=2))
+          PY
+      - name: Preserve raw baseline evidence
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
+        with:
+          name: rag-baseline-520d1f0
+          path: ${{ runner.temp }}/rag-baseline/
+          if-no-files-found: error
+          retention-days: 30
