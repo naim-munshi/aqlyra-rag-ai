@@ -1,7 +1,7 @@
 {
   "version": "rag-gold-v1-candidate",
-  "status": "synthetic, author-labeled; independent bilingual and negative-label review required before final freeze",
-  "notes": "105 distinct intent families, 315 total queries (105 each EN/JA/BN), 84 answerable and 21 unanswerable per language. 12 fictional operational documents, four per language, 84 labeled passages. All three query languages target the same underlying evidence; 56/84 answerable queries per language cross source language. No private data. Do not use expected labels or source_language as routing inputs. Do not tune on this proposed holdout; retain original 60-query and mixed fixtures as development/regression sets. Answer spans are evidence anchors, not necessarily literal response requirements in another language. Negative labels must be reviewed against the entire corpus before freezing.",
+  "status": "Frozen author-labeled synthetic v1 candidate; independent bilingual and whole-corpus negative-label review required before acceptance. Do not alter this version to improve metrics.",
+  "notes": "105 distinct intent families, 315 total queries (105 each EN/JA/BN), 84 answerable and 21 unanswerable per language. 12 fictional operational documents, four per language, 84 labeled passages. All three query languages target the same underlying evidence; 56/84 answerable queries per language cross source language. No private data. Do not use expected labels or source_language as routing inputs. Do not tune on this proposed holdout; retain original 60-query and mixed fixtures as development/regression sets. Answer spans are evidence anchors, not necessarily literal response requirements in another language. Negative labels must be reviewed against the entire corpus before freezing. JA includes a Han-only, Japanese-locale query (未開封商品返品期限). Keep this data fixed for all arms; if independent review discovers errors, publish v2 with documented corrections and rerun baseline before comparisons.",
   "documents": [
     {
       "id": "expense_policy",
@@ -502,7 +502,7 @@
       "answerable": true,
       "gold_passage_id": "expense_policy-7",
       "source_language": "en",
-      "answer_span": "minibar",
+      "answer_span": "excluded from reimbursement",
       "questions": {
         "en": "Are personal minibar purchases covered by the policy?",
         "ja": "個人的なミニバーの利用料金は精算対象ですか。",
@@ -754,7 +754,7 @@
       "answerable": true,
       "gold_passage_id": "library-7",
       "source_language": "en",
-      "answer_span": "Food",
+      "answer_span": "Food is prohibited",
       "questions": {
         "en": "Can readers bring food into the archive area?",
         "ja": "資料保存用の閲覧区域に食べ物を持ち込めますか。",
@@ -769,7 +769,7 @@
       "answer_span": "21日",
       "questions": {
         "en": "What is the deadline for returning unopened goods?",
-        "ja": "未開封商品の返品期限は？",
+        "ja": "未開封商品返品期限",
         "bn": "না খোলা পণ্য ফেরত দেওয়ার সময়সীমা কত?"
       }
     },
