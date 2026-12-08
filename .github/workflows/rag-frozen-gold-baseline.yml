@@ -1,0 +1,52 @@
+name: RAG frozen gold baseline (isolated)
+on:
+  push:
+    branches: [feat/rag-accuracy-gated-20261209]
+    paths:
+      - ".github/workflows/rag-frozen-gold-baseline.yml"
+      - "backend/evaluation/run_frozen_gold_baseline.py"
+      - "backend/evaluation/rag_gold_v1_candidate.json"
+permissions:
+  contents: read
+jobs:
+  gold-baseline:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - name: Checkout candidate evaluator and frozen labels
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+          path: evaluation-code
+      - name: Checkout pre-change encoder source
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          ref: 520d1f0545b49d8272a494c67211d069bf52e3e2
+          persist-credentials: false
+          path: baseline-source
+      - name: Verify provenance and build pinned model
+        run: |
+          set -Eeuo pipefail
+          test "$(git -C baseline-source rev-parse HEAD)" = "520d1f0545b49d8272a494c67211d069bf52e3e2"
+          test "$(git -C evaluation-code hash-object backend/evaluation/rag_gold_v1_candidate.json)" = "417934ab0a16e7888c1faae1a389f4db1d98e7fe"
+          docker build -f baseline-source/backend/semantic_worker/Dockerfile -t aqlyra-frozen-gold baseline-source/backend
+      - name: Validate frozen labels and measure actual dense baseline
+        run: |
+          set -Eeuo pipefail
+          mkdir -p "$RUNNER_TEMP/rag-gold"
+          sudo chown 10002:10002 "$RUNNER_TEMP/rag-gold"
+          docker run --rm --network=none --memory=512m --memory-swap=512m \
+            --mount "type=bind,src=$PWD/evaluation-code/backend/evaluation,dst=/evaluation,readonly" \
+            --mount "type=bind,src=$RUNNER_TEMP/rag-gold,dst=/reports" \
+            --entrypoint python aqlyra-frozen-gold /evaluation/run_frozen_gold_baseline.py \
+            --fixture /evaluation/rag_gold_v1_candidate.json --output /reports/frozen-gold-baseline.json \
+            --source-commit 520d1f0545b49d8272a494c67211d069bf52e3e2
+          sudo chown -R "$(id -u):$(id -g)" "$RUNNER_TEMP/rag-gold"
+          git -C evaluation-code rev-parse HEAD > "$RUNNER_TEMP/rag-gold/evaluator-commit.txt"
+      - name: Upload exact measured results
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
+        with:
+          name: aqlyra-frozen-gold-baseline
+          path: ${{ runner.temp }}/rag-gold/
+          if-no-files-found: error
+          retention-days: 30
