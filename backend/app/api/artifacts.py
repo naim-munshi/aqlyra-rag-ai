@@ -239,7 +239,7 @@ def get_generated(
 @router.get("/{artifact_id}/download", response_class=FileResponse)
 def download(
     artifact_id: str, current_user: User = Depends(get_current_user),
-) -> FileResponse:
+) -> Response:
     try:
         result = artifact_download(user_id=str(current_user.id), artifact_id=artifact_id)
     except ArtifactStorageError:
@@ -247,10 +247,26 @@ def download(
     if result is None:
         raise HTTPException(status_code=404, detail="Artifact not found")
     path, item = result
+    headers = {
+        "Cache-Control": "private, no-store",
+        "X-Content-Type-Options": "nosniff",
+    }
+    if isinstance(path, bytes):
+        # Remote object storage returns verified bytes, not a local pathname.
+        # Keep local artifacts on FileResponse while serving remote artifacts
+        # directly without asking Starlette to stat() the byte payload.
+        headers["Content-Disposition"] = (
+            f'attachment; filename="{item["filename"]}"'
+        )
+        return Response(
+            content=path,
+            media_type=MIMES[item["format"]],
+            headers=headers,
+        )
     return FileResponse(
         path, media_type=MIMES[item["format"]], filename=item["filename"],
         content_disposition_type="attachment",
-        headers={"Cache-Control": "private, no-store", "X-Content-Type-Options": "nosniff"},
+        headers=headers,
     )
 
 
