@@ -1,6 +1,6 @@
 """Deep query planning unit tests (no external model or Tavily network)."""
-from types import SimpleNamespace
 import json
+from types import SimpleNamespace
 
 from app.services.research_query_planner import fallback_query, plan_second_query
 
@@ -45,3 +45,64 @@ def test_planner_failure_is_bounded_and_fails_safely():
     question = "Latest developments in climate simulations"
     assert plan_second_query(question, Provider(None, fails=True)) == fallback_query(question)
     assert len(plan_second_query("a" * 600, None)) <= 200
+
+
+
+def test_multilingual_anchors_admit_related_queries_and_reject_drift(monkeypatch):
+    from app.services.research_query_planner import settings
+
+    monkeypatch.setattr(settings, "AGENT_HARNESS_ENABLED", True)
+    examples = (
+        ("日本の奨学金制度を比較したい", "日本の奨学金制度 公式募集要項", "大阪の飲食店 営業時間の情報"),
+        ("বাংলাদেশে সৌর বিদ্যুতের খরচ কত", "সৌর বিদ্যুতের সরকারি মূল্য তালিকা", "স্পেনের ফুটবল প্রতিযোগিতার খবর"),
+    )
+    for question, related, unrelated in examples:
+        assert plan_second_query(question, Provider(json.dumps({"query": related}))) == related
+        assert plan_second_query(question, Provider(json.dumps({"query": unrelated}))) == fallback_query(question)
+
+
+def test_fallback_diagnostics_only_count_fixed_reasons(monkeypatch, caplog):
+    import logging
+
+    from app.services.research_query_planner import planner_fallback_counts, settings
+
+    monkeypatch.setattr(settings, "AGENT_HARNESS_ENABLED", True)
+    question = "Compare renewable energy funding"
+    sources = (
+        ("provider_none", None),
+        ("invalid_json", Provider('["renewable"]')),
+        ("length", Provider(json.dumps({"query": "x" * 201}))),
+        ("duplicate", Provider(json.dumps({"query": question}))),
+        ("invalid_query", Provider(json.dumps({"query": "renewable bad@example.test"}))),
+        ("drift", Provider(json.dumps({"query": "private marker about cooking"}))),
+        ("exception", Provider(None, fails=True)),
+    )
+    before = planner_fallback_counts()
+    with caplog.at_level(logging.INFO):
+        for reason, provider in sources:
+            assert plan_second_query(question, provider) == fallback_query(question)
+    after = planner_fallback_counts()
+    for reason, _ in sources:
+        assert after[reason] == before.get(reason, 0) + 1
+    assert [r.fallback_reason for r in caplog.records if r.message == "research_query_fallback"] == [
+        reason for reason, _ in sources
+    ]
+    assert question not in caplog.text
+    assert "private marker" not in caplog.text
+    assert "bad@example.test" not in caplog.text
+
+
+def test_harness_disabled_preserves_existing_planner_path(monkeypatch, caplog):
+    import logging
+
+    from app.services.research_query_planner import planner_fallback_counts, settings
+
+    monkeypatch.setattr(settings, "AGENT_HARNESS_ENABLED", False)
+    question = "日本の奨学金制度を比較したい"
+    unrelated = "大阪の飲食店 営業時間"
+    before = planner_fallback_counts()
+    with caplog.at_level(logging.INFO):
+        assert plan_second_query(question, Provider(json.dumps({"query": unrelated}))) == unrelated
+        assert plan_second_query(question, None) == fallback_query(question)
+    assert planner_fallback_counts() == before
+    assert not caplog.records

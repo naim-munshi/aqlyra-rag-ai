@@ -1,66 +1,43 @@
 # Security, tenancy, and durable-storage release plan
 
-Status checked: 2026-11-22. This document is an operator checklist, not authorization to change production.
+**Reconciled 2026-12-10.** This is a cross-workstream operator checklist, not production authorization. The earlier November snapshot is historical. Use the live exact SHA and provider evidence at every decision.
 
-## Current release gates
+## Release evidence and ownership
 
-- The active `aqlyra-main-production-gate` ruleset targets only `~DEFAULT_BRANCH` (currently `main`). It requires one approval, stale-review dismissal, last-push approval, review-thread resolution, strict required checks, and blocks deletion/non-fast-forward updates.
-- The backend release branch and frontend release branch are not protected by that ruleset. Add a separate active ruleset targeting both exact release branch names (or a deliberate release/* pattern) before treating them as protected.
-- Do not merge the current security PRs until their combined release acceptance and the operator-controlled deployment prerequisites below are satisfied.
+- Main source merges #298 (exact-SHA release gate), #207 (staged tenant RLS with PostgreSQL 16/18 CI) and #82 (private artifact adapter) are not production approval. The current main audit found the existing active 11-context default-branch ruleset, with zero required approving reviews and latest-push approval disabled. Independent production approval and release ruleset protection remain external operator gates.
+- The deployed Render branch `release/core-without-study-abroad-20261027` remains a separate, diverged deployment-linked ref. Do not rename, wholesale merge or deploy it as part of source cleanup. Verify its exact branch, head, protection and deployed SHA separately.
+- [GitHub ruleset setup](GITHUB_RULESET.md), [release acceptance](RELEASE_ACCEPTANCE.md) and [staging](STAGING.md) are canonical for protection and CI contexts. #213 reconciles release workflow coverage separately. Do not duplicate rules or change required checks to get a green badge.
+- Record the independently reviewed commit, exact-head CI, approvals, provider acceptance, release owner and rollback evidence before promotion. Source merge is permitted after the source merge gates; production acceptance is a separate decision.
 
-## PRs with green CI (not merged)
+## Tenant isolation — production activation blocked
 
-- #216 multipart ingress limit and atomic document-processing claim.
-- #217 auth-epoch revocation for active voice jobs. API and worker must be deployed from compatible revisions together.
-- #218 refresh-token families, rotation, replay detection, legacy-cookie upgrade. Requires additive Alembic migration `a1f8c6d2e904`.
-- #219 BFF HttpOnly refresh-cookie persistence and read-only Server Component recovery. Must be released together with #218.
-- #220 collision-safe LiveKit agent state tempfile.
+- [Staged tenant RLS plan](SECURITY_TENANT_RLS_ROLLOUT_2026-11-16.md) is canonical. #207 implements 20 user-owned table policies and disposable PG16/18 acceptance; this does not alter production Neon. The 2026-12-10 read-only audit found 24 public tables, zero RLS-enabled, and a `neondb_owner` login with BYPASSRLS. The staged setting rejects production activation.
+- Provision least-privilege runtime/auth/admin/worker roles, independent migration ownership, non-bypass connection credentials, and trusted transaction identity that cannot be spoofed with arbitrary SQL or a custom GUC. Do not expose administrative credentials to the tenant request path.
+- Verify all user-owned relationships, including parent chunk integrity, tenant-owned agent usage, pool reuse/reset, auth/token tables, background indexing, voice, cleanup jobs, migrations and two-user HTTP/RAG isolation. Company-level tenancy is not yet implemented.
+- Restore a verified backup in isolated infrastructure first. Do not enable RLS or FORCE RLS against the production owner connection, run staged SQL against live Neon, or remove the production guard without a reviewed replacement, provider acceptance and explicit rollout approval.
 
-CI passing is necessary but not equivalent to production acceptance. Keep all PRs unmerged until staging smoke, restore rehearsal, and coordinated API/worker checks are recorded.
+## Durable documents and generated artifacts
 
-## Tenant RLS: do not enable on the current production role
-
-The current API uses a shared SQLAlchemy database connection. The inspected production runtime role was previously identified as having `BYPASSRLS`; policies do not protect rows when the application connects as a bypass role.
-
-Required sequence:
-
-1. Provision a dedicated runtime role with `NOBYPASSRLS`, least-privilege table/sequence grants, and no ownership/superuser privileges. Keep a separate migration owner role for Alembic.
-2. Implement transaction-scoped authenticated user context for every API request and trusted worker job. Context must be set only after verifying the user/job identity and must be reset automatically at transaction boundaries.
-3. Inventory every user-owned table and relationship (documents, chunks, units, conversations, messages, attachments, projects, memories, embeddings, upload intents, and future organization-owned records).
-4. Add RLS policies and composite ownership constraints where cross-table references must remain within one owner/tenant.
-5. Test missing context (deny by default), cross-user reads/writes, background indexing, voice worker, cleanup jobs, migrations, and connection-pool reuse on PostgreSQL 16 and 18.
-6. Only after staging passes, change the Render runtime DATABASE_URL to the new role. Never change the production role or enable FORCE ROW LEVEL SECURITY without a verified rollback and maintenance plan.
-
-## Durable document storage
-
-- Production local writes are fail-closed unless `LOCAL_UPLOAD_DURABLE_STORAGE_VERIFIED` is explicitly enabled.
-- The private Neon S3-compatible primitives are present but intentionally not wired into the authoritative upload/finalize flow.
-- Do not set the local-durability flag merely because a service is running. Confirm an attached persistent volume or complete the private-object-storage integration first.
-- Before enabling remote storage: implement authenticated upload intent, exact owner/key binding, size and checksum verification, transactional DB finalize, idempotent retries, orphan cleanup, and private-only reads.
-- Run the synthetic private storage probe; then test upload, download, restart persistence, checksum mismatch, expired intent, tenant isolation, deletion/tombstone, and restore from backup. The probe alone does not certify disaster recovery.
-- Do not migrate or delete existing local documents until a verified copy and restore rehearsal exist.
+- Document uploads and generated artifacts are distinct ownership and storage contracts. The current main contains the private upload-intent/proxy and remote artifact implementations; neither source availability nor a configured setting proves production acceptance.
+- Use [private artifact rollout](ARTIFACT_REMOTE_STORAGE_ROLLOUT.md) for the canonical HMAC-signed owner-scoped remote adapter. Keep default-off mode until the provider and two-account tests pass. Do not introduce a second direct-S3 adapter or silently switch from local artifact storage. Preserve legacy objects until migration, inventory and rollback are verified.
+- Verify upload intent owner/key binding, byte size and checksum, transactional finalize, replay/idempotency, orphan reconciliation, private reads and expiration. Exercise failures, deletion/tombstone, restart persistence and restore against isolated synthetic accounts.
+- Local production writes require verified durable volume configuration; temporary test mode is not durability evidence. Never enable flags merely to make a deployment appear ready.
 
 ## Multilingual RAG quality
 
-- Keep retrieval changes behind existing feature flags.
-- Use a frozen, versioned evaluation set with independently reviewed gold evidence for English, Japanese, and Bengali.
-- Report Recall@k, MRR/nDCG, citation/evidence precision, answer faithfulness, abstention on no-evidence queries, and p50/p95 latency.
-- Segment by query language, source language, mixed-language queries, document type, and lexical/semantic fallback.
-- Do not claim improved quality from synthetic examples alone; require a reproducible baseline and paired comparison before enabling a new retriever by default.
+- Keep retrieval changes within the existing evaluation workstreams. Use frozen, versioned EN/JA/BN gold evidence with cross-language and unanswerable cases; compare against a paired baseline.
+- Report Recall@k, MRR/nDCG, citation/evidence precision, answer faithfulness, abstention, p50/p95 latency and cost; segment by query/source language, mixed language, document type and lexical/semantic fallback.
+- Synthetic and offline tests are not proof of real-provider quality. Require reproducible evidence before enabling retriever or model changes by default.
 
-## LiveKit voice acceptance
+## LiveKit and auth lifecycle acceptance
 
-- Do not create or deploy an agent into the CLI-visible `aqlyra-rag-ai-jooglmob.livekit.cloud` project while production backend logs target `aqlyra-whhfocpe.livekit.cloud`.
-- First obtain access to the exact production LiveKit project (or have its owner invite the operator account with the required write permission).
-- Deploy the worker and API from compatible revisions, then verify dispatch, join, bidirectional audio, transcript persistence, document scope, auth-epoch revocation, disconnect/reconnect, and cost/quota behavior.
-- Keep production voice unavailable until the full end-to-end test passes.
+- Resolve exact target LiveKit project and deployment identity before worker deployment. Historical CLI-visible and backend-configured projects differed; re-verify current state without printing secrets. Never deploy to an unrelated project.
+- Verify compatible API/BFF/worker revisions, refresh-session migration, old-cookie upgrade, concurrent refresh rotation and replay detection, logout/password reset, auth-epoch revocation, voice dispatch/join, bidirectional audio, transcript persistence, document scoping, reconnect, and cost/quota behavior.
+- Keep production voice disabled until provider-backed end-to-end acceptance passes. Source CI is not live provider proof.
 
-## Rollback and release checklist
+## Recovery and final promotion
 
-- Confirm database backup and restore point before the refresh-session migration.
-- Apply additive migration on staging; verify old browser sessions upgrade and concurrent refresh is idempotent.
-- Deploy API and BFF as one coordinated release; verify refresh rotation, logout, password reset, replay detection, and cold-start recovery.
-- Deploy API and LiveKit worker together for auth-epoch metadata changes.
-- Verify durable storage before enabling document writes.
-- Verify release-branch ruleset and required checks before merging.
-- Keep `main`, production Render, production Neon, and production secrets unchanged until explicit release approval.
+1. Verify encrypted off-host DB, uploads and artifact backups, integrity, isolated restore and RPO/RTO. Preserve original data and recovery key custody.
+2. Validate additive Alembic migration and old-session compatibility on a restored disposable database; exercise both PostgreSQL 16 and 18, separately confirm actual Neon provider acceptance.
+3. Verify the exact release ref, strict checks, independent approval, compatible frontend/API/worker deployment identities, and staging smoke through real HTTPS and two independent accounts.
+4. Record sanitized PASS/FAIL evidence, known blockers and rollback owner. Promote only the pinned reviewed commit after explicit release approval. Do not mutate production or delete objects as part of this checklist.

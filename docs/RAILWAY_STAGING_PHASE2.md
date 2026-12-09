@@ -5,7 +5,7 @@
 `release/core-without-study-abroad-20261027` at pinned SHA
 `b5fa5666790b711d081f250bf1c44c8c6c22b8d8`. Keep the README,
 pgvector schema, uploaded files, embedding dimension and RAG ingestion
-architecture intact. Study Abroad is deferred, not available in staging.
+architecture intact. Study Abroad remains in scope and must be tested on disposable staging with its owner-scoped API and migrations.
 
 ## Verified platform inventory, 2026-10-27 JST
 
@@ -124,8 +124,9 @@ Before applying the Railway draft:
    Expose only frontend `:3000` through Railway's HTTPS domain.
 6. Keep source pinned to a reviewed exact SHA. Confirm the database
    migration `f18a3c42e917` using **synthetic restored staging data**.
-   Do not apply the deferred Study Abroad revision
-   `d4ec2f9b7860`.
+   Apply the original Study Abroad revisions `d4ec2f9b7860` and
+   `0bd6703bf8a4` in order on the restored disposable database. Never run
+   destructive downgrades against existing user data.
 7. After quota/secrets approvals and intentional staging deployment,
    wait for **terminal SUCCESS** for every service. Verify persistent
    volumes, private network, HTTPS, login page and authorization,

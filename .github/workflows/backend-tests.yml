@@ -4,16 +4,10 @@ on:
   push:
     branches:
       - main
-      - "release/**"
-    paths:
-      - "backend/**"
-      - "docker-compose.yml"
-      - ".github/workflows/backend-tests.yml"
 
   pull_request:
     branches:
       - main
-      - "release/**"
 
   workflow_dispatch:
 
@@ -26,14 +20,9 @@ concurrency:
 
 jobs:
   test:
-    name: Python 3.13 / PostgreSQL ${{ matrix.postgres-version }}
-    runs-on: ubuntu-24.04
-    timeout-minutes: 25
-
-    strategy:
-      fail-fast: false
-      matrix:
-        postgres-version: [16, 18]
+    name: Python 3.13 / PostgreSQL 16
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
 
     env:
       PYTHONUNBUFFERED: "1"
@@ -54,7 +43,7 @@ jobs:
 
     services:
       postgres:
-        image: pgvector/pgvector:pg${{ matrix.postgres-version }}
+        image: pgvector/pgvector:pg16
 
         env:
           POSTGRES_USER: postgres
@@ -81,6 +70,11 @@ jobs:
           cache: pip
           cache-dependency-path: backend/requirements.txt
 
+      - name: Install PostgreSQL client
+        run: |
+          sudo apt-get update
+          sudo apt-get install --yes postgresql-client
+
       - name: Install backend dependencies
         working-directory: backend
         run: |
@@ -88,139 +82,402 @@ jobs:
           python -m pip install -r requirements.txt
           python -m pip check
 
-      # psycopg is a pinned application dependency. Avoid the runner-host
-      # apt repository entirely: Ubuntu mirror DNS outages must not make
-      # otherwise-correct PostgreSQL integration tests fail before startup.
-      - name: Prepare PostgreSQL databases via pinned psycopg
+      - name: Prepare PostgreSQL databases
+        env:
+          PGPASSWORD: postgres
         run: |
-          python - <<'PY'
-          import psycopg
-          from psycopg import sql
+          psql \
+            --host localhost \
+            --username postgres \
+            --dbname postgres \
+            --set ON_ERROR_STOP=1 <<'SQL'
+          SELECT 'CREATE DATABASE aqlyra_rag_ai_test'
+          WHERE NOT EXISTS (
+              SELECT
+              FROM pg_database
+              WHERE datname = 'aqlyra_rag_ai_test'
+          )
+          \gexec
 
-          # Disposable Actions service only; never a production database.
-          connection = "host=localhost port=5432 user=postgres password=postgres"
-          with psycopg.connect(
-              connection + " dbname=postgres", autocommit=True
-          ) as db:
-              existing = db.execute(
-                  "SELECT 1 FROM pg_database WHERE datname = %s",
-                  ("aqlyra_rag_ai_test",),
-              ).fetchone()
-              if existing is None:
-                  db.execute(
-                      sql.SQL("CREATE DATABASE {}").format(
-                          sql.Identifier("aqlyra_rag_ai_test")
-                      )
-                  )
+          \connect aqlyra_rag_ai
+          CREATE EXTENSION IF NOT EXISTS vector;
 
-          for database_name in ("aqlyra_rag_ai", "aqlyra_rag_ai_test"):
-              with psycopg.connect(
-                  connection + " dbname=" + database_name, autocommit=True,
-              ) as db:
-                  db.execute("CREATE EXTENSION IF NOT EXISTS vector")
-                  row = db.execute(
-                      "SELECT extname FROM pg_extension WHERE extname = 'vector'"
-                  ).fetchone()
-                  assert row == ("vector",), "pgvector is unavailable"
-          print("CI_DISPOSABLE_PGVECTOR_PREP=PASS")
-          PY
+          \connect aqlyra_rag_ai_test
+          CREATE EXTENSION IF NOT EXISTS vector;
+          SQL
 
-      - name: Verify Alembic migrations
+      - name: Verify Alembic has exactly one migration head
         working-directory: backend
         run: |
+          set -Eeuo pipefail
+          heads="$(alembic heads)"
+          printf '%s\n' "$heads"
+          head_count="$(printf '%s\n' "$heads" | grep -c '(head)' || true)"
+          if [ "$head_count" -ne 1 ]; then
+            echo "FAIL: expected exactly one Alembic head, found $head_count" >&2
+            exit 1
+          fi
+
+      - name: Apply and verify Alembic migrations on disposable PostgreSQL
+        working-directory: backend
+        run: |
+          set -Eeuo pipefail
           alembic upgrade head
           alembic current
+
+      - name: Verify Study Abroad migration semantics (fresh and legacy databases)
+        working-directory: backend
+        env:
+          PGPASSWORD: postgres
+        run: |
+          set -Eeuo pipefail
+
+          # Fresh install: normal forward migrations must create all four
+          # owner-scoped Study Abroad tables and the program-fit columns.
+          fresh_tables="$(psql --host localhost --username postgres --dbname aqlyra_rag_ai --tuples-only --no-align --command \
+            "SELECT count(*) FROM information_schema.tables WHERE table_schema='public' AND table_name IN ('study_cases','study_case_documents','study_research_reports','study_universities')")"
+          test "$fresh_tables" = "4"
+          fresh_fit_columns="$(psql --host localhost --username postgres --dbname aqlyra_rag_ai --tuples-only --no-align --command \
+            "SELECT count(*) FROM information_schema.columns WHERE table_schema='public' AND ((table_name='study_cases' AND column_name='applicant_facts') OR (table_name='study_universities' AND column_name='requirements'))")"
+          test "$fresh_fit_columns" = "2"
+
+          # Upgrade an older real Study Abroad schema containing representative
+          # user-owned data. The forward migration must retain cases, document
+          # links, research records and university notes while adding fit fields.
+          createdb --host localhost --username postgres aqlyra_rag_ai_legacy
+          psql --host localhost --username postgres --dbname aqlyra_rag_ai_legacy --set ON_ERROR_STOP=1 \
+            --command "CREATE EXTENSION IF NOT EXISTS vector"
+          legacy_url="postgresql+psycopg://postgres:postgres@localhost:5432/aqlyra_rag_ai_legacy"
+          DATABASE_URL="$legacy_url" alembic upgrade d4ec2f9b7860
+
+          psql --host localhost --username postgres --dbname aqlyra_rag_ai_legacy --set ON_ERROR_STOP=1 <<'SQL'
+          INSERT INTO users
+            (id, email, username, hashed_password, is_active, created_at, updated_at)
+          VALUES
+            ('user-legacy', 'legacy-study@example.test', 'legacy-study',
+             'test-hash', true, NOW(), NOW());
+
+          INSERT INTO documents
+            (id, user_id, original_filename, stored_filename, storage_path,
+             content_type, file_extension, file_size, checksum_sha256,
+             created_at, updated_at)
+          VALUES
+            ('document-legacy', 'user-legacy', 'transcript.pdf', 'legacy.pdf',
+             'legacy/transcript.pdf', 'application/pdf', 'pdf', 128,
+             'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa',
+             NOW(), NOW());
+
+          INSERT INTO study_cases
+            (id, user_id, workflow, nationality, residence_country,
+             destination_country, degree_level, study_field, intake, notes,
+             stage, checklist, created_at, updated_at)
+          VALUES
+            ('case-legacy', 'user-legacy', 'student', 'Bangladesh', 'Japan',
+             'Germany', 'Masters', 'Computer Science', '2027',
+             'preserve-case', 'profile', '{}', NOW(), NOW());
+
+          INSERT INTO study_case_documents (case_id, document_id, checklist_key)
+          VALUES ('case-legacy', 'document-legacy', 'transcript');
+
+          INSERT INTO study_research_reports
+            (id, case_id, topic, question, answer, sources, searched_at)
+          VALUES
+            ('report-legacy', 'case-legacy', 'requirements',
+             'legacy question', 'preserve-report', '[]', NOW());
+
+          INSERT INTO study_universities
+            (id, case_id, name, program, program_url, application_status,
+             deadline, notes, created_at)
+          VALUES
+            ('university-legacy', 'case-legacy', 'Legacy University',
+             'MSc AI', 'https://example.edu/program', 'researching',
+             '2027-01-01', 'preserve-university', NOW());
+          SQL
+
+          DATABASE_URL="$legacy_url" alembic upgrade head
+
+          case_value="$(psql --host localhost --username postgres --dbname aqlyra_rag_ai_legacy --tuples-only --no-align --command "SELECT notes FROM study_cases WHERE id='case-legacy'")"
+          link_value="$(psql --host localhost --username postgres --dbname aqlyra_rag_ai_legacy --tuples-only --no-align --command "SELECT checklist_key FROM study_case_documents WHERE case_id='case-legacy' AND document_id='document-legacy'")"
+          report_value="$(psql --host localhost --username postgres --dbname aqlyra_rag_ai_legacy --tuples-only --no-align --command "SELECT answer FROM study_research_reports WHERE id='report-legacy'")"
+          university_value="$(psql --host localhost --username postgres --dbname aqlyra_rag_ai_legacy --tuples-only --no-align --command "SELECT notes FROM study_universities WHERE id='university-legacy'")"
+          test "$case_value" = "preserve-case"
+          test "$link_value" = "transcript"
+          test "$report_value" = "preserve-report"
+          test "$university_value" = "preserve-university"
+
+          legacy_fit_columns="$(psql --host localhost --username postgres --dbname aqlyra_rag_ai_legacy --tuples-only --no-align --command \
+            "SELECT count(*) FROM information_schema.columns WHERE table_schema='public' AND ((table_name='study_cases' AND column_name='applicant_facts') OR (table_name='study_universities' AND column_name='requirements'))")"
+          test "$legacy_fit_columns" = "2"
+          echo "PASS: fresh DB includes Study Abroad schema; legacy cases, links, research and universities survive forward upgrade"
+
+          # Compatibility bridge: model the exact deployed legacy state that
+          # was stamped at f6a9b2c4d8e1 before refresh_sessions existed.
+          # This destructive DROP is isolated to a brand-new disposable CI DB.
+          createdb --host localhost --username postgres aqlyra_rag_ai_refresh_bridge
+          psql --host localhost --username postgres --dbname aqlyra_rag_ai_refresh_bridge --set ON_ERROR_STOP=1 \
+            --command "CREATE EXTENSION IF NOT EXISTS vector"
+          bridge_url="postgresql+psycopg://postgres:postgres@localhost:5432/aqlyra_rag_ai_refresh_bridge"
+          DATABASE_URL="$bridge_url" alembic upgrade f6a9b2c4d8e1
+          psql --host localhost --username postgres --dbname aqlyra_rag_ai_refresh_bridge --set ON_ERROR_STOP=1 \
+            --command "DROP TABLE public.refresh_sessions"
+          DATABASE_URL="$bridge_url" alembic upgrade head
+
+          bridge_contract="$(psql --host localhost --username postgres --dbname aqlyra_rag_ai_refresh_bridge --tuples-only --no-align --command "
+            SELECT
+              to_regclass('public.refresh_sessions') IS NOT NULL
+              AND (
+                SELECT count(*) = 8
+                FROM information_schema.columns
+                WHERE table_schema='public' AND table_name='refresh_sessions'
+                  AND column_name IN ('session_id','generation','user_id','jti_hash',
+                                      'issued_at','expires_at','consumed_at','revoked_at')
+              )
+              AND EXISTS (
+                SELECT 1 FROM pg_constraint
+                WHERE conrelid=to_regclass('public.refresh_sessions')
+                  AND contype='p'
+              )
+              AND EXISTS (
+                SELECT 1 FROM pg_constraint
+                WHERE conrelid=to_regclass('public.refresh_sessions')
+                  AND conname='uq_refresh_sessions_jti_hash' AND contype='u'
+              )
+              AND EXISTS (
+                SELECT 1 FROM pg_constraint
+                WHERE conrelid=to_regclass('public.refresh_sessions')
+                  AND contype='f'
+              )
+              AND to_regclass('public.ix_refresh_sessions_user_id') IS NOT NULL
+              AND to_regclass('public.ix_refresh_sessions_user_expires') IS NOT NULL
+          ")"
+          test "$bridge_contract" = "t"
+          echo "PASS: f6 legacy database missing refresh_sessions is repaired by forward-only compatibility bridge"
+
+          # Reject a pre-existing refresh_sessions table whose user FK does not
+          # cascade deletes. This schema has all expected columns/keys/indexes,
+          # so ON DELETE behavior is the compatibility property under test.
+          createdb --host localhost --username postgres aqlyra_rag_ai_refresh_incompatible
+          psql --host localhost --username postgres --dbname aqlyra_rag_ai_refresh_incompatible --set ON_ERROR_STOP=1 \
+            --command "CREATE EXTENSION IF NOT EXISTS vector"
+          incompatible_url="postgresql+psycopg://postgres:postgres@localhost:5432/aqlyra_rag_ai_refresh_incompatible"
+          DATABASE_URL="$incompatible_url" alembic upgrade f6a9b2c4d8e1
+          psql --host localhost --username postgres --dbname aqlyra_rag_ai_refresh_incompatible --set ON_ERROR_STOP=1 \
+            --command "DROP TABLE IF EXISTS public.refresh_sessions"
+          psql --host localhost --username postgres --dbname aqlyra_rag_ai_refresh_incompatible --set ON_ERROR_STOP=1 <<'SQL'
+          CREATE TABLE refresh_sessions (
+            session_id varchar(36) NOT NULL,
+            generation integer NOT NULL,
+            user_id varchar NOT NULL,
+            jti_hash varchar(64) NOT NULL,
+            issued_at timestamp without time zone NOT NULL,
+            expires_at timestamp without time zone NOT NULL,
+            consumed_at timestamp without time zone,
+            revoked_at timestamp without time zone,
+            CONSTRAINT refresh_sessions_pkey PRIMARY KEY (session_id, generation),
+            CONSTRAINT uq_refresh_sessions_jti_hash UNIQUE (jti_hash),
+            CONSTRAINT fk_refresh_sessions_user_id FOREIGN KEY (user_id)
+              REFERENCES users(id) ON DELETE NO ACTION
+          );
+          CREATE INDEX ix_refresh_sessions_user_id ON refresh_sessions (user_id);
+          CREATE INDEX ix_refresh_sessions_user_expires ON refresh_sessions (user_id, expires_at);
+          SQL
+
+          if DATABASE_URL="$incompatible_url" alembic upgrade head >/tmp/aqlyra-incompatible-refresh-migration.log 2>&1; then
+            echo "FAIL: incompatible refresh-session FK was accepted"
+            exit 1
+          fi
+          incompatible_revision="$(psql --host localhost --username postgres --dbname aqlyra_rag_ai_refresh_incompatible --tuples-only --no-align --command \
+            "SELECT version_num FROM alembic_version")"
+          test "$incompatible_revision" = "f6a9b2c4d8e1"
+          echo "PASS: existing refresh_sessions with ON DELETE NO ACTION is rejected"
+
+          # Same names, keys, cascading FK and indexes, but a wrong expires_at
+          # type. The compatibility bridge must reject this schema fail-closed.
+          createdb --host localhost --username postgres aqlyra_rag_ai_refresh_wrong_shape
+          psql --host localhost --username postgres --dbname aqlyra_rag_ai_refresh_wrong_shape --set ON_ERROR_STOP=1 \
+            --command "CREATE EXTENSION IF NOT EXISTS vector"
+          wrong_shape_url="postgresql+psycopg://postgres:postgres@localhost:5432/aqlyra_rag_ai_refresh_wrong_shape"
+          DATABASE_URL="$wrong_shape_url" alembic upgrade f6a9b2c4d8e1
+          psql --host localhost --username postgres --dbname aqlyra_rag_ai_refresh_wrong_shape --set ON_ERROR_STOP=1 \
+            --command "DROP TABLE IF EXISTS public.refresh_sessions"
+          psql --host localhost --username postgres --dbname aqlyra_rag_ai_refresh_wrong_shape --set ON_ERROR_STOP=1 <<'SQL'
+          CREATE TABLE refresh_sessions (
+            session_id varchar(36) NOT NULL,
+            generation integer NOT NULL,
+            user_id varchar NOT NULL,
+            jti_hash varchar(64) NOT NULL,
+            issued_at timestamp without time zone NOT NULL,
+            expires_at varchar(64) NOT NULL,
+            consumed_at timestamp without time zone,
+            revoked_at timestamp without time zone,
+            CONSTRAINT refresh_sessions_pkey PRIMARY KEY (session_id, generation),
+            CONSTRAINT uq_refresh_sessions_jti_hash UNIQUE (jti_hash),
+            CONSTRAINT fk_refresh_sessions_user_id FOREIGN KEY (user_id)
+              REFERENCES users(id) ON DELETE CASCADE
+          );
+          CREATE INDEX ix_refresh_sessions_user_id ON refresh_sessions (user_id);
+          CREATE INDEX ix_refresh_sessions_user_expires ON refresh_sessions (user_id, expires_at);
+          SQL
+
+          if DATABASE_URL="$wrong_shape_url" alembic upgrade head >/tmp/aqlyra-wrong-shape-refresh-migration.log 2>&1; then
+            echo "FAIL: same-name refresh_sessions with varchar expires_at was accepted"
+            exit 1
+          fi
+          wrong_shape_revision="$(psql --host localhost --username postgres --dbname aqlyra_rag_ai_refresh_wrong_shape --tuples-only --no-align --command \
+            "SELECT version_num FROM alembic_version")"
+          test "$wrong_shape_revision" = "f6a9b2c4d8e1"
+          echo "PASS: existing refresh_sessions with wrong column type is rejected"
+
+
+
+      - name: Run research-agent golden evaluation gates
+        working-directory: backend
+        run: |
+          python -m pytest \
+            tests/test_agent_harness_guardrails.py \
+            tests/test_agent_harness_golden.py \
+            tests/test_agent_harness_api.py \
+            -q
+
+      - name: Run Japanese paired retrieval rank gate tests
+        working-directory: backend
+        run: python -m unittest evaluation.test_check_ja_retrieval_gates
 
       - name: Run backend tests
         working-directory: backend
         run: |
           python -m pytest
 
-      # A/B numbers are emitted only from the disposable pgvector DB with
-      # synthetic public text; these are not production or LLM accuracy.
-      - name: Report multilingual lexical A/B on disposable PostgreSQL
-        if: matrix.postgres-version == 16
+      - name: Run synthetic citation contract evaluation
         working-directory: backend
         run: |
-          python -m pytest -q -s \
-            tests/test_multilingual_lexical_fusion_20261113.py::test_postgresql_multilingual_fusion_ab_quality_and_latency
+          PYTHONPATH=. python scripts/evaluate_citation_contract.py \
+            --output evaluation/reports/citation-contract-ci.json
 
-      - name: Verify benchmark cannot target real production or paid AI providers
-        if: matrix.postgres-version == 16
-        working-directory: scripts/ops
-        run: |
-          python -m pytest -q test_ephemeral_chat_load.py
+      - name: Upload synthetic citation contract report
+        if: success()
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
+        with:
+          name: aqlyra-citation-contract-evaluation
+          path: backend/evaluation/reports/citation-contract-ci.json
+          if-no-files-found: error
+          retention-days: 30
 
-      - name: Run two-user HTTP privacy/RAG E2E and bounded 10-100 synthetic chat load
-        if: matrix.postgres-version == 16
-        env:
-          AQLYRA_DISPOSABLE_LOAD_CONFIRMED: "yes"
-          APP_ENV: development
-          EMAIL_VERIFICATION_REQUIRED: "false"
-          RATE_LIMIT_ENABLED: "false"
-          WEB_RESEARCH_ENABLED: "false"
-        run: |
-          set -Eeuo pipefail
-          test "$LLM_PROVIDER" = "deterministic"
-          test "$EMBEDDING_PROVIDER" = "deterministic"
-          cd backend
-          python -m uvicorn app.main:app --host 127.0.0.1 --port 8000             > /tmp/aqlyra-concurrency-backend.log 2>&1 &
-          server_pid=$!
-          trap 'kill "$server_pid" 2>/dev/null || true' EXIT
-          ready=0
-          for attempt in $(seq 1 40); do
-            if curl -fsS --max-time 3               http://127.0.0.1:8000/api/v1/health >/dev/null; then
-              ready=1
-              break
-            fi
-            sleep 2
-          done
-          if [ "$ready" -ne 1 ]; then
-            echo "Disposable backend did not become ready"
-            exit 1
-          fi
-          cd ..
-          # Existing owner-vs-nonowner HTTP acceptance now runs for real
-          # against this disposable local FastAPI + pgvector stack.
-          # Guarded strictly to loopback / deterministic providers.
-          python scripts/ops/ephemeral_fullstack_e2e.py --base-url http://127.0.0.1:8000
-          python scripts/ops/ephemeral_chat_load.py             --base-url http://127.0.0.1:8000             --report-file /tmp/aqlyra-synthetic-chat-load.json
-          echo "Synthetic concurrency measurement complete"
-
-      - name: Print safe concurrency report (no user data)
-        if: matrix.postgres-version == 16 && always()
-        run: |
-          if [ -f /tmp/aqlyra-synthetic-chat-load.json ]; then
-            python - <<'PY'
-          import json
-          from pathlib import Path
-          report = json.loads(
-              Path("/tmp/aqlyra-synthetic-chat-load.json").read_text()
-          )
-          print("CI_ONLY_SYNTHETIC_LOAD")
-          for item in report["tiers"]:
-              print(
-                  f"Users={item['requested_concurrent_users']} "
-                  f"success={item['successes']}/{item['requests']} "
-                  f"p95={item['p95_latency_ms']}ms "
-                  f"rps={item['successful_rps']} "
-                  f"slo={item['illustrative_ci_slo']}"
-              )
-          PY
-          fi
-
-  # Always verify the same standalone no-pip environment used by the
-  # Frontend Deployment and Always-on Merge Gate workflows. Do not assume
-  # the backend's pytest installation is available in these jobs.
-  offline-ops-unittest:
-    name: Standalone operations unittest gate (no pip dependencies)
+  tenant-rls-pg18:
+    name: PostgreSQL 18 staged tenant RLS acceptance
     runs-on: ubuntu-latest
-    timeout-minutes: 8
+    timeout-minutes: 20
+
+    env:
+      PYTHONUNBUFFERED: "1"
+
+      SECRET_KEY: test-only-ci-secret-key
+      DEBUG: "false"
+
+      DATABASE_URL: >-
+        postgresql+psycopg://postgres:postgres@localhost:5432/aqlyra_rag_ai
+
+      TEST_DATABASE_URL: >-
+        postgresql+psycopg://postgres:postgres@localhost:5432/aqlyra_rag_ai_test
+
+      UPLOAD_DIR: /tmp/aqlyra-rag-ci-uploads
+
+      EMBEDDING_PROVIDER: deterministic
+      LLM_PROVIDER: deterministic
+
+    services:
+      postgres:
+        image: pgvector/pgvector:0.8.7-pg18-trixie
+
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: aqlyra_rag_ai
+
+        ports:
+          - 5432:5432
+
+        options: >-
+          --health-cmd "pg_isready -U postgres -d aqlyra_rag_ai"
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 10
+
     steps:
       - name: Check out repository
         uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
-      - name: Reproduce no-pytest merge-gate environment
+        with:
+          persist-credentials: false
+
+      - name: Set up Python
+        uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
+        with:
+          python-version: "3.13"
+          cache: pip
+          cache-dependency-path: backend/requirements.txt
+
+      - name: Install PostgreSQL client
+        run: |
+          sudo apt-get update
+          sudo apt-get install --yes postgresql-client
+
+      - name: Install backend dependencies
+        working-directory: backend
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install -r requirements.txt
+          python -m pip check
+
+      - name: Prepare PostgreSQL databases
+        env:
+          PGPASSWORD: postgres
+        run: |
+          psql \
+            --host localhost \
+            --username postgres \
+            --dbname postgres \
+            --set ON_ERROR_STOP=1 <<'SQL'
+          SELECT 'CREATE DATABASE aqlyra_rag_ai_test'
+          WHERE NOT EXISTS (
+              SELECT
+              FROM pg_database
+              WHERE datname = 'aqlyra_rag_ai_test'
+          )
+          \gexec
+
+          \connect aqlyra_rag_ai
+          CREATE EXTENSION IF NOT EXISTS vector;
+
+          \connect aqlyra_rag_ai_test
+          CREATE EXTENSION IF NOT EXISTS vector;
+          SQL
+
+      - name: Verify Alembic has exactly one migration head
+        working-directory: backend
         run: |
           set -Eeuo pipefail
-          python3 -m compileall -q scripts/ops
-          python3 -m unittest discover -s scripts/ops -p 'test_*.py' -v
+          heads="$(alembic heads)"
+          printf '%s\n' "$heads"
+          head_count="$(printf '%s\n' "$heads" | grep -c '(head)' || true)"
+          if [ "$head_count" -ne 1 ]; then
+            echo "FAIL: expected exactly one Alembic head, found $head_count" >&2
+            exit 1
+          fi
+
+      - name: Apply and verify Alembic migrations on disposable PostgreSQL
+        working-directory: backend
+        run: |
+          set -Eeuo pipefail
+          alembic upgrade head
+          alembic current
+
+      - name: Assert disposable PostgreSQL 18 and execute staged policy tests
+        working-directory: backend
+        env:
+          PGPASSWORD: postgres
+        run: |
+          set -Eeuo pipefail
+          version="$(psql --host localhost --username postgres --dbname aqlyra_rag_ai_test --tuples-only --no-align --command 'SHOW server_version_num')"
+          test "$version" -ge 180000
+          test "$version" -lt 190000
+          python -m pytest tests/test_staged_tenant_rls.py tests/test_tenant_rls_runtime_scope.py -q

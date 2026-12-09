@@ -252,3 +252,18 @@ def test_optional_gateway_token_is_only_sent_to_search_service(monkeypatch):
         research_web("Show current official reports", client=client,
                      provider=FakeGroundingModel())
     assert seen == [("searxng.example.org", "secret-test-only")]
+
+
+def test_searxng_gateway_read_budget_preserves_connect_timeout(monkeypatch):
+    prepare(monkeypatch, mode="searxng")
+
+    def handler(request):
+        timeout = request.extensions["timeout"]
+        assert timeout["read"] == 14.0
+        assert timeout["connect"] == 8.0
+        assert timeout["write"] == 8.0
+        assert timeout["pool"] == 8.0
+        return httpx.Response(200, json={"results": []})
+
+    with httpx.Client(transport=httpx.MockTransport(handler)) as client:
+        assert search_searxng("public test query", client=client, limit=3) == []

@@ -75,20 +75,26 @@ def resolve_conversation_document_scope(
             )
         )
 
-        existing_set = set(
-            existing_document_ids
-        )
+        if len(set(requested_document_ids)) != len(requested_document_ids):
+            raise ConversationDocumentScopeError(
+                "Duplicate document selections are not allowed"
+            )
 
-        new_document_ids = tuple(
+        existing_set = set(existing_document_ids)
+
+        # Document IDs are stable source identities. Filenames are display
+        # metadata, not replacement keys: two independent uploads may share
+        # a filename. A new source enters this conversation only when the
+        # caller explicitly selects its document ID.
+        requested_new_ids = [
             document_id
-            for document_id
-            in requested_document_ids
+            for document_id in requested_document_ids
             if document_id not in existing_set
-        )
-
+        ]
+        new_document_ids = tuple(requested_new_ids)
         effective_document_ids = (
             existing_document_ids
-            + new_document_ids
+            + tuple(requested_new_ids)
         )
 
     else:

@@ -167,11 +167,29 @@ async def upload_document(
     )
 
     try:
-        return create_document(
+        document = create_document(
             db=db,
             user_id=str(current_user.id),
             pending_upload=pending_upload,
         )
+        try:
+            queued_document = enqueue_document(
+                db=db,
+                owner_id=str(current_user.id),
+                document_id=document.id,
+            )
+        except Exception as queue_error:
+            # Keep the durable upload and let the UI's manual process path
+            # recover if the background queue is temporarily unavailable.
+            db.rollback()
+            app_logger.warning(
+                "knowledge_auto_index_enqueue_failed "
+                "document_id=%s error_type=%s",
+                document.id,
+                type(queue_error).__name__,
+            )
+            queued_document = None
+        return queued_document or document
 
     except DuplicateDocumentError as exc:
         delete_stored_file(

@@ -2,8 +2,8 @@
 
 NEVER connects to, drops, truncates or restores a production database.
 Runs with a decryption identity held by the operator OFF GitHub/Neon;
-streams decrypted evidence to pg_restore --list or tar hash validation,
-without writing private plaintext to disk.
+streams decrypted evidence through full pg_restore script generation or tar
+hash validation, without a database connection or plaintext output on disk.
 """
 from hashlib import sha256
 import json
@@ -57,23 +57,31 @@ def _pinned_pg18_image():
 
 
 def verify_database(directory, identity):
+    image = _pinned_pg18_image()
     age = _decrypt_pipe(directory / "postgres.dump.age", identity)
+    inspect = None
     try:
         if age.stdout is None:
             raise InvalidBackup("Database decryption pipe unavailable")
         inspect = subprocess.Popen(
-            ["docker", "run", "--rm", "-i", _pinned_pg18_image(),
-             "pg_restore", "--list"],
+            ["docker", "run", "--rm", "--pull=never", "--network=none", "-i",
+             image, "pg_restore", "--format=custom", "--file=-"],
             stdin=age.stdout, stdout=subprocess.DEVNULL,
             stderr=subprocess.DEVNULL,
         )
         age.stdout.close()
-        if inspect.wait() != 0 or age.wait() != 0:
-            raise InvalidBackup("PostgreSQL custom-format archive is invalid")
+        restore_status = inspect.wait()
+        decrypt_status = age.wait()
+        if restore_status != 0 or decrypt_status != 0:
+            raise InvalidBackup("PostgreSQL custom-format archive could not be fully decoded")
     finally:
-        if age.poll() is None:
-            age.kill()
-        age.wait()
+        if age.stdout is not None:
+            age.stdout.close()
+        for process in (inspect, age):
+            if process is not None:
+                if process.poll() is None:
+                    process.kill()
+                process.wait()
 
 
 def verify_objects(directory, identity, report):
@@ -83,7 +91,8 @@ def verify_objects(directory, identity, report):
             raise InvalidBackup("Object decryption pipe unavailable")
         with tarfile.open(fileobj=age.stdout, mode="r|") as tar:
             first = tar.next()
-            if first is None or first.name != "manifest.json" or first.size > 5_000_000:
+            if (first is None or not first.isfile() or first.name != "manifest.json"
+                    or first.size > 5_000_000):
                 raise InvalidBackup("Invalid object manifest")
             handle = tar.extractfile(first)
             if handle is None:
@@ -100,7 +109,8 @@ def verify_objects(directory, identity, report):
             if len(expected) != report["object_count"]:
                 raise InvalidBackup("Object count differs from published marker")
             checked = set()
-            for member in tar:
+            # Iterating TarFile would replay cached entries, including the manifest.
+            while (member := tar.next()) is not None:
                 if not member.isfile() or not re.fullmatch(
                     r"objects/[0-9a-f]{64}\.bin", member.name
                 ):
@@ -121,10 +131,15 @@ def verify_objects(directory, identity, report):
                 checked.add(member.name)
             if checked != set(expected):
                 raise InvalidBackup("Incomplete private object archive")
-        age.stdout.close()
+        # Tar may stop before the producer reaches EOF. Let age finish authenticating
+        # the ciphertext instead of closing the pipe early and masking its exit status.
+        while age.stdout.read(1024 * 1024):
+            pass
         if age.wait() != 0:
             raise InvalidBackup("Object archive could not be decrypted")
     finally:
+        if age.stdout is not None:
+            age.stdout.close()
         if age.poll() is None:
             age.kill()
         age.wait()

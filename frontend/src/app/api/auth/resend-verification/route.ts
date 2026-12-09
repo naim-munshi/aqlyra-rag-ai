@@ -1,4 +1,6 @@
 import { NextResponse } from "next/server";
+import { hasTrustedRequestOrigin } from "@/lib/security/origin";
+import { readBoundedJson, RequestBodyTooLargeError } from "@/lib/security/request-body";
 import { trustedProxyClientIp } from "@/lib/security/client-ip";
 
 import { backendUrl, readJson } from "@/lib/api/backend";
@@ -13,11 +15,21 @@ import type {
 } from "@/types/auth";
 
 export async function POST(request: Request) {
+  if (!hasTrustedRequestOrigin(request)) {
+    return NextResponse.json(
+      { detail: "Untrusted request origin" },
+      { status: 403, headers: { "Cache-Control": "private, no-store" } },
+    );
+  }
+
   let body: ResendVerificationInput;
 
   try {
-    body = (await request.json()) as ResendVerificationInput;
-  } catch {
+    body = (await readBoundedJson(request)) as ResendVerificationInput;
+  } catch (error) {
+    if (error instanceof RequestBodyTooLargeError) {
+      return NextResponse.json({ detail: "Request body too large" }, { status: 413 });
+    }
     return NextResponse.json(
       { detail: "Invalid request body" },
       { status: 400 },

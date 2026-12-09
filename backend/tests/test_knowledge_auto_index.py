@@ -4,11 +4,14 @@ from types import SimpleNamespace
 from uuid import uuid4
 
 import pytest
+from sqlalchemy import select
+from sqlalchemy.orm import Session
 
 from app.config.settings import settings
 from app.core.datetime_utils import utc_now_naive
 from app.models.document import Document
 from app.models.user import User
+from app.parsers.types import DocumentParsingError
 from app.services import knowledge_index_queue as queue
 from app.services import rag_answer_service as rag
 from app.embeddings import EmbeddingProviderRequestError
@@ -91,6 +94,19 @@ def test_ocr_parser_types_are_indexable(ext):
     assert queue.should_index(ext.upper())
 
 
+@pytest.mark.parametrize("message,category", [
+    ("Image OCR exceeds supported pixel limit", "image_ocr_pixel_limit"),
+    ("Tesseract OCR is not installed or cannot be found", "image_ocr_unavailable"),
+    ("Tesseract could not process the image", "image_ocr_failed"),
+    ("Image OCR timed out", "image_ocr_timeout"),
+    ("The image could not be opened", "image_invalid"),
+    ("OCR could not extract readable text from the image", "image_ocr_no_readable_text"),
+    ("Image OCR timed out: sample private text", "document_parse_error_other"),
+])
+def test_image_failure_logs_only_exact_allowlisted_reason(message, category):
+    assert queue.safe_index_failure_reason(DocumentParsingError(message)) == category
+
+
 def test_unsupported_binary_never_enters_automatic_queue(db_session, monkeypatch):
     monkeypatch.setattr(settings, "KNOWLEDGE_AUTO_INDEX_ENABLED", True)
     user = _user(db_session, "unsupported")
@@ -112,6 +128,43 @@ def test_reclaim_only_stale_processing(db_session):
     db_session.refresh(recent)
     assert old.status == "queued"
     assert recent.status == "processing"
+
+
+def test_reclaim_skips_locked_processing_and_recovers_after_release(db_session):
+    user = _user(db_session, "lock")
+    doc = _doc(db_session, user, "active", status="processing")
+    doc.updated_at = utc_now_naive() - timedelta(minutes=45)
+    db_session.commit()
+    document_id = doc.id
+
+    with Session(db_session.bind) as active_worker:
+        active_worker.scalar(
+            select(Document).where(Document.id == document_id).with_for_update()
+        )
+        assert queue.reclaim_stale_processing(db_session) == 0
+        db_session.refresh(doc)
+        assert doc.status == "processing"
+
+    assert queue.reclaim_stale_processing(db_session) == 1
+    db_session.refresh(doc)
+    assert doc.status == "queued"
+
+
+def test_old_attempt_cannot_overwrite_new_processing_claim(db_session):
+    user = _user(db_session, "fence")
+    doc = _doc(db_session, user, "reclaimed", status="processing")
+    stale_claim = utc_now_naive() - timedelta(minutes=45)
+    doc.updated_at = stale_claim
+    db_session.commit()
+
+    assert queue.reclaim_stale_processing(db_session) == 1
+    assert queue.claim_next_document(db_session) == doc.id
+    queue.mark_processing_claim_failed(
+        db_session, doc.id, stale_claim, RuntimeError("stale failure"),
+    )
+    db_session.refresh(doc)
+    assert doc.status == "processing"
+    assert doc.error_message is None
 
 
 def test_lexical_fallback_preserves_owner_scoped_pages_without_fake_vectors(

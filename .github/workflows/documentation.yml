@@ -3,10 +3,6 @@ name: Documentation Consistency
 on:
   push:
     branches: [main]
-    paths:
-      - "**/*.md"
-      - "scripts/ops/check_markdown_docs.py"
-      - ".github/workflows/documentation.yml"
   pull_request:
     branches: [main]
   workflow_dispatch:
