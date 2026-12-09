@@ -110,3 +110,41 @@ def test_guest_rejects_feature_fields_in_text_request(guest_client, monkeypatch)
     monkeypatch.setattr(guest, "create_llm_provider", lambda **_: pytest.fail("should not infer"))
     result = client.post("/guest/chat", **_signed(cfg, "chat", {"message": "Hi", "file_ids": ["synthetic"]}))
     assert result.status_code == 400
+
+@pytest.mark.parametrize("history", [
+    [{"role": "user", "content": "   "}],
+    [{"role": "assistant", "content": ""}],
+    [{"role": "user", "content": "one"}, {"role": "user", "content": "two"}],
+    [{"role": "assistant", "content": "one"}, {"role": "assistant", "content": "two"}],
+])
+def test_guest_rejects_invalid_history_before_inference(guest_client, monkeypatch, history):
+    client, cfg = guest_client
+    monkeypatch.setattr(guest, "create_llm_provider", lambda **_: pytest.fail("should not infer"))
+    monkeypatch.setattr(guest, "enforce_rate_limit", lambda **_: pytest.fail("should not charge invalid history"))
+    result = client.post("/guest/chat", **_signed(cfg, "chat", {"message": "Hi", "history": history}))
+    assert result.status_code == 400
+
+
+def test_guest_accepts_alternating_multilingual_history(guest_client, monkeypatch):
+    client, cfg = guest_client
+    inputs = []
+    monkeypatch.setattr(guest, "enforce_rate_limit", lambda **_: None)
+
+    def generate(**kwargs):
+        inputs.append(json.loads(kwargs["input_text"]))
+        return SimpleNamespace(text="ঠিক আছে")
+
+    monkeypatch.setattr(guest, "create_llm_provider", lambda **_: SimpleNamespace(generate=generate))
+    history = [{"role": "user", "content": " こんにちは "}, {"role": "assistant", "content": "Hello"}]
+    result = client.post("/guest/chat", **_signed(cfg, "chat", {"message": "বাংলা", "history": history}))
+    assert result.status_code == 200
+    assert inputs[0]["history"] == [{"role": "user", "content": "こんにちは"}, {"role": "assistant", "content": "Hello"}]
+
+
+@pytest.mark.parametrize("length, status", [("20001", 413), ("-1", 400), ("abc", 400)])
+def test_guest_rejects_invalid_declared_body_size(guest_client, monkeypatch, length, status):
+    client, cfg = guest_client
+    monkeypatch.setattr(guest, "create_llm_provider", lambda **_: pytest.fail("should not infer"))
+    signed = _signed(cfg, "chat", {"message": "Hi"})
+    signed["headers"]["Content-Length"] = length
+    assert client.post("/guest/chat", **signed).status_code == status
