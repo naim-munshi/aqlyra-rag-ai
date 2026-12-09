@@ -36,7 +36,7 @@ ALTER TABLE public.projects ENABLE ROW LEVEL SECURITY;
 
 GRANT SELECT, INSERT, UPDATE, DELETE ON TABLE public.memories TO aqlyra_tenant_runtime;
 
-CREATE POLICY aqlyra_tenant_scope ON public.memories FOR ALL TO aqlyra_tenant_runtime USING (user_id = NULLIF(current_setting('aqlyra.tenant_user_id', true), '')) WITH CHECK (user_id = NULLIF(current_setting('aqlyra.tenant_user_id', true), ''));
+CREATE POLICY aqlyra_tenant_scope ON public.memories FOR ALL TO aqlyra_tenant_runtime USING (user_id = NULLIF(current_setting('aqlyra.tenant_user_id', true), '') AND (source_message_id IS NULL OR EXISTS (SELECT 1 FROM public.messages m JOIN public.conversations c ON c.id = m.conversation_id WHERE m.id = memories.source_message_id AND c.user_id = NULLIF(current_setting('aqlyra.tenant_user_id', true), '')))) WITH CHECK (user_id = NULLIF(current_setting('aqlyra.tenant_user_id', true), '') AND (source_message_id IS NULL OR EXISTS (SELECT 1 FROM public.messages m JOIN public.conversations c ON c.id = m.conversation_id WHERE m.id = memories.source_message_id AND c.user_id = NULLIF(current_setting('aqlyra.tenant_user_id', true), ''))));
 
 ALTER TABLE public.memories ENABLE ROW LEVEL SECURITY;
 

@@ -11,8 +11,31 @@ from sqlalchemy.exc import DBAPIError
 
 from conftest import test_engine
 from app.database.base import Base
-from datetime import date
+from datetime import date, datetime, timezone
 
+
+_SCOPED_TABLES = (
+    "users",
+    "documents",
+    "conversations",
+    "projects",
+    "memories",
+    "cloud_upload_intents",
+    "study_cases",
+    "document_units",
+    "document_chunks",
+    "embedding_records",
+    "memory_embeddings",
+    "messages",
+    "conversation_documents",
+    "message_attachments",
+    "study_case_documents",
+    "study_research_reports",
+    "study_universities",
+    "agent_runs",
+    "agent_steps",
+    "agent_daily_usage",
+)
 
 _POLICY_PATH = (
     Path(__file__).resolve().parents[1]
@@ -92,6 +115,43 @@ def test_tenant_rls_denies_missing_context_and_cross_user_reads_or_writes() -> N
                 # Core inserts use model defaults and remain inside the rollback.
                 for table, values in (
                     ("projects", {"id": "project-" + who, "user_id": who, "name": "synthetic", "mode": "normal"}),
+                    ("documents", {"id": "doc-" + who, "user_id": who,
+                                   "original_filename": "synthetic.txt", "stored_filename": who + ".txt",
+                                   "storage_path": "synthetic/" + who, "content_type": "text/plain",
+                                   "file_extension": "txt", "file_size": 10, "checksum_sha256": "a" * 64}),
+                    ("document_units", {"id": "unit-" + who, "document_id": "doc-" + who,
+                                        "unit_index": 0, "unit_type": "text", "source_label": "synthetic",
+                                        "content": "synthetic", "content_hash": "b" * 64}),
+                    ("document_chunks", {"id": "chunk-" + who, "document_id": "doc-" + who,
+                                         "document_unit_id": "unit-" + who, "chunk_index": 0,
+                                         "source_label": "synthetic", "content": "synthetic",
+                                         "embedding_content": "synthetic", "content_hash": "b" * 64}),
+                    ("embedding_records", {"id": "vector-" + who, "chunk_id": "chunk-" + who,
+                                           "provider_name": "synthetic", "model_name": "synthetic",
+                                           "embedding": [1.0] + [0.0] * 383, "content_hash": "b" * 64}),
+                    ("memory_embeddings", {"id": "memory-vector-" + who, "memory_id": "memory-" + who,
+                                           "provider_name": "synthetic", "model_name": "synthetic",
+                                           "embedding": [1.0] + [0.0] * 383, "content_hash": "c" * 64}),
+                    ("conversation_documents", {"conversation_id": "conversation-" + who,
+                                                "document_id": "doc-" + who}),
+                    ("message_attachments", {"id": "attachment-" + who, "message_id": "message-" + who,
+                                             "document_id": "doc-" + who}),
+                    ("cloud_upload_intents", {"id": "intent-" + who, "user_id": who,
+                                              "object_key": "synthetic/" + who, "original_filename": "synthetic.txt",
+                                              "content_type": "text/plain", "expected_size": 10,
+                                              "expected_sha256": "a" * 64, "document_id": "doc-" + who,
+                                              "expires_at": datetime(2027, 1, 1, tzinfo=timezone.utc).replace(tzinfo=None)}),
+                    ("study_cases", {"id": "case-" + who, "user_id": who, "nationality": "synthetic",
+                                     "residence_country": "synthetic", "destination_country": "synthetic",
+                                     "degree_level": "synthetic", "study_field": "synthetic", "intake": "synthetic"}),
+                    ("study_case_documents", {"case_id": "case-" + who, "document_id": "doc-" + who,
+                                              "checklist_key": "synthetic"}),
+                    ("study_research_reports", {"id": "report-" + who, "case_id": "case-" + who,
+                                                "topic": "synthetic", "question": "synthetic",
+                                                "answer": "synthetic", "sources": []}),
+                    ("study_universities", {"id": "university-" + who, "case_id": "case-" + who,
+                                            "name": "synthetic", "program": "synthetic",
+                                            "program_url": "https://example.invalid"}),
                     ("agent_runs", {"id": "run-" + who, "trace_id": "trace-" + who,
                                     "user_id": who, "question_redacted": "synthetic"}),
                     ("agent_steps", {"id": "step-" + who, "run_id": "run-" + who,
@@ -113,7 +173,7 @@ def test_tenant_rls_denies_missing_context_and_cross_user_reads_or_writes() -> N
             connection.execute(text(
                 "SELECT set_config('aqlyra.tenant_user_id', '', true)"
             ))
-            for table in ("users", "documents", "conversations", "projects", "memories", "cloud_upload_intents", "study_cases", "document_units", "document_chunks", "embedding_records", "memory_embeddings", "messages", "conversation_documents", "message_attachments", "study_case_documents", "study_research_reports", "study_universities", "agent_runs", "agent_steps", "agent_daily_usage"):
+            for table in _SCOPED_TABLES:
                 assert connection.execute(
                     text("SELECT count(*) FROM public." + table)
                 ).scalar_one() == 0
@@ -127,7 +187,7 @@ def test_tenant_rls_denies_missing_context_and_cross_user_reads_or_writes() -> N
                 "SELECT set_config('aqlyra.tenant_user_id', "
                 "'test-tenant-one', true)"
             ))
-            for table in ("users", "conversations", "messages", "memories", "projects", "agent_runs", "agent_steps", "agent_daily_usage"):
+            for table in _SCOPED_TABLES:
                 assert connection.execute(
                     text("SELECT count(*) FROM public." + table)
                 ).scalar_one() == 1
@@ -158,6 +218,14 @@ def test_tenant_rls_denies_missing_context_and_cross_user_reads_or_writes() -> N
             for name, statement in (
                 ("project", "UPDATE public.conversations SET project_id = 'project-test-tenant-two' "
                             "WHERE id = 'conversation-test-tenant-one'"),
+                ("upload", "UPDATE public.cloud_upload_intents SET document_id = 'doc-test-tenant-two' "
+                           "WHERE id = 'intent-test-tenant-one'"),
+                ("chunk", "UPDATE public.document_chunks SET document_unit_id = 'unit-test-tenant-two' "
+                          "WHERE id = 'chunk-test-tenant-one'"),
+                ("memory", "UPDATE public.memories SET source_message_id = 'message-test-tenant-two' "
+                           "WHERE id = 'memory-test-tenant-one'"),
+                ("attachment", "UPDATE public.message_attachments SET document_id = 'doc-test-tenant-two' "
+                               "WHERE id = 'attachment-test-tenant-one'"),
                 ("agent", "UPDATE public.agent_steps SET run_id = 'run-test-tenant-two' "
                           "WHERE id = 'step-test-tenant-one'"),
             ):
@@ -172,6 +240,8 @@ def test_tenant_rls_denies_missing_context_and_cross_user_reads_or_writes() -> N
                 "SELECT set_config('aqlyra.tenant_user_id', "
                 "'test-tenant-two', true)"
             ))
+            for table in _SCOPED_TABLES:
+                assert connection.execute(text("SELECT count(*) FROM public." + table)).scalar_one() == 1
             assert connection.execute(text(
                 "SELECT id FROM public.conversations"
             )).scalar_one() == "conversation-test-tenant-two"

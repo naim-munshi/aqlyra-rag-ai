@@ -113,3 +113,9 @@ def test_rls_cannot_use_a_bypass_or_unknown_database_login(monkeypatch, privileg
         _install_scoped_tenant_role(session, None, session.connection_handle)
     # No role switch and, critically, no tenant GUC assignment.
     assert [call[0] for call in session.connection_handle.calls] == ["role_check"]
+
+
+def test_production_configuration_rejects_staged_rls():
+    candidate = settings.model_copy(update={"APP_ENV": "production", "TENANT_RLS_ENABLED": True})
+    with pytest.raises(ValueError, match="production activation is blocked"):
+        candidate.validate_provider_configuration()
