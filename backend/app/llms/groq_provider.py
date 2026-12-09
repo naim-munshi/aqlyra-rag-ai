@@ -6,6 +6,7 @@ coordination would require a shared store. No private prompts or token values
 are logged or retained.
 """
 from hashlib import sha256
+from math import ceil
 from threading import Lock
 from time import monotonic
 from typing import Any
@@ -72,21 +73,29 @@ class GroqLLMProvider(OpenAILLMProvider):
                 deadline = _cooldowns.get(key, 0.0)
         if now < deadline:
             raise LLMProviderRateLimitError(
-                "Groq rate limit cooldown active"
+                "Groq rate limit cooldown active",
+                retry_after_seconds=max(1, ceil(deadline - now)),
             )
 
-    def _record_cooldown(self) -> None:
-        deadline = monotonic() + _COOLDOWN_SECONDS
+    def check_available(self) -> None:
+        """Fail before expensive retrieval when this model is in cooldown."""
+        self._check_cooldown()
+
+    def _record_cooldown(self, retry_after_seconds: int | None = None) -> int:
+        delay = max(ceil(_COOLDOWN_SECONDS), retry_after_seconds or 0)
+        deadline = monotonic() + delay
         if self._cooldown_key is None:
-            self._local_deadline = deadline
-            return
+            self._local_deadline = max(self._local_deadline, deadline)
+            return max(1, ceil(self._local_deadline - monotonic()))
         with _cooldown_lock:
             # Retain only active fingerprints; never retain credentials.
             now = monotonic()
             expired = [key for key, until in _cooldowns.items() if until <= now]
             for key in expired:
                 _cooldowns.pop(key, None)
+            deadline = max(deadline, _cooldowns.get(self._cooldown_key, 0.0))
             _cooldowns[self._cooldown_key] = deadline
+            return max(1, ceil(deadline - monotonic()))
 
     def generate(self, *, instructions: str, input_text: str):
         self._check_cooldown()
@@ -94,8 +103,8 @@ class GroqLLMProvider(OpenAILLMProvider):
             return super().generate(
                 instructions=instructions, input_text=input_text,
             )
-        except LLMProviderRateLimitError:
-            self._record_cooldown()
+        except LLMProviderRateLimitError as exc:
+            exc.retry_after_seconds = self._record_cooldown(exc.retry_after_seconds)
             raise
 
     def stream(self, *, instructions: str, input_text: str):
@@ -104,6 +113,6 @@ class GroqLLMProvider(OpenAILLMProvider):
             yield from super().stream(
                 instructions=instructions, input_text=input_text,
             )
-        except LLMProviderRateLimitError:
-            self._record_cooldown()
+        except LLMProviderRateLimitError as exc:
+            exc.retry_after_seconds = self._record_cooldown(exc.retry_after_seconds)
             raise

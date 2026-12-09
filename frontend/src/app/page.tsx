@@ -1,5 +1,6 @@
 import type { Metadata } from "next";
 
+import { GuestChat } from "@/components/guest/guest-chat";
 import { PublicHomePage } from "@/components/marketing/public-home";
 import { ResponsiveWorkspaceShell } from "@/components/workspace/responsive-workspace-shell";
 import { SessionServiceUnavailable } from "@/components/status/session-service-unavailable";
@@ -112,8 +113,9 @@ export default async function Home() {
   }
 
   if (!user) {
-    // Anonymous visitors see the real product landing page.
-    // Private workspace content still requires a verified session.
+    if (process.env.NEXT_PUBLIC_AQLYRA_GUEST_ENABLED === "true") {
+      return <GuestChat />;
+    }
     return <PublicHomePage />;
   }
 

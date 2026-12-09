@@ -8,13 +8,31 @@ This deployment is **local to your computer only** and is not safe to
 publish through Tailscale Funnel, Cloudflare Tunnel, port-forwarding,
 or an Internet-facing reverse proxy.
 
-## Start with one command
+## Use the merged `main` release
+
+PR #36 has been merged into `main`; Study Abroad is retained. Use the
+current default branch for new Mac acceptance runs. The historical
+`release/core-without-study-abroad-20261027` branch is still the source
+for the existing Render services, but it is not the current full-stack
+development baseline.
+
+In the existing checkout, first inspect local changes. If `git status --short`
+shows edits you need, stop and preserve them before switching branches.
 
 ```bash
 cd ~/aqlyra-rag-ai
+git status --short
+git fetch origin
+git switch main
 git pull --ff-only origin main
+git rev-parse HEAD
 bash scripts/ops/mac_local_up.sh
 ```
+
+The latest verified main release at the time of this update is
+`ae75660987c82763fcb1dbf57d98ab50d69009e2`. Re-check `git rev-parse HEAD`
+after pulling rather than pinning future local runs to this SHA. Running
+this local stack does not merge or deploy anything.
 
 If the repository does not exist yet:
 
@@ -45,6 +63,51 @@ The script:
 No database or upload volume is wiped, and no paid cloud resource is
 created. Existing non-placeholder configuration and credentials stay
 unchanged.
+
+## Local acceptance checklist
+
+Use synthetic data only. The local launcher starts a real app/database stack,
+but it does not create a public HTTPS deployment and does not replace the
+GitHub Actions security/E2E checks.
+
+1. Register test account A, retrieve its six-digit code from Mailpit, verify,
+   and sign in.
+2. Upload a small synthetic Markdown or PDF file in A's workspace and wait
+   until processing completes. Confirm A can see the document and its content.
+3. Sign out. Register a separate test account B using a different synthetic
+   email address, verify through Mailpit, and sign in. Confirm B sees no
+   documents, conversations or Study Abroad cases belonging to A.
+4. Sign back in as A and verify the Study Abroad workspace remains available.
+   Use only synthetic case details; do not enter passport data or real
+   application records.
+5. Check backend readiness and the frontend login page again after a restart.
+
+The exact-head GitHub Actions **Native ARM64 Full-stack Predeploy** workflow
+also runs automated two-account HTTP checks against disposable PostgreSQL /
+pgvector and Redis. PR #247's exact-head CI passed 13/13, including native ARM64 full-stack
+acceptance. That is an automated Linux ARM64/container acceptance run, not a
+manual test on this physical Mac. This local checklist remains to be completed
+on the Mac before claiming Mac-specific acceptance. The workflow uses deterministic CI providers and does not prove
+live HTTPS, real SMTP/Google OAuth, real-model quality, voice-provider behavior,
+or offsite backup recovery.
+
+To inspect the running local stack without deleting volumes:
+
+```bash
+docker compose --env-file backend/.env -f docker-compose.yml \\
+  -f docker-compose.mac-local.yml --profile production ps
+```
+
+To stop containers while retaining the database and uploads, use:
+
+```bash
+docker compose --env-file backend/.env -f docker-compose.yml \\
+  -f docker-compose.mac-local.yml --profile production stop
+```
+
+Do not use `down -v` or prune volumes. No Cloudflare/Quick Tunnel is enabled
+by this procedure; keep the app loopback-only until a separate public HTTPS
+staging design and its authentication controls are reviewed.
 
 ## Open the real software
 
@@ -111,16 +174,18 @@ Never run `docker compose down -v`, `docker volume prune`,
 or `docker system prune --volumes` to troubleshoot; those can
 destroy the database or uploads.
 
-## Public hosting is a different release gate
+## Public production is separate from this local stack
 
-Your `aqlyrax.vercel.app` frontend is **not connected** to this local
-FastAPI instance. It remains the labelled demo until there is
-a hardened, authenticated HTTPS backend with a reachable database,
-persistent private uploads, rate limits, real SMTP and provider
-credentials. Do not expose the local test Mailpit inbox, Docker DB
-ports, or deterministic fake model mode to the Internet.
+The public deployment is separate: the Vercel frontend
+`aqlyra-ai.vercel.app` and Render API
+`aqlyra-api-free-launch.onrender.com` are independently deployed services.
+This local Compose stack does **not** connect to or update those services.
+Public health/readiness checks passing do not prove durable upload storage,
+off-site backup recovery, real SMTP/OAuth acceptance, or provider-backed
+AI quality. The live API currently reports local storage writes disabled
+and artifact storage as ephemeral-test-only.
 
-The next release step after successfully testing local registration,
-login, upload and retrieval is a separate production-grade Mac hosting
-profile or a verified Always Free cloud VM. Consult
-[STAGING.md](STAGING.md) for full acceptance criteria.
+Do not expose the local test Mailpit inbox, Docker DB ports, or deterministic
+fake model mode to the Internet. Do not treat running this local profile as
+a production deploy. For public-host changes, use the separately reviewed
+staging and deployment procedures in [STAGING.md](STAGING.md).

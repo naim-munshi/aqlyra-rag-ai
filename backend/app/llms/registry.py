@@ -169,11 +169,24 @@ def create_latency_bounded_web_provider() -> LLMProvider:
 
 
 def create_bounded_web_fallback_provider() -> LLMProvider | None:
-    """Alternate Groq model for *public* research only, never chat or RAG.
+    """Select a single opted-in alternate for public research, with no SDK retries."""
+    if (
+        settings.LLM_PROVIDER == "groq"
+        and settings.CLOUDFLARE_LLM_FALLBACK_ENABLED
+        and settings.WEB_RESEARCH_CLOUDFLARE_FALLBACK_ENABLED
+    ):
+        from app.llms.cloudflare_fallback import CloudflareTextProvider
 
-    One request, no SDK retries. A disabled/missing/same-model fallback
-    returns None so callers can present a transparent, sourced degradation.
-    """
+        return CloudflareTextProvider(
+            account_id=settings.CLOUDFLARE_ACCOUNT_ID,
+            api_token=settings.CLOUDFLARE_AI_API_TOKEN,
+            max_output_tokens=min(settings.LLM_MAX_OUTPUT_TOKENS, 700),
+            timeout_seconds=min(
+                settings.LLM_TIMEOUT_SECONDS,
+                settings.WEB_RESEARCH_LLM_TIMEOUT_SECONDS,
+            ),
+        )
+
     if (
         settings.LLM_PROVIDER != "groq"
         or not settings.WEB_RESEARCH_GROQ_FALLBACK_ENABLED

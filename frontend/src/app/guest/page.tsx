@@ -4,8 +4,8 @@ import { redirect } from "next/navigation";
 import { GuestChat } from "@/components/guest/guest-chat";
 
 export const metadata: Metadata = {
-  title: "Guest Chat | Aqlyra",
-  description: "Try limited Aqlyra AI chat without signing in.",
+  title: "Chat | Aqlyra",
+  description: "Ask Aqlyra a question without signing in.",
   robots: { index: false, follow: false },
 };
 

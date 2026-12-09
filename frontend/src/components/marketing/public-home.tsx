@@ -2,6 +2,9 @@ import Link from "next/link";
 
 import { AqlyraLogo } from "@/components/brand/aqlyra-logo";
 
+const repositoryUrl = "https://github.com/naim-munshi/aqlyra-rag-ai";
+const syntheticPolicyUrl = `${repositoryUrl}/blob/3272176a5213e9a3f15a6332f5b7879b8f614a09/demo/fixtures/synthetic_support_policy.txt`;
+
 const features = [
   {
     label: "01",
@@ -48,9 +51,23 @@ const structuredData = {
       url: "https://aqlyra-ai.vercel.app/",
       applicationCategory: "BusinessApplication",
       operatingSystem: "Web",
-      sameAs: "https://github.com/naim-munshi/aqlyra-rag-ai",
+      sameAs: repositoryUrl,
+      creator: { "@id": "https://aqlyra-ai.vercel.app/about#founder" },
       description:
         "Aqlyra AI document RAG workspace with private knowledge retrieval, source citations, AI chat and supported research tools.",
+    },
+    {
+      "@type": "Person",
+      "@id": "https://aqlyra-ai.vercel.app/about#founder",
+      name: "Md Naim",
+      jobTitle: "Founder and developer of Aqlyra AI",
+      url: "https://github.com/naim-munshi",
+      sameAs: [
+        "https://github.com/naim-munshi",
+        "https://www.linkedin.com/in/md-naim-166111214/",
+      ],
+      description: "Md Naim is the founder and developer of Aqlyra AI.",
+      mainEntityOfPage: "https://aqlyra-ai.vercel.app/about",
     },
   ],
 };
@@ -83,15 +100,16 @@ export function PublicHomePage() {
           <div aria-hidden="true" className="pointer-events-none absolute -right-48 top-12 h-96 w-96 rounded-full bg-[var(--aq-blue)] opacity-[0.08] blur-3xl" />
           <div className="relative max-w-3xl">
             <p className="inline-block rounded-full border border-[var(--aq-border)] bg-[var(--aq-panel)] px-4 py-2 text-xs font-semibold uppercase tracking-[0.18em] text-[var(--aq-cyan)]">
-              AI chat · Private knowledge · Grounded research
+              Private document Q&A · Source references
             </p>
             <h1 id="aqlyra-home-heading" className="mt-7 text-4xl font-bold leading-tight tracking-tight sm:text-6xl">
-              Aqlyra AI — <span className="text-[var(--aq-blue)]">think, search and explore</span> in one workspace.
+              Ask your documents. <span className="text-[var(--aq-blue)]">Check the source.</span>
             </h1>
             <p className="mt-7 max-w-2xl text-base leading-8 text-[var(--aq-muted)] sm:text-lg">
-              Aqlyra brings AI conversation together with private document search,
-              source-grounded answers and research tools. Ask questions, inspect
-              references and keep your knowledge organized.
+              Aqlyra helps students and researchers find answers in their notes,
+              papers and study materials without rereading every file. Ask a
+              question about selected documents and follow the citation back to
+              the passage it came from.
             </p>
             <div className="mt-9 flex flex-wrap items-center gap-3">
               <Link href="/login" className="rounded-xl bg-[var(--aq-blue)] px-6 py-3.5 text-sm font-semibold text-white transition hover:opacity-90">
@@ -100,12 +118,30 @@ export function PublicHomePage() {
               <Link href="/register" className="rounded-xl border border-[var(--aq-border)] bg-[var(--aq-panel)] px-6 py-3.5 text-sm font-semibold hover:border-[var(--aq-blue)]">
                 Create an account
               </Link>
+              <a href={repositoryUrl} className="rounded-xl px-3 py-3.5 text-sm font-semibold text-[var(--aq-muted)] hover:text-[var(--aq-text)] hover:underline">
+                View source on GitHub
+              </a>
             </div>
             <p className="mt-4 text-xs leading-6 text-[var(--aq-muted)]">
               Features requiring external providers depend on service availability.
               Protected workspace features require an account.
             </p>
           </div>
+        </section>
+
+        <section aria-labelledby="founder-heading" className="border-t border-[var(--aq-border)] py-12">
+          <p className="text-xs font-semibold uppercase tracking-[0.2em] text-[var(--aq-cyan)]">Founder</p>
+          <h2 id="founder-heading" className="mt-3 text-2xl font-bold sm:text-3xl">
+            Aqlyra AI is founded and developed by Md Naim
+          </h2>
+          <p className="mt-4 max-w-3xl text-sm leading-8 text-[var(--aq-muted)]">
+            Md Naim builds Aqlyra as an AI knowledge workspace for document
+            retrieval, source-grounded answers and research. Read the product
+            background and connect with the founder.
+          </p>
+          <Link href="/about" className="mt-5 inline-block text-sm font-semibold text-[var(--aq-blue)] hover:underline">
+            About Aqlyra and its founder
+          </Link>
         </section>
 
         <section aria-labelledby="features-heading" className="border-t border-[var(--aq-border)] py-16">
@@ -134,6 +170,19 @@ export function PublicHomePage() {
               unavailable, it can decline to answer. AI-generated results are not
               guaranteed correct; verify important facts against original sources.
             </p>
+            <aside aria-labelledby="worked-example-heading" className="mt-6 rounded-2xl border border-[var(--aq-border)] bg-[var(--aq-panel)] p-5">
+              <p className="text-xs font-semibold uppercase tracking-[0.16em] text-[var(--aq-cyan)]">Synthetic example · Not live output</p>
+              <h3 id="worked-example-heading" className="mt-2 text-base font-semibold">What are the support hours?</h3>
+              <blockquote className="mt-3 border-l-2 border-[var(--aq-blue)] pl-3 text-sm leading-6 text-[var(--aq-muted)]">
+                Support hours: Monday through Friday, 09:00–17:00 Japan Standard Time (JST).
+              </blockquote>
+              <a href={syntheticPolicyUrl} className="mt-3 inline-block text-sm font-semibold text-[var(--aq-blue)] hover:underline">
+                Read the source document
+              </a>
+              <p className="mt-3 text-xs leading-5 text-[var(--aq-muted)]">
+                The same document does not define a refund deadline. A grounded answer should say that instead of inventing one.
+              </p>
+            </aside>
             <Link href="/how-it-works" className="mt-6 inline-block text-sm font-semibold text-[var(--aq-blue)] hover:underline">
               How Aqlyra RAG works
             </Link>

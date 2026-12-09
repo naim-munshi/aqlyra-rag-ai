@@ -34,6 +34,28 @@ def _configure(monkeypatch):
     monkeypatch.setattr(voice, "_dispatch_voice_agent", lambda **_: None)
 
 
+def test_voice_turn_handling_policy_is_dependency_free_and_allows_vad_barge_in():
+    from app.voice.turn_handling import voice_turn_handling_options
+
+    options = voice_turn_handling_options()
+    assert options == {
+        "turn_detection": "vad",
+        "interruption": {
+            "enabled": True,
+            "mode": "vad",
+            "min_duration": 0.3,
+            "min_words": 1,
+            "false_interruption_timeout": 1.5,
+            "resume_false_interruption": True,
+        },
+        "preemptive_generation": {
+            "enabled": False,
+        },
+    }
+    # This regression test intentionally imports no livekit.agents module;
+    # that runtime package is installed only in the separate voice worker.
+
+
 def _jwt_claims(token: str) -> dict:
     parts = token.split(".")
     assert len(parts) == 3

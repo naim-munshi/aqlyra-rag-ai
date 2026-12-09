@@ -1,0 +1,541 @@
+{
+  "encoder": {
+    "model": "bekko-static-multilingual-int8-mrl384-v1",
+    "revision": "c18167b8f244c1bc6de21ce9b710bac8a29c4615"
+  },
+  "translation": {
+    "model": "onnx-community/opus-mt-ja-en",
+    "revision": "05470cd69b62aa32e3ee64ccfd41279789ee4b1e"
+  },
+  "fixture_sha256": {
+    "ja_mixed_corpus.tsv": "fd66561928f2a059281d17a90c8369be7a3fbaccd90093c46b5eeca440fe4c99",
+    "ja-mixed-corpus-20261206.json": "aeff2d57fab7c82361cf063f90fe438e465a2b96a00b007f9971c6f26db9378e",
+    "ja_machine_translations.json": "529f56c0a8bf9b9bdec4577e9dd91292604d5aae1ef47f19444c3140809e9d81"
+  },
+  "english_corpus_sha256": {
+    "continuity_plan.md": "ba996d65e73a35ba0063cb6123ba6723d6c67a03c8069d956e3bcd462bfdf303",
+    "data_governance.md": "6c478bd945b0d74f202111ad646f0e3c49f13de96d3727e2962e538f182f8d2d",
+    "deployment_guide.md": "bc516d3aa8fdeeda36676148eb2ad7162315de50746399d68a788b76114de173",
+    "finance_controls.md": "08d18eb3ff72da10b9b743a009016a4596623966775bc634f3a150d32dd242d0",
+    "operations_policy.md": "19d0ff42417b1520e6cc4c93cbf82664fada7e05036c7066d89c98140e6e114b",
+    "platform_handbook.md": "27703101efe8be3496568c79443d9f180b1220a7209d26ac574e87a3cccde2b4",
+    "privacy_standard.md": "56f4d1a9e272e3ea3b7e75ae089d7f3a62e3db6e4020a93660340283cc11366c",
+    "research_notes.md": "b0470fc43bb1d5fdb5619593adfcaecbfc89be1e9c1b933618abb8151cf52184",
+    "security_policy.md": "c10453f6780d7af2442766452b49a8ee7f2690da4ce068382e4ab67105afc3f5",
+    "support_manual.md": "a29f869b8505f0ebade7e685f3d236200e707b04b5f71c3fc626a7210c11450d"
+  },
+  "english_corpus": {
+    "hits_over_queries_at_k": {
+      "original": {
+        "all": {
+          "1": [
+            7,
+            20
+          ],
+          "3": [
+            11,
+            20
+          ],
+          "5": [
+            13,
+            20
+          ]
+        },
+        "en": {
+          "1": [
+            7,
+            20
+          ],
+          "3": [
+            11,
+            20
+          ],
+          "5": [
+            13,
+            20
+          ]
+        }
+      },
+      "translate_only": {
+        "all": {
+          "1": [
+            12,
+            20
+          ],
+          "3": [
+            13,
+            20
+          ],
+          "5": [
+            17,
+            20
+          ]
+        },
+        "en": {
+          "1": [
+            12,
+            20
+          ],
+          "3": [
+            13,
+            20
+          ],
+          "5": [
+            17,
+            20
+          ]
+        }
+      },
+      "english_slots_only": {
+        "all": {
+          "1": [
+            12,
+            20
+          ],
+          "3": [
+            13,
+            20
+          ],
+          "5": [
+            17,
+            20
+          ]
+        },
+        "en": {
+          "1": [
+            12,
+            20
+          ],
+          "3": [
+            13,
+            20
+          ],
+          "5": [
+            17,
+            20
+          ]
+        }
+      }
+    },
+    "per_query": [
+      {
+        "query_id": "security-review-month",
+        "gold_source_language": "en",
+        "original": 1,
+        "translate_only": 1,
+        "english_slots_only": 1
+      },
+      {
+        "query_id": "security-emergency-code",
+        "gold_source_language": "en",
+        "original": 10,
+        "translate_only": 2,
+        "english_slots_only": 2
+      },
+      {
+        "query_id": "incident-retention",
+        "gold_source_language": "en",
+        "original": 2,
+        "translate_only": 25,
+        "english_slots_only": 25
+      },
+      {
+        "query_id": "sev1-acknowledgement",
+        "gold_source_language": "en",
+        "original": 3,
+        "translate_only": 1,
+        "english_slots_only": 1
+      },
+      {
+        "query_id": "vector-backup-time",
+        "gold_source_language": "en",
+        "original": 30,
+        "translate_only": 1,
+        "english_slots_only": 1
+      },
+      {
+        "query_id": "retrieval-cache-ttl",
+        "gold_source_language": "en",
+        "original": 1,
+        "translate_only": 1,
+        "english_slots_only": 1
+      },
+      {
+        "query_id": "orbit-sample-count",
+        "gold_source_language": "en",
+        "original": 1,
+        "translate_only": 1,
+        "english_slots_only": 1
+      },
+      {
+        "query_id": "validation-split",
+        "gold_source_language": "en",
+        "original": 17,
+        "translate_only": 5,
+        "english_slots_only": 5
+      },
+      {
+        "query_id": "p1-escalation",
+        "gold_source_language": "en",
+        "original": 1,
+        "translate_only": 1,
+        "english_slots_only": 1
+      },
+      {
+        "query_id": "recovery-signals",
+        "gold_source_language": "en",
+        "original": 1,
+        "translate_only": 1,
+        "english_slots_only": 1
+      },
+      {
+        "query_id": "export-deadline",
+        "gold_source_language": "en",
+        "original": 6,
+        "translate_only": 4,
+        "english_slots_only": 4
+      },
+      {
+        "query_id": "audit-log-retention",
+        "gold_source_language": "en",
+        "original": 2,
+        "translate_only": 1,
+        "english_slots_only": 1
+      },
+      {
+        "query_id": "canary-traffic",
+        "gold_source_language": "en",
+        "original": 3,
+        "translate_only": 1,
+        "english_slots_only": 1
+      },
+      {
+        "query_id": "rollback-threshold",
+        "gold_source_language": "en",
+        "original": 5,
+        "translate_only": 11,
+        "english_slots_only": 11
+      },
+      {
+        "query_id": "invoice-approval",
+        "gold_source_language": "en",
+        "original": 13,
+        "translate_only": 1,
+        "english_slots_only": 1
+      },
+      {
+        "query_id": "monthly-close-lock",
+        "gold_source_language": "en",
+        "original": 21,
+        "translate_only": 4,
+        "english_slots_only": 4
+      },
+      {
+        "query_id": "dataset-registry-label",
+        "gold_source_language": "en",
+        "original": 1,
+        "translate_only": 1,
+        "english_slots_only": 1
+      },
+      {
+        "query_id": "telemetry-retention",
+        "gold_source_language": "en",
+        "original": 1,
+        "translate_only": 1,
+        "english_slots_only": 1
+      },
+      {
+        "query_id": "recovery-time-objective",
+        "gold_source_language": "en",
+        "original": 14,
+        "translate_only": 9,
+        "english_slots_only": 9
+      },
+      {
+        "query_id": "failover-schedule",
+        "gold_source_language": "en",
+        "original": 5,
+        "translate_only": 5,
+        "english_slots_only": 5
+      }
+    ]
+  },
+  "mixed_corpus": {
+    "hits_over_queries_at_k": {
+      "original": {
+        "all": {
+          "1": [
+            15,
+            20
+          ],
+          "3": [
+            19,
+            20
+          ],
+          "5": [
+            20,
+            20
+          ]
+        },
+        "en": {
+          "1": [
+            6,
+            10
+          ],
+          "3": [
+            9,
+            10
+          ],
+          "5": [
+            10,
+            10
+          ]
+        },
+        "ja": {
+          "1": [
+            9,
+            10
+          ],
+          "3": [
+            10,
+            10
+          ],
+          "5": [
+            10,
+            10
+          ]
+        }
+      },
+      "translate_only": {
+        "all": {
+          "1": [
+            15,
+            20
+          ],
+          "3": [
+            20,
+            20
+          ],
+          "5": [
+            20,
+            20
+          ]
+        },
+        "en": {
+          "1": [
+            10,
+            10
+          ],
+          "3": [
+            10,
+            10
+          ],
+          "5": [
+            10,
+            10
+          ]
+        },
+        "ja": {
+          "1": [
+            5,
+            10
+          ],
+          "3": [
+            10,
+            10
+          ],
+          "5": [
+            10,
+            10
+          ]
+        }
+      },
+      "english_slots_only": {
+        "all": {
+          "1": [
+            15,
+            20
+          ],
+          "3": [
+            20,
+            20
+          ],
+          "5": [
+            20,
+            20
+          ]
+        },
+        "en": {
+          "1": [
+            6,
+            10
+          ],
+          "3": [
+            10,
+            10
+          ],
+          "5": [
+            10,
+            10
+          ]
+        },
+        "ja": {
+          "1": [
+            9,
+            10
+          ],
+          "3": [
+            10,
+            10
+          ],
+          "5": [
+            10,
+            10
+          ]
+        }
+      }
+    },
+    "per_query": [
+      {
+        "query_id": "mixed-01",
+        "gold_source_language": "ja",
+        "original": 1,
+        "translate_only": 1,
+        "english_slots_only": 1
+      },
+      {
+        "query_id": "mixed-02",
+        "gold_source_language": "en",
+        "original": 4,
+        "translate_only": 1,
+        "english_slots_only": 2
+      },
+      {
+        "query_id": "mixed-03",
+        "gold_source_language": "ja",
+        "original": 1,
+        "translate_only": 2,
+        "english_slots_only": 1
+      },
+      {
+        "query_id": "mixed-04",
+        "gold_source_language": "en",
+        "original": 1,
+        "translate_only": 1,
+        "english_slots_only": 1
+      },
+      {
+        "query_id": "mixed-05",
+        "gold_source_language": "ja",
+        "original": 1,
+        "translate_only": 2,
+        "english_slots_only": 1
+      },
+      {
+        "query_id": "mixed-06",
+        "gold_source_language": "en",
+        "original": 1,
+        "translate_only": 1,
+        "english_slots_only": 1
+      },
+      {
+        "query_id": "mixed-07",
+        "gold_source_language": "ja",
+        "original": 1,
+        "translate_only": 2,
+        "english_slots_only": 1
+      },
+      {
+        "query_id": "mixed-08",
+        "gold_source_language": "en",
+        "original": 2,
+        "translate_only": 1,
+        "english_slots_only": 2
+      },
+      {
+        "query_id": "mixed-09",
+        "gold_source_language": "ja",
+        "original": 1,
+        "translate_only": 1,
+        "english_slots_only": 1
+      },
+      {
+        "query_id": "mixed-10",
+        "gold_source_language": "en",
+        "original": 1,
+        "translate_only": 1,
+        "english_slots_only": 1
+      },
+      {
+        "query_id": "mixed-11",
+        "gold_source_language": "ja",
+        "original": 1,
+        "translate_only": 1,
+        "english_slots_only": 1
+      },
+      {
+        "query_id": "mixed-12",
+        "gold_source_language": "en",
+        "original": 3,
+        "translate_only": 1,
+        "english_slots_only": 3
+      },
+      {
+        "query_id": "mixed-13",
+        "gold_source_language": "ja",
+        "original": 1,
+        "translate_only": 1,
+        "english_slots_only": 1
+      },
+      {
+        "query_id": "mixed-14",
+        "gold_source_language": "en",
+        "original": 1,
+        "translate_only": 1,
+        "english_slots_only": 1
+      },
+      {
+        "query_id": "mixed-15",
+        "gold_source_language": "ja",
+        "original": 2,
+        "translate_only": 2,
+        "english_slots_only": 2
+      },
+      {
+        "query_id": "mixed-16",
+        "gold_source_language": "en",
+        "original": 1,
+        "translate_only": 1,
+        "english_slots_only": 1
+      },
+      {
+        "query_id": "mixed-17",
+        "gold_source_language": "ja",
+        "original": 1,
+        "translate_only": 1,
+        "english_slots_only": 1
+      },
+      {
+        "query_id": "mixed-18",
+        "gold_source_language": "en",
+        "original": 3,
+        "translate_only": 1,
+        "english_slots_only": 2
+      },
+      {
+        "query_id": "mixed-19",
+        "gold_source_language": "ja",
+        "original": 1,
+        "translate_only": 2,
+        "english_slots_only": 1
+      },
+      {
+        "query_id": "mixed-20",
+        "gold_source_language": "en",
+        "original": 1,
+        "translate_only": 1,
+        "english_slots_only": 1
+      }
+    ]
+  }
+}
