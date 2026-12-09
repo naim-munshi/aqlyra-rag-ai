@@ -87,6 +87,8 @@ class Settings(BaseSettings):
 
     # Database
     DATABASE_URL: str
+    # Staging experiment only. Production requires separate runtime/auth/worker roles.
+    TENANT_RLS_ENABLED: bool = False
     DATABASE_POOL_SIZE: int = Field(default=5, ge=1, le=32)
     DATABASE_MAX_OVERFLOW: int = Field(default=10, ge=0, le=32)
     DATABASE_POOL_TIMEOUT_SECONDS: float = Field(default=30, gt=0, le=60)
@@ -625,6 +627,9 @@ class Settings(BaseSettings):
     def validate_provider_configuration(
         self,
     ) -> Self:
+        if self.TENANT_RLS_ENABLED and self.APP_ENV.strip().lower() == "production":
+            raise ValueError("Tenant RLS is staged only; production activation is blocked")
+
         # Only disposable local SMTP sinks may use plain SMTP.
         # Production always requires an encrypted SMTP transport.
         if (

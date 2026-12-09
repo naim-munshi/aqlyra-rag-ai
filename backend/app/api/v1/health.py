@@ -190,6 +190,22 @@ def readiness():
             if not core_schema_ready:
                 raise RuntimeError("Aqlyra core schema/pgvector is unavailable")
 
+        if settings.TENANT_RLS_ENABLED:
+            check_stage = "tenant_rls_policy"
+            # Exact table set, role and absence of extra permissive policies.
+            active = db.execute(text(
+                "SELECT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'aqlyra_tenant_runtime' "
+                "AND NOT rolbypassrls AND NOT rolsuper AND NOT rolcanlogin) "
+                "AND (SELECT count(*) FROM pg_policies WHERE schemaname = 'public' "
+                "AND policyname = 'aqlyra_tenant_scope' AND tablename IN ('users', 'documents', 'conversations', 'projects', 'memories', 'cloud_upload_intents', 'study_cases', 'document_units', 'document_chunks', 'embedding_records', 'memory_embeddings', 'messages', 'conversation_documents', 'message_attachments', 'study_case_documents', 'study_research_reports', 'study_universities', 'agent_runs', 'agent_steps', 'agent_daily_usage')) = 20 "
+                "AND (SELECT count(*) FROM pg_policies WHERE schemaname = 'public' "
+                "AND tablename IN ('users', 'documents', 'conversations', 'projects', 'memories', 'cloud_upload_intents', 'study_cases', 'document_units', 'document_chunks', 'embedding_records', 'memory_embeddings', 'messages', 'conversation_documents', 'message_attachments', 'study_case_documents', 'study_research_reports', 'study_universities', 'agent_runs', 'agent_steps', 'agent_daily_usage')) = 20 "
+                "AND (SELECT count(*) FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace "
+                "WHERE n.nspname = 'public' AND c.relrowsecurity AND c.relname IN ('users', 'documents', 'conversations', 'projects', 'memories', 'cloud_upload_intents', 'study_cases', 'document_units', 'document_chunks', 'embedding_records', 'memory_embeddings', 'messages', 'conversation_documents', 'message_attachments', 'study_case_documents', 'study_research_reports', 'study_universities', 'agent_runs', 'agent_steps', 'agent_daily_usage')) = 20"
+            )).scalar_one()
+            if not active:
+                raise RuntimeError("Staged tenant RLS prerequisites are not installed")
+
         # A writable ephemeral Render disk is NOT proof of file durability.
         # Do not report private uploads as ready when production refuses them.
         upload_storage_status = "writes_disabled"
