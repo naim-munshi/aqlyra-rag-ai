@@ -1,419 +1,65 @@
 # Aqlyra AI
 
-**Production status reviewed: 23 November 2026 (JST) · Deployed engineering beta, not enterprise-production certified**
+Private-document Q&A that shows its sources and declines to answer when the evidence is insufficient.
 
-Aqlyra is a full-stack AI application for general conversations and private-document Knowledge RAG. The public website is a real deployed application; the public scripted portfolio preview has been retired.
+[Live app](https://aqlyra-ai.vercel.app/) · [Architecture](docs/ARCHITECTURE.md) · [Run locally](docs/SETUP.md) · [Evaluation evidence](https://github.com/naim-munshi/aqlyra-rag-ai/pull/265) · [License](LICENSE)
 
-## Current deployment topology
+## 1. Problem
 
-- **Frontend:** Vercel production project `aqlyra`, [aqlyra-ai.vercel.app](https://aqlyra-ai.vercel.app), READY at commit `e2c15a9` from `fix/center-empty-chat-composer-20261102`. The former `/demo` route now requires sign-in.
-- **Core API:** Render service `aqlyra-api-free-launch`, deployment LIVE at `1f8bbc8`, from `release/core-without-study-abroad-20261027`.
-- **Semantic worker:** Render service `aqlyra-semantic-worker`, deployment LIVE at `28542fe`, from the backend release branch. This is the embedding worker, not the LiveKit voice agent.
-- **Release separation:** Vercel and Render use different source branches. The default `main` branch is a historical ancestor, not the branch currently deployed to either provider.
+Searching a document is not the same as answering from it. An AI assistant can return a fluent answer to a question the documents never resolved, or search the wrong collection. Aqlyra separates **Converse** (general chat) from **Knowledge** (Q&A over selected, account-scoped documents). Knowledge attaches source references, checks claims against the evidence, and can refuse an answer rather than invent supporting text. [RAG pipeline and trade-offs](docs/RAG_PIPELINE.md).
 
-Render's latest reviewed startup logs show the API process starting, a successful root request, a successful API-side LiveKit credential probe, and the semantic worker's `/health` request returning 200. Both Render services currently have no configured health-check path; the earlier intermittent 503 reports have not been conclusively explained. See the [current production-state report](docs/PRODUCTION_STATE_2026-11-23.md).
+## 2. Build
 
-## Knowledge retrieval: measured limitations
-
-The 10 November indexing audit recorded **1,035/1,035 eligible chunks** with matching 384D vectors; **7 answer-key chunks** were quarantined. This is index coverage, not answer accuracy.
-
-The deployed static multilingual 384D encoder's offline dense-retrieval Hit Rate@1 on 60 synthetic queries over 30 English-source chunks was **70% English / 35% Japanese / 60% Bengali**. Japanese retrieval is a known gap. A separate IBM Granite model run reported different results (85% / 70% / 45%) and is not a directly comparable A/B test. Neither evaluation measures live user-answer correctness.
-
-## Acceptance and security boundaries
-
-Aqlyra is not yet an enterprise-certified service. Independent two-account authentication and RAG E2E, real LiveKit room/audio acceptance, complete durable-storage lifecycle, encrypted off-site database/object restore, and production operations acceptance remain outstanding. Database RLS is staged but **not enabled in production**; company/organization-level multi-tenancy is not implemented. Browser Agent execution remains disabled.
-
-The active GitHub branch ruleset targets only `main`, not the two deployed release branches. The Render services have automatic deployment disabled. Do not merge the divergent release branches wholesale or treat successful CI/deployment as production acceptance.
-
-**Detailed evidence and remediation order:** [Production state — 23 November 2026](docs/PRODUCTION_STATE_2026-11-23.md).
-
----
-
-It has two main modes:
-
-- **Converse** is the general chat experience. It supports streaming replies, conversation history, memory, file attachments, image understanding, and voice integration.
-- **Knowledge** is the document-grounded mode. It searches the user's selected documents, retrieves relevant evidence, generates an answer with citations, checks whether the citations are valid, and refuses when the evidence is not strong enough.
-
-The project keeps the main AI stages separate so they can be tested and debugged independently: ingestion, retrieval, evidence selection, generation, citation validation, grounding, persistence, and operations.
-
-## Identity and sessions
-
-Aqlyra supports two verified sign-in paths:
-
-- Email/password registration sends a six-digit verification code before the account can receive an authenticated session. Codes expire after 10 minutes, allow at most five failed attempts, and cannot be resent more often than once per minute by default.
-- Google sign-in accepts a Google Identity Services credential only after the backend validates its audience, issuer, stable subject, email address, and Google's `email_verified` claim.
-
-Email verification codes are generated with a cryptographically secure random source. The database stores an HMAC digest rather than the plaintext code, and issuing a new code consumes any older active code for the same user.
-
-After either path succeeds, the backend issues the same application access token. The Next.js server stores that token in an HttpOnly, SameSite cookie and uses it for authenticated backend requests.
-
-## Core capabilities
-
-- Next.js 16, React 19, and TypeScript frontend
-- FastAPI backend
-- Verified email/password authentication with expiring six-digit codes
-- Google sign-in with backend ID-token verification
-- HS256 JWT sessions held in HttpOnly browser cookies, with same-origin mutation checks
-- User-scoped documents, conversations, and memory
-- PDF, DOCX, PPTX, XLSX, TXT, Markdown, and CSV ingestion
-- OCR for PNG, JPG, JPEG, and WEBP images
-- Production retrieval: compact static multilingual ONNX 384D encoder; IBM Granite is a separate offline evaluation model
-- PostgreSQL with pgvector
-- PostgreSQL full-text search
-- Hybrid dense + lexical retrieval
-- Reciprocal Rank Fusion (RRF)
-- `[S1]`-style source citations
-- Citation validation
-- Semantic grounding checks
-- Answer repair and safe refusal
-- Streaming chat
-- Conversation history
-- Mode-specific projects with automatic first-chat creation and first-turn titles
-- Personal memory
-- Turn-scoped attachments
-- Multimodal image understanding
-- LiveKit voice integration code (real room/audio call acceptance pending)
-- Redis-backed rate limiting for authentication, ingestion, retrieval, generation, and voice APIs
-- Structured JSON logs
-- Request IDs
-- Prometheus-compatible metrics
-- Health and readiness checks
-- Internal alerting
-- Backup/restore tooling (encrypted off-site database/object restore not yet verified)
-- Docker Compose deployment with non-root application containers
-- Caddy reverse proxy with HTTPS and request-body limits
-- GitHub Actions for tests, image builds, dependency audit, and startup checks
-
-## How the system is structured
+Next.js and TypeScript provide the UI and session layer. FastAPI orchestrates ingestion and answering, PostgreSQL/pgvector stores and searches indexed content, a 384-dimensional multilingual encoder provides dense vectors, and Redis handles rate limiting. Knowledge combines lexical and dense retrieval using reciprocal rank fusion (RRF). Citation format and semantic support are checked separately; the semantic verifier can make mistakes, so neither step is a guarantee of truth. [Architecture](docs/ARCHITECTURE.md) · [Grounding and latency protocol](docs/RAG_QUALITY_LATENCY_AB_20261116.md).
 
 ```mermaid
 flowchart LR
-    U[User] --> C[Caddy]
-    C --> F[Next.js]
-    F --> B[FastAPI]
-
-    B --> PG[(PostgreSQL + pgvector)]
-    B --> R[(Redis)]
-    B --> L[LLM Provider]
-    B --> E[Embedding Provider]
-
-    D[Documents / Images] --> P[Parsing + OCR]
-    P --> CH[Chunking]
-    CH --> E
-    E --> PG
-
-    Q[Knowledge Query] --> DR[Dense Retrieval]
-    Q --> LR[Lexical Retrieval]
-    DR --> RF[RRF]
-    LR --> RF
-    RF --> CTX[Evidence Context]
-    CTX --> L
-    L --> CV[Citation Validation]
-    CV --> GV[Grounding Check]
-    GV --> A[Answer]
+    U["Signed-in user"] --> UI["Next.js"]
+    UI --> API["FastAPI"]
+    API --> S["Account-owned document scope"]
+    S --> D["Dense retrieval: 384D encoder"]
+    S --> L["Lexical retrieval: full-text search"]
+    D --> R["Reciprocal rank fusion"]
+    L --> R
+    R --> G["Generate from selected evidence"]
+    G --> C["Check citations and semantic support"]
+    C -->|Supported| A["Answer with sources"]
+    C -->|Insufficient after allowed repair| N["Refuse"]
+    API --> I["Parse or OCR → chunk → embed"]
+    I --> P["PostgreSQL and pgvector"]
+    P --> D
+    P --> L
+    API --> Q["Redis rate limits"]
 ```
 
-## Converse
+Setup and maintenance: [macOS local stack](docs/MAC_LOCAL_SOFTWARE.md), [frontend development](frontend/README.md), [backend development](backend/README.md), [staging and release](docs/STAGING.md), [upstream historical README / commands](https://github.com/naim-munshi/aqlyra-rag-ai/blob/3272176a5213e9a3f15a6332f5b7879b8f614a09/README.md). Use GitHub [issues](https://github.com/naim-munshi/aqlyra-rag-ai/issues) for bug reports without including private documents or credentials.
 
-Converse is the general chat path.
+## 3. Evaluation
 
-It uses conversation history, saved memory, and any files attached to the current turn to build context for the model.
+**Offline, synthetic dense retrieval only.** Hit@1 is the share of questions for which the top result was the labeled passage. These runs do not measure hybrid retrieval, answer accuracy, citation correctness, or production traffic.
 
-It also supports image input and the voice worker.
+| Fixed corpus and query variant | Hit@1 |
+| --- | ---: |
+| English-source corpus, original Japanese queries | 7/20 (35%) |
+| Same queries and corpus, machine-translated Japanese → English | 12/20 (60%) |
+| Same corpus, existing labeled English reference (not machine translation) | 14/20 (70%) |
 
-Converse is intentionally more flexible than Knowledge mode because it is not limited to document evidence.
+A separate mixed corpus showed why aggregate accuracy is not enough. The original, translation-only, and rank-fusion variants each reached **15/20 (75%)** overall, but translation alone reduced Hit@1 on Japanese-source passages from **9/10 to 5/10**. Fusion recovered some of that loss (**8/10**). The decision: **do not translate every Japanese query by default**. Measure a language-aware approach in staging on held-out cases, including citations and end-to-end latency, before considering rollout.
 
-## Knowledge
+The evidence and runners are on [evaluation-only PR #265](https://github.com/naim-munshi/aqlyra-rag-ai/pull/265), not a production change. See the pinned [English-source protocol and raw results](https://github.com/naim-munshi/aqlyra-rag-ai/blob/01e994830f54593d755da79e8954cf507fb6e659/backend/evaluation/JA_TRANSLATION_AB.md) and [mixed-corpus breakdown and raw results](https://github.com/naim-munshi/aqlyra-rag-ai/blob/01e994830f54593d755da79e8954cf507fb6e659/backend/evaluation/JA_MIXED_CORPUS.md).
 
-Knowledge is the strict RAG path.
+## 4. Production & Security
 
-A Knowledge request goes through these steps:
+Aqlyra is a **deployed engineering beta**, not an enterprise security or uptime certification. The frontend runs on Vercel; the API and semantic worker run on Render. Check [current public readiness](https://aqlyra-ai.vercel.app/api/health) separately from GitHub source and [CI results](https://github.com/naim-munshi/aqlyra-rag-ai/actions). A passing probe is one observation, not an uptime or feature-acceptance claim.
 
-1. Check which documents the user is allowed to search.
-2. Run dense semantic retrieval.
-3. Run lexical full-text retrieval.
-4. Merge both rankings with RRF.
-5. Remove duplicates and build a bounded evidence set.
-6. Send the evidence to the LLM.
-7. Validate the returned citations.
-8. Check whether the cited evidence actually supports the claims.
-9. Repair the answer when possible.
-10. Refuse the answer when the evidence is not sufficient.
+Application controls include verified sign-in, HttpOnly session cookies, account ownership checks for private data, and Redis rate limits that fail closed when required. [Security tests](docs/SECURITY_TESTING.md) cover these boundaries and [release acceptance](docs/RELEASE_ACCEPTANCE.md) distinguishes local or CI checks from live checks. Database role separation and row-level security require staged rollout; independent off-site restore and full authenticated production acceptance should not be inferred from CI. Guest Chat and the new Web Research fallback are opt-in and require separate acceptance before enablement. [Rollout checklist](docs/AUDIT_REPAIR_ROLLOUT.md) · [Off-site recovery preparation](docs/OFFSITE_NEON_RECOVERY_PREPARATION.md).
 
-The point of keeping these stages separate is simple: if an answer is wrong, it is possible to tell whether the problem came from retrieval, evidence selection, generation, citation handling, or grounding.
+## 5. Cost & Logs
 
-## Retrieval and grounding
+The optional Research Agent Harness reserves an application-side cost estimate before running. Its owner-scoped trace reports provider/model, token usage, estimated cost basis, latency, and step outcomes. Estimates are not provider invoices or an account-wide billing limit; unreported usage and costs outside the tracked generation calls are not fully itemized. [Budget and trace design](docs/agent-harness.md).
 
-The current embedding model is:
+The backend emits request IDs, status and timing metrics, and numeric grounding-stage timing. These metrics help distinguish retrieval latency from generation and verification; published offline timings are not live p95 or time-to-first-token. [Observability and baseline](docs/PERFORMANCE_BASELINE.md) · [Grounding measurement protocol](docs/RAG_QUALITY_LATENCY_AB_20261116.md).
 
-```text
-ibm-granite/granite-embedding-97m-multilingual-r2
-```
+## Engineering collaboration
 
-Embedding dimension:
-
-```text
-384
-```
-
-The current configuration keeps query rewriting and the general LLM reranker disabled:
-
-```text
-RAG_QUERY_REWRITE_ENABLED=false
-RAG_RERANKER_ENABLED=false
-```
-
-Both pieces still exist in the architecture, but they are not part of the default path.
-
-## Security and isolation
-
-Aqlyra checks ownership before returning user data.
-
-That applies to:
-
-- documents;
-- document content;
-- conversations;
-- messages;
-- memory;
-- projects;
-- Knowledge document scopes.
-
-Other controls include:
-
-- verified email/password and Google identity paths;
-- expiring, attempt-limited email codes stored only as HMAC digests;
-- HttpOnly, SameSite session and verification cookies;
-- same-origin protection for state-changing frontend API requests;
-- JWT token-type separation for access and verification tickets;
-- upload validation, including Office archive expansion limits;
-- owner-only permissions on new uploaded documents;
-- filename sanitization;
-- production CORS validation;
-- production secret validation;
-- Redis-backed rate limiting;
-- fail-closed behavior when the required rate-limit backend is unavailable;
-- log redaction;
-- generic responses for unhandled errors;
-- disabled OpenAPI/docs in production;
-- localhost-only backend and database bindings in the intended deployment layout;
-- non-root application containers with reduced Linux privileges;
-- production dependency scanning and commit-pinned GitHub Actions.
-
-See [Security and Testing](docs/SECURITY_TESTING.md).
-
-## Observability
-
-Operational endpoints:
-
-```text
-GET /api/v1/health
-GET /api/v1/readiness
-GET /api/v1/metrics
-```
-
-The backend records structured JSON logs with request IDs and timing data.
-
-The metrics endpoint exposes request counts, status codes, latency histograms, unhandled exception counts, rate-limit rejections, and rate-limit backend failures.
-
-The alert worker checks readiness and metrics and can report firing and resolved states for service failures, 5xx spikes, latency spikes, unhandled exceptions, Redis failures, and unusual rate-limit activity.
-
-## Technology stack
-
-| Layer | Technology |
-|---|---|
-| Frontend | Next.js 16, React 19, TypeScript |
-| Backend | FastAPI, Python |
-| Validation | Pydantic |
-| ORM | SQLAlchemy |
-| Database | PostgreSQL |
-| Vector search | pgvector |
-| Lexical retrieval | PostgreSQL full-text search |
-| Rank fusion | Reciprocal Rank Fusion |
-| Migrations | Alembic |
-| Rate limiting | Redis |
-| Embeddings | IBM Granite multilingual via Hugging Face |
-| LLM adapters | Groq / OpenAI-compatible providers |
-| OCR | Tesseract / pytesseract |
-| Voice | LiveKit architecture |
-| Reverse proxy | Caddy |
-| Containers | Docker Compose |
-| Tests | pytest, FastAPI TestClient |
-| CI | GitHub Actions |
-
-## Repository structure
-
-```text
-aqlyra-rag-ai/
-├── backend/
-│   ├── alembic/
-│   │   └── versions/              # database migrations
-│   ├── app/
-│   │   ├── alerting/              # alert checks and webhook delivery
-│   │   ├── api/                   # FastAPI routes
-│   │   ├── auth/                  # authentication and JWT handling
-│   │   ├── chunking/              # document chunking
-│   │   ├── config/                # application settings
-│   │   ├── core/                  # logging, monitoring, rate limiting
-│   │   ├── database/              # database engine and sessions
-│   │   ├── embeddings/            # embedding providers
-│   │   ├── llms/                  # LLM provider adapters
-│   │   ├── middleware/            # request middleware
-│   │   ├── models/                # ORM models
-│   │   ├── parsers/               # document parsing
-│   │   ├── product_identity/      # product identity settings
-│   │   ├── query_rewriting/       # optional query rewrite layer
-│   │   ├── rag/                   # context, citations, grounding
-│   │   ├── reranking/             # optional reranking layer
-│   │   ├── retrieval/             # retrieval and rank fusion
-│   │   ├── schemas/               # request/response models
-│   │   ├── services/              # application services
-│   │   ├── voice/                 # voice worker
-│   │   └── main.py                # FastAPI entry point
-│   ├── evaluation/                # controlled retrieval benchmark
-│   ├── tests/
-│   ├── Dockerfile
-│   ├── Dockerfile.voice
-│   └── requirements.txt
-├── frontend/
-│   ├── src/
-│   │   ├── app/
-│   │   │   ├── api/
-│   │   │   ├── login/
-│   │   │   ├── register/
-│   │   │   ├── verify-email/
-│   │   │   └── page.tsx
-│   │   └── proxy.ts           # cross-origin API security
-│   ├── Dockerfile
-│   └── package.json
-├── docs/
-│   ├── ARCHITECTURE.md
-│   ├── RAG_PIPELINE.md
-│   ├── SECURITY_TESTING.md
-│   ├── SETUP.md
-│   └── STAGING.md
-├── scripts/
-│   └── ops/                      # preflight, smoke, backup, restore
-├── .github/workflows/            # CI and dependency audits
-├── Caddyfile
-├── docker-compose.yml
-├── LICENSE
-└── README.md
-```
-
-## Testing
-
-The `backend/evaluation/corpus/` Markdown files contain synthetic retrieval-test data, **not real operational policies**. The benchmark numbers in `backend/evaluation/BASELINE.md` are historical controlled measurements, not production semantic quality results.
-
-The repository currently contains 73 backend `test_*.py` modules. The last verified backend CI run reported **380 passing tests** ([GitHub Actions](https://github.com/naim-munshi/aqlyra-rag-ai/actions/runs/38172207407)); these are automated test results, not evidence of a live production deployment.
-
-The tests cover:
-
-- password authentication and unverified-login rejection;
-- email verification expiry, attempts, resend controls, and delivery failures;
-- Google credential validation and account linking;
-- cross-user isolation;
-- document ingestion;
-- OCR;
-- chunking;
-- embeddings;
-- dense retrieval;
-- lexical retrieval;
-- hybrid retrieval;
-- RRF;
-- retrieval evaluation;
-- RAG context building;
-- citation validation;
-- semantic grounding edge cases;
-- provider failures;
-- streaming conversations;
-- memory;
-- project CRUD, ownership isolation, and conversation assignment;
-- voice session APIs;
-- production configuration;
-- rate limiting;
-- observability;
-- monitoring;
-- Redis readiness;
-- alerting.
-
-Tests use a separate PostgreSQL test database instead of the normal development database.
-
-## Run the actual software on your Mac
-
-For a one-command, loopback-only Docker deployment with actual
-PostgreSQL/pgvector, FastAPI, Next.js, Redis and a local email-OTP
-inbox, use the [Mac Local Software guide](docs/MAC_LOCAL_SOFTWARE.md):
-
-```bash
-bash scripts/ops/mac_local_up.sh
-```
-
-This tests real application authentication and persistence, but uses
-deterministic AI providers until you configure actual model credentials.
-It is **not** an Internet-ready production configuration.
-
-## Local development
-
-Create a local, untracked development configuration and start the required backend services:
-
-```bash
-cp -n backend/.env.example backend/.env
-docker compose --env-file backend/.env up -d --build postgres redis backend
-docker compose --env-file backend/.env ps
-```
-
-Configure SMTP for verified registration; the optional voice worker requires LiveKit credentials and can be started separately. Development defaults use deterministic AI providers and do not indicate production answer quality.
-
-Check the backend:
-
-```bash
-curl -fsS http://127.0.0.1:8000/api/v1/health
-curl -fsS http://127.0.0.1:8000/api/v1/readiness
-```
-
-Run the frontend:
-
-```bash
-cd frontend
-npm ci
-cp -n .env.example .env.local
-npm run dev
-```
-
-Email-code verification requires SMTP settings in `backend/.env`.
-Google sign-in requires matching public Web Client IDs in backend and frontend configuration. Local secret
-files are ignored by Git; see the setup guide for the required values.
-
-Run backend tests from `backend/`:
-
-```bash
-TEST_DATABASE_URL='postgresql+psycopg://postgres:postgres@127.0.0.1:5433/aqlyra_rag_ai_test' python -m pytest -q
-```
-
-Run frontend checks:
-
-```bash
-cd frontend
-npm run lint
-npm run build
-```
-
-For the full setup, see [docs/SETUP.md](docs/SETUP.md).
-
-## Documentation
-
-- [Architecture](docs/ARCHITECTURE.md)
-- [RAG Pipeline](docs/RAG_PIPELINE.md)
-- [Security and Testing](docs/SECURITY_TESTING.md)
-- [Setup](docs/SETUP.md)
-- [Staging and Release Gate](docs/STAGING.md)
-- [Oracle Always Free Deployment](docs/ORACLE_ALWAYS_FREE.md)
-- [Free Vercel Portfolio Demo](docs/VERCEL_PORTFOLIO_DEMO.md)
-- [Staging Performance Baseline](docs/PERFORMANCE_BASELINE.md)
-- [Retrieval Baseline](backend/evaluation/BASELINE.md)
-- [Frontend Development](frontend/README.md)
-
-## License
-
-See [LICENSE](LICENSE).
+[Engineering practices](docs/ENGINEERING_PRACTICES.md) · [Documentation index](docs/README.md) · [Source and deployment evidence](docs/PROJECT_STATUS.md)

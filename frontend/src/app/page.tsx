@@ -1,7 +1,7 @@
 import type { Metadata } from "next";
 
-import { PublicHomePage } from "@/components/marketing/public-home";
 import { GuestChat } from "@/components/guest/guest-chat";
+import { PublicHomePage } from "@/components/marketing/public-home";
 import { ResponsiveWorkspaceShell } from "@/components/workspace/responsive-workspace-shell";
 import { SessionServiceUnavailable } from "@/components/status/session-service-unavailable";
 import { backendUrl, readJson } from "@/lib/api/backend";
@@ -113,12 +113,10 @@ export default async function Home() {
   }
 
   if (!user) {
-    // Public text chat is enabled only after the backend proxy secret,
-    // Redis rate limit and deployment flag have been configured.
-    // Account-only routes continue to enforce authentication server-side.
-    return process.env.NEXT_PUBLIC_AQLYRA_GUEST_ENABLED === "true"
-      ? <GuestChat />
-      : <PublicHomePage />;
+    if (process.env.NEXT_PUBLIC_AQLYRA_GUEST_ENABLED === "true") {
+      return <GuestChat />;
+    }
+    return <PublicHomePage />;
   }
 
   return <ResponsiveWorkspaceShell user={user} />;

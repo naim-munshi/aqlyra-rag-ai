@@ -94,6 +94,7 @@ def test_gate_covers_streaming_chat_but_skips_other_routes():
             ("/api/v1/conversations/id/messages/stream", "POST"),
             ("/api/v1/conversations/id/messages", "GET"),
             ("/api/v1/study-abroad/cases/id/research", "POST"),
+            ("/api/v1/projects", "POST"),
             ("/api/v1/conversations/id/messages/stream/extra", "POST"),
         ):
             events = []
@@ -101,7 +102,7 @@ def test_gate_covers_streaming_chat_but_skips_other_routes():
                 events.append(event)
             await gate(_scope(path, method), _receive, send_event)
             assert _read_status(events)[0] == 200
-        assert len(called) == 5
+        assert len(called) == 6
 
     asyncio.run(scenario())
 

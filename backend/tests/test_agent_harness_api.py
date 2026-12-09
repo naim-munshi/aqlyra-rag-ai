@@ -64,12 +64,18 @@ def upload_and_process(
 def test_agent_trace_endpoints_are_owner_scoped_and_private(
     client: TestClient,
     db_session: Session,
+    monkeypatch,
 ) -> None:
+    # Trace reads are intentionally gated in production until the agent is enabled.
+    monkeypatch.setattr(settings, "AGENT_HARNESS_ENABLED", True)
     owner_id, owner_headers = create_account(
         client, username="agenttraceowner", email="agenttraceowner@example.org",
     )
     outsider_id, outsider_headers = create_account(
         client, username="agenttraceoutsider", email="agenttraceoutsider@example.org",
+    )
+    monkeypatch.setattr(
+        settings, "AGENT_HARNESS_ALLOWED_USER_IDS", f"{owner_id},{outsider_id}",
     )
     run_id = str(uuid4())
     run = AgentRun(
@@ -144,6 +150,52 @@ def test_agent_trace_endpoints_are_owner_scoped_and_private(
     assert unauthenticated.status_code == 401
 
 
+def test_trace_read_endpoints_fail_closed_when_agent_is_disabled(
+    client: TestClient,
+    monkeypatch,
+) -> None:
+    monkeypatch.setattr(settings, "AGENT_HARNESS_ENABLED", False)
+    _, headers = create_account(
+        client, username="agenttracedisabled", email="agenttracedisabled@example.org",
+    )
+    paths = (
+        "/api/v1/agent-harness/runs",
+        "/api/v1/agent-harness/usage",
+        f"/api/v1/agent-harness/runs/{uuid4()}",
+    )
+    for path in paths:
+        response = client.get(path, headers=headers)
+        assert response.status_code == 503, response.text
+        assert "disabled" in response.json()["detail"].lower()
+
+
+def test_agent_harness_requires_explicit_canary_user_allowlist(
+    client: TestClient,
+    monkeypatch,
+) -> None:
+    monkeypatch.setattr(settings, "AGENT_HARNESS_ENABLED", True)
+    monkeypatch.setattr(settings, "AGENT_HARNESS_ALLOWED_USER_IDS", "")
+    _, headers = create_account(
+        client, username="agentnotcanary", email="agentnotcanary@example.org",
+    )
+
+    responses = (
+        client.post(
+            "/api/v1/agent-harness/research",
+            headers=headers,
+            json={"question": "What is in my Knowledge base?"},
+        ),
+        client.get("/api/v1/agent-harness/runs", headers=headers),
+        client.get("/api/v1/agent-harness/usage", headers=headers),
+        client.get(f"/api/v1/agent-harness/runs/{uuid4()}", headers=headers),
+    )
+    assert [response.status_code for response in responses] == [403, 403, 403, 403]
+
+    monkeypatch.setattr(settings, "AGENT_HARNESS_ALLOWED_USER_IDS", str(uuid4()))
+    denied = client.get("/api/v1/agent-harness/runs", headers=headers)
+    assert denied.status_code == 403
+
+
 def test_research_endpoint_is_disabled_until_pricing_and_budget_are_configured(
     client: TestClient,
 ) -> None:
@@ -163,7 +215,7 @@ def test_research_agent_returns_cited_answer_and_complete_trace(
     client: TestClient,
     monkeypatch,
 ) -> None:
-    _, headers = create_account(
+    owner_id, headers = create_account(
         client, username="agentgolden", email="agentgolden@example.org",
     )
     document_id = upload_and_process(
@@ -179,6 +231,7 @@ def test_research_agent_returns_cited_answer_and_complete_trace(
     )
 
     monkeypatch.setattr(settings, "AGENT_HARNESS_ENABLED", True)
+    monkeypatch.setattr(settings, "AGENT_HARNESS_ALLOWED_USER_IDS", owner_id)
     monkeypatch.setattr(settings, "AGENT_INPUT_PRICE_PER_1M_USD", 0.15)
     monkeypatch.setattr(settings, "AGENT_OUTPUT_PRICE_PER_1M_USD", 0.60)
     monkeypatch.setattr(settings, "AGENT_DAILY_BUDGET_USD", 0.25)
@@ -216,7 +269,7 @@ def test_research_agent_returns_cited_answer_and_complete_trace(
     assert payload["is_refusal"] is False
     assert payload["cost_usd"] >= 0
     assert payload["cost_basis"] in {
-        "measured_generation_tokens", "upper_bound_usage_unavailable",
+        "measured_generation_tokens", "upper_bound_usage_unavailable", "reserved_usage_unavailable",
     }
     assert 1 <= len(payload["steps"]) <= settings.AGENT_MAX_STEPS
     assert any(
@@ -231,10 +284,11 @@ def test_research_agent_blocks_prompt_override_before_budget_reservation(
     client: TestClient,
     monkeypatch,
 ) -> None:
-    _, headers = create_account(
+    owner_id, headers = create_account(
         client, username="agentinjection", email="agentinjection@example.org",
     )
     monkeypatch.setattr(settings, "AGENT_HARNESS_ENABLED", True)
+    monkeypatch.setattr(settings, "AGENT_HARNESS_ALLOWED_USER_IDS", owner_id)
     monkeypatch.setattr(
         agent_service, "_reserve_daily_budget",
         lambda *args: (_ for _ in ()).throw(AssertionError("budget must not be reserved")),
@@ -248,3 +302,28 @@ def test_research_agent_blocks_prompt_override_before_budget_reservation(
     )
     assert response.status_code == 422
     assert "will not execute" in response.json()["detail"]
+
+
+def test_research_provider_throttle_returns_429_and_retry_after(client, monkeypatch):
+    from app.llms import LLMProviderRateLimitError
+    import app.api.agent_harness as agent_api
+
+    owner_id, headers = create_account(
+        client, username="agent429", email="agent429@example.org",
+    )
+    monkeypatch.setattr(settings, "AGENT_HARNESS_ENABLED", True)
+    monkeypatch.setattr(settings, "AGENT_HARNESS_ALLOWED_USER_IDS", owner_id)
+    app.dependency_overrides[limit_rag_request] = lambda: None
+
+    def throttled(**kwargs):
+        raise LLMProviderRateLimitError("private upstream error", retry_after_seconds=65)
+
+    monkeypatch.setattr(agent_api, "run_research_agent", throttled)
+    response = client.post(
+        "/api/v1/agent-harness/research", headers=headers,
+        json={"question": "What is the support schedule?"},
+    )
+    assert response.status_code == 429, response.text
+    assert response.headers["retry-after"] == "65"
+    assert response.headers["cache-control"].startswith("private, no-store")
+    assert "private upstream error" not in response.text

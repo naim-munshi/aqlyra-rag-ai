@@ -22,6 +22,8 @@ The agent does not accept arbitrary tool names, URLs, SQL, shell commands, brows
 
 All routes are under `/api/v1/agent-harness` and require the normal Aqlyra access token.
 
+Even when the global feature flag is enabled, every agent route also requires the authenticated immutable user UUID to appear in `AGENT_HARNESS_ALLOWED_USER_IDS`. The setting is a comma-separated UUID allowlist; an empty or non-matching list denies access with HTTP 403. This is the canary gate and applies to research, usage and trace reads.
+
 - `POST /research`: run one bounded research request.
 - `GET /runs?limit=20`: list the authenticated user's recent runs.
 - `GET /runs/{run_id}`: fetch one of that user's traces.
@@ -60,6 +62,7 @@ Important accounting limitation: the current cost number covers measured languag
 The feature stays off by default. Enable it only after applying the additive Alembic migration and confirming the active provider's published input/output price per one million tokens:
 
 - `AGENT_HARNESS_ENABLED=true`
+- `AGENT_HARNESS_ALLOWED_USER_IDS=<comma-separated immutable user UUIDs>` (required for canary access; empty means deny all)
 - `AGENT_INPUT_PRICE_PER_1M_USD=<current provider input price>`
 - `AGENT_OUTPUT_PRICE_PER_1M_USD=<current provider output price>`
 - `AGENT_DAILY_BUDGET_USD=0.25` (example daily ceiling)
@@ -70,6 +73,16 @@ The feature stays off by default. Enable it only after applying the additive Ale
 
 Do not copy placeholder prices into production. Update the two price values whenever the configured LLM model changes. The feature is disabled if either value is missing, and Redis must be reachable. The migration is additive; it is not run automatically by this feature branch.
 
+### Run time window (optional)
+
+`AGENT_RUN_DEADLINE_SECONDS` is unset by default. When configured for a canary, a monotonic clock starts before the initial Redis reservation. Once that window expires, the Harness will not begin a new retrieval or synthesis stage. A denied stage returns a private HTTP 504 and attempts to write the error class and stage name without exception text. A failure before synthesis releases the initial estimate; after synthesis starts, the failure path keeps the reservation because a billable call may have been attempted.
+
+For non-streaming OpenAI, Groq and Cloudflare synthesis attempts, the SDK uses the shorter of its configured timeout and the remaining window, with SDK retries disabled. Draft, verification, repair and fallback attempts consult the same clock; already expired attempts are not sent. The shared client and other API requests keep their usual transport policy.
+
+For PostgreSQL, the Harness reduces the transaction-local statement timeout before the initial trace write and each retrieval. It never lengthens a stricter configured timeout. This caps individual statements, not the whole transaction, connection acquisition, or the elapsed time spent in an embedding call. Rollback or commit discards the cap. Failure cleanup can start a fresh transaction with its normal limits. See [PostgreSQL statement limits](https://www.postgresql.org/docs/17/runtime-config-client.html).
+
+This is **stage admission with bounded SDK I/O, not a hard wall-clock timeout or guaranteed provider-side cancellation**. Redis, retrieval, database operations, a provider already processing a request, and failure cleanup can exceed the window. The SDK timeout is not a total run timer. Do not use an orphan worker thread to claim a timeout while requests continue. Total database transaction limits, embedding/reranker timeouts and Redis/socket waits still need separate bounds. Before activation, use isolated staging to check slow primary and fallback responses, delayed DB/Redis, and that pre-attempt versus post-attempt accounting stays conservative. Durable partial steps and stale-run recovery are separate work.
+
 ## Evaluation and CI gate
 
 The golden fixture is `backend/evaluation/agent_harness_golden.json`. CI runs the guardrail and golden tests as a dedicated step before the full backend test suite. The API regression tests additionally exercise a deterministic grounded answer, citation presence, step limits, owner-only trace access and fail-closed disabled mode. Frontend static contract tests check the opt-in Knowledge toggle, BFF origin/session checks and trace viewer boundary.
@@ -79,3 +92,10 @@ These first CI metrics are deterministic regression gates (citation presence, ab
 ## Not included
 
 Multi-agent orchestration, autonomous browser/web tools, arbitrary function calling, automatic prompt optimisation, fine-tuning, user-facing approval workflows and production enablement are outside this first branch.
+
+
+## Integrated experimental controls
+
+- `AGENT_STRICT_GENERATION_BUDGET_ENABLED` shares a conservative generation allowance across primary and fallback attempts and disables SDK retries even with no deadline. Provider billing is not a contractual hard cap; retrieval-side LLM or embedding costs are outside this allowance.
+- `AGENT_MULTI_QUERY_FUSION_ENABLED` uses cross-query reciprocal rank fusion. Default off: the synthetic replay showed mixed evidence-coverage results. See [evaluation](../backend/evaluation/AGENT_EVIDENCE_REPLAY.md).
+- Deadline, budget, fusion, and OCR recovery remain independent opt-ins. Keep production flags unchanged until real synthetic canary acceptance and manual grounding review. No new tool permissions or cross-account access.

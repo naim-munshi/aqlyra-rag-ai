@@ -1,7 +1,5 @@
 from io import BytesIO
 
-import pytest
-from fastapi import HTTPException
 from redis.exceptions import RedisError
 
 import app.core.rate_limit as rate_limit
@@ -521,26 +519,3 @@ def test_invalid_proxy_allowlist_fails_closed(monkeypatch):
     )
     request = _proxy_ip_request("198.51.100.19", "203.0.113.234")
     assert rate_limit._resolve_client_ip(request) == "198.51.100.19"
-
-
-
-def test_guest_chat_rate_limit_is_forced_when_global_limits_are_disabled(
-    monkeypatch,
-) -> None:
-    fake = FakeRedis()
-    monkeypatch.setattr(settings, "RATE_LIMIT_ENABLED", False)
-    monkeypatch.setattr(settings, "GUEST_CHAT_REQUESTS_PER_HOUR", 2)
-    monkeypatch.setattr(
-        rate_limit,
-        "get_rate_limit_redis",
-        lambda: fake,
-    )
-
-    rate_limit.limit_guest_chat_request("203.0.113.90")
-    rate_limit.limit_guest_chat_request("203.0.113.90")
-
-    with pytest.raises(HTTPException) as exc:
-        rate_limit.limit_guest_chat_request("203.0.113.90")
-
-    assert exc.value.status_code == 429
-    assert int(exc.value.headers["Retry-After"]) >= 1

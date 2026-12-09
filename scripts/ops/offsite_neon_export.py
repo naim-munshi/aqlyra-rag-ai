@@ -18,6 +18,7 @@ import os
 from pathlib import Path
 import re
 import subprocess
+from urllib.parse import parse_qs, unquote, urlsplit
 import sys
 import tarfile
 import tempfile
@@ -59,6 +60,111 @@ def _pinned_pg18_image() -> str:
     return image
 
 
+
+def _pg_dump_environment(database_url: str) -> dict[str, str]:
+    """Translate a PostgreSQL URI into libpq PG* variables without argv secrets."""
+    try:
+        parsed = urlsplit(database_url.strip())
+        if parsed.scheme not in {"postgres", "postgresql"} or parsed.fragment:
+            raise ValueError("Unsupported PostgreSQL URI")
+        host = parsed.hostname
+        port = parsed.port or 5432
+        username = unquote(parsed.username or "")
+        password = unquote(parsed.password or "")
+        database = unquote(parsed.path.removeprefix("/"))
+        query = parse_qs(parsed.query, keep_blank_values=True, strict_parsing=True)
+    except (ValueError, UnicodeError) as exc:
+        raise BackupRefused("The backup database URL is invalid") from exc
+
+    if not host or not username or not database or "/" in database:
+        raise BackupRefused("The backup database URL lacks a host, user or database")
+    if any(ord(char) < 32 or ord(char) == 127 for char in host + username + database + password):
+        raise BackupRefused("The backup database URL contains invalid control characters")
+    if not 1 <= port <= 65535:
+        raise BackupRefused("The backup database port is invalid")
+
+    allowed_query = {
+        "sslmode", "sslrootcert", "channel_binding", "connect_timeout",
+        "application_name", "target_session_attrs", "options",
+    }
+    if set(query) - allowed_query:
+        raise BackupRefused("The backup database URL has unsupported connection options")
+    if any(len(values) != 1 or not values[0] for values in query.values()):
+        raise BackupRefused("The backup database URL has duplicate or empty options")
+
+    sslmode = query.get("sslmode", ["verify-full"])[0]
+    if sslmode != "verify-full":
+        raise BackupRefused("The backup database connection must verify the server certificate and hostname")
+    sslrootcert = query.get("sslrootcert", ["system"])[0]
+    if (sslrootcert != "system" and not sslrootcert.startswith("/")) or len(sslrootcert) > 4096:
+        raise BackupRefused("The backup database root CA must be system trust or an absolute path")
+    if any(ord(char) < 32 or ord(char) == 127 for char in sslrootcert):
+        raise BackupRefused("The backup database root CA path is invalid")
+
+    environment = {
+        "PGHOST": host,
+        "PGPORT": str(port),
+        "PGUSER": username,
+        "PGPASSWORD": password,
+        "PGDATABASE": database,
+        "PGSSLMODE": sslmode,
+        "PGSSLROOTCERT": sslrootcert,
+    }
+    option_map = {
+        "channel_binding": "PGCHANNELBINDING",
+        "connect_timeout": "PGCONNECT_TIMEOUT",
+        "application_name": "PGAPPNAME",
+        "target_session_attrs": "PGTARGETSESSIONATTRS",
+        "options": "PGOPTIONS",
+    }
+    for option, env_name in option_map.items():
+        value = query.get(option, [None])[0]
+        if value is not None:
+            if any(ord(char) < 32 or ord(char) == 127 for char in value):
+                raise BackupRefused("The backup database URL contains invalid options")
+            if option == "channel_binding" and value not in {"disable", "prefer", "require"}:
+                raise BackupRefused("The backup database channel-binding option is invalid")
+            if option == "connect_timeout":
+                if not value.isdigit() or not 1 <= int(value) <= 60:
+                    raise BackupRefused("The backup database timeout must be 1–60 seconds")
+            if option == "target_session_attrs" and value not in {
+                "any", "read-write", "read-only", "primary", "standby", "prefer-standby",
+            }:
+                raise BackupRefused("The backup database target-session option is invalid")
+            if option in {"application_name", "options"} and len(value) > 512:
+                raise BackupRefused("The backup database option is too long")
+            environment[env_name] = value
+    return environment
+
+
+def _psycopg_connection_kwargs(database_url: str) -> dict[str, object]:
+    """Build the same validated, TLS-required connection for inventory reads."""
+    environment = _pg_dump_environment(database_url)
+    mapping = {
+        "PGHOST": "host",
+        "PGPORT": "port",
+        "PGUSER": "user",
+        "PGPASSWORD": "password",
+        "PGDATABASE": "dbname",
+        "PGSSLMODE": "sslmode",
+        "PGSSLROOTCERT": "sslrootcert",
+        "PGCHANNELBINDING": "channel_binding",
+        "PGCONNECT_TIMEOUT": "connect_timeout",
+        "PGAPPNAME": "application_name",
+        "PGTARGETSESSIONATTRS": "target_session_attrs",
+        "PGOPTIONS": "options",
+    }
+    values: dict[str, object] = {
+        target: environment[source]
+        for source, target in mapping.items()
+        if source in environment
+    }
+    values["port"] = int(str(values["port"]))
+    values.setdefault("connect_timeout", 15)
+    if "connect_timeout" in values:
+        values["connect_timeout"] = int(str(values["connect_timeout"]))
+    return values
+
 def _preflight():
     if (
         os.environ.get("GITHUB_ACTIONS") != "true"
@@ -83,7 +189,11 @@ def _preflight():
         _required(field)
     if not os.environ["AQ_SOURCE_S3_ENDPOINT"].startswith("https://"):
         raise BackupRefused("Source storage must use HTTPS")
-    if not os.environ.get("AQ_OFFSITE_ENDPOINT", "https://s3.amazonaws.com").startswith("https://"):
+    destination_endpoint = (
+        os.environ.get("AQ_OFFSITE_ENDPOINT", "").strip()
+        or "https://s3.amazonaws.com"
+    )
+    if not destination_endpoint.startswith("https://"):
         raise BackupRefused("Destination storage must use HTTPS")
     _pinned_pg18_image()
     return recipient, source, dest
@@ -101,16 +211,21 @@ def _age_encrypt_stream(input_handle, output: Path, recipient: str):
 
 
 def _dump_pg18_to_encrypted_file(output: Path, recipient: str):
-    # Docker receives PGDATABASE by NAME, not by inline secret value.
-    # pg_dump 18 matches the verified source major version 18.
-    env = {**os.environ, "PGDATABASE": _required("AQ_NEON_DATABASE_URL")}
-    command = [
-        "docker", "run", "--rm", "--network", "host",
-        "-e", "PGDATABASE", _pinned_pg18_image(), "pg_dump",
+    # libpq reads individual PG* parameters. PGDATABASE is the database NAME,
+    # not the complete DATABASE_URL; the URL is never placed in process argv.
+    connection_env = _pg_dump_environment(_required("AQ_NEON_DATABASE_URL"))
+    docker_env = dict(os.environ)
+    docker_env.pop("AQ_NEON_DATABASE_URL", None)
+    docker_env.update(connection_env)
+    command = ["docker", "run", "--rm", "--network", "host"]
+    for name in sorted(connection_env):
+        command.extend(["-e", name])
+    command.extend([
+        _pinned_pg18_image(), "pg_dump",
         "-Fc", "--no-owner", "--no-privileges",
-    ]
+    ])
     dump = subprocess.Popen(command, stdout=subprocess.PIPE,
-                            stderr=subprocess.DEVNULL, env=env)
+                            stderr=subprocess.DEVNULL, env=docker_env)
     try:
         if dump.stdout is None:
             raise BackupRefused("No database dump stream")
@@ -160,7 +275,8 @@ def _load_cloud_inventory():
               WHERE i.status='completed' AND i.deleted_at IS NULL
                 AND i.final_object_key IS NOT NULL
               ORDER BY i.id"""
-    with psycopg.connect(_required("AQ_NEON_DATABASE_URL"), connect_timeout=15) as db:
+    connection = _psycopg_connection_kwargs(_required("AQ_NEON_DATABASE_URL"))
+    with psycopg.connect(**connection) as db:
         rows = db.execute(sql).fetchall()
     if len(rows) > 10000:
         raise BackupRefused("Too many completed cloud documents for a bounded backup")
@@ -247,12 +363,12 @@ def main():
         endpoint_url=_required("AQ_SOURCE_S3_ENDPOINT"),
         aws_access_key_id=_required("AQ_SOURCE_ACCESS_KEY_ID"),
         aws_secret_access_key=_required("AQ_SOURCE_SECRET_ACCESS_KEY"),
-        region_name=os.environ.get("AQ_SOURCE_REGION", "us-east-2"),
+        region_name=os.environ.get("AQ_SOURCE_REGION") or "us-east-2",
     )
     destination = boto3.client(
         "s3",
         endpoint_url=os.environ.get("AQ_OFFSITE_ENDPOINT") or None,
-        region_name=os.environ.get("AWS_DEFAULT_REGION", "us-east-1"),
+        region_name=os.environ.get("AWS_DEFAULT_REGION") or "us-east-1",
     )
 
     now = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")

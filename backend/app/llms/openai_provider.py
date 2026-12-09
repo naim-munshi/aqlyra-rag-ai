@@ -1,8 +1,10 @@
 from collections.abc import Iterator
+from math import ceil, isfinite
 from typing import Any
 
 from openai import OpenAI
 
+from app.llms.request_deadline import scoped_generation_client
 from app.llms.types import (
     LLMGeneration,
     LLMProviderInfo,
@@ -129,8 +131,17 @@ def _classified_request_error(
             f"{provider_label} request exceeds provider input limit"
         )
     if status_code == 429:
+        # Only a bounded numeric Retry-After is propagated, never raw headers.
+        retry_after = None
+        headers = getattr(getattr(error, "response", None), "headers", {}) or {}
+        try:
+            seconds = float(headers.get("retry-after", ""))
+            if isfinite(seconds) and 0 <= seconds <= 86400:
+                retry_after = max(1, ceil(seconds))
+        except (TypeError, ValueError, AttributeError):
+            pass
         return LLMProviderRateLimitError(
-            f"{provider_label} rate limit reached"
+            f"{provider_label} rate limit reached", retry_after_seconds=retry_after,
         )
     return LLMProviderRequestError(
         f"{provider_label} {operation} failed"
@@ -257,6 +268,7 @@ class OpenAILLMProvider:
             ),
         )
 
+        self._timeout_seconds = timeout_seconds
         if client is not None:
             self._client = client
         else:
@@ -505,12 +517,9 @@ class OpenAILLMProvider:
                 "format": self._text_format,
             }
 
+        client = scoped_generation_client(self._client, self._timeout_seconds)
         try:
-            response = (
-                self._client
-                .responses
-                .create(**request)
-            )
+            response = client.responses.create(**request)
         except Exception as exc:
             raise _classified_request_error(
                 exc, self._provider_label, "response generation"

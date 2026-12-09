@@ -1,5 +1,7 @@
 from fastapi.testclient import TestClient
 
+from app.config.settings import settings
+
 
 USER_DATA = {
     "username": "processinguser",
@@ -38,13 +40,17 @@ def create_auth_headers(
 def upload_test_document(
     client: TestClient,
     headers: dict[str, str],
+    *,
+    text: str | None = None,
 ):
-    content = (
-        "# Introduction\n\n"
-        "Aqlyra RAG AI securely processes documents.\n\n"
-        "# Retrieval\n\n"
-        "Relevant evidence is retrieved with citations.\n"
-    ).encode("utf-8")
+    if text is None:
+        text = (
+            "# Introduction\n\n"
+            "Aqlyra RAG AI securely processes documents.\n\n"
+            "# Retrieval\n\n"
+            "Relevant evidence is retrieved with citations.\n"
+        )
+    content = text.encode("utf-8")
 
     return client.post(
         "/api/v1/documents/upload",
@@ -57,6 +63,42 @@ def upload_test_document(
             ),
         },
     )
+
+
+def test_revised_upload_is_auto_queued_and_preserves_previous_version(
+    client: TestClient,
+    monkeypatch,
+) -> None:
+    monkeypatch.setattr(
+        settings,
+        "KNOWLEDGE_AUTO_INDEX_ENABLED",
+        True,
+    )
+    headers = create_auth_headers(client)
+
+    first = upload_test_document(client=client, headers=headers)
+    assert first.status_code == 201
+    first_id = first.json()["id"]
+
+    revised = upload_test_document(
+        client=client,
+        headers=headers,
+        text=(
+            "# Revised Knowledge\n\n"
+            "The revised policy now sets the retention period to 90 days.\n"
+        ),
+    )
+    assert revised.status_code == 201
+    revised_payload = revised.json()
+
+    assert revised_payload["id"] != first_id
+    assert revised_payload["status"] == "queued"
+
+    listing = client.get("/api/v1/documents", headers=headers)
+    assert listing.status_code == 200
+    listed_ids = {item["id"] for item in listing.json()["items"]}
+    assert first_id in listed_ids
+    assert revised_payload["id"] in listed_ids
 
 
 def test_document_can_be_processed(

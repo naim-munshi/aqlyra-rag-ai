@@ -54,8 +54,6 @@ api_router.include_router(
     health_router
 )
 
-api_router.include_router(guest_router)
-
 api_router.include_router(
     auth_router
 )
@@ -109,3 +107,4 @@ api_router.include_router(artifacts_router)
 api_router.include_router(admin_router)
 api_router.include_router(admin_users_router)
 api_router.include_router(cloud_uploads_router)
+api_router.include_router(guest_router)

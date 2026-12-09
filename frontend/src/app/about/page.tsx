@@ -3,10 +3,10 @@ import Link from "next/link";
 
 const canonical = "https://aqlyra-ai.vercel.app/about";
 const description =
-  "Aqlyra AI is a document RAG and AI chat workspace, not a financial trading platform. Explore private knowledge search, cited answers and research.";
+  "Aqlyra AI is a document RAG and AI chat workspace founded and developed by Md Naim. Explore private knowledge search, cited answers and research.";
 
 export const metadata: Metadata = {
-  title: "What Is Aqlyra AI? | AI Chat and Document RAG",
+  title: "About Aqlyra AI and Its Founder | Md Naim",
   description,
   alternates: { canonical },
   robots: { index: true, follow: true },
@@ -49,16 +49,41 @@ const features = [
 
 const structuredData = {
   "@context": "https://schema.org",
-  "@type": "WebApplication",
-  "@id": "https://aqlyra-ai.vercel.app/#software",
-  name: "Aqlyra AI",
-  alternateName: ["Aqlyra RAG AI", "Aqlyra Knowledge Workspace"],
-  url: "https://aqlyra-ai.vercel.app",
-  description,
-  applicationCategory: "BusinessApplication",
-  operatingSystem: "Web",
-  sameAs: "https://github.com/naim-munshi/aqlyra-rag-ai",
-  featureList: features.map((feature) => feature.title),
+  "@graph": [
+    {
+      "@type": "WebApplication",
+      "@id": "https://aqlyra-ai.vercel.app/#software",
+      name: "Aqlyra AI",
+      alternateName: ["Aqlyra RAG AI", "Aqlyra Knowledge Workspace"],
+      url: "https://aqlyra-ai.vercel.app",
+      description,
+      applicationCategory: "BusinessApplication",
+      operatingSystem: "Web",
+      creator: { "@id": "https://aqlyra-ai.vercel.app/about#founder" },
+      sameAs: "https://github.com/naim-munshi/aqlyra-rag-ai",
+      featureList: features.map((feature) => feature.title),
+    },
+    {
+      "@type": "Person",
+      "@id": "https://aqlyra-ai.vercel.app/about#founder",
+      name: "Md Naim",
+      jobTitle: "Founder and developer of Aqlyra AI",
+      url: "https://github.com/naim-munshi",
+      sameAs: [
+        "https://github.com/naim-munshi",
+        "https://www.linkedin.com/in/md-naim-166111214/",
+      ],
+      description: "Md Naim is the founder and developer of Aqlyra AI.",
+      mainEntityOfPage: "https://aqlyra-ai.vercel.app/about",
+    },
+    {
+      "@type": "AboutPage",
+      "@id": "https://aqlyra-ai.vercel.app/about#webpage",
+      url: "https://aqlyra-ai.vercel.app/about",
+      name: "About Aqlyra AI and its founder",
+      mainEntity: { "@id": "https://aqlyra-ai.vercel.app/about#founder" },
+    },
+  ],
 };
 
 export default function AboutPage() {
@@ -108,6 +133,19 @@ export default function AboutPage() {
             </Link>
           </div>
         </header>
+
+        <section aria-labelledby="aqlyra-founder" className="mt-12 rounded-2xl border border-[var(--aq-border)] bg-[var(--aq-panel)] p-6">
+          <h2 id="aqlyra-founder" className="text-xl font-semibold">Who founded Aqlyra AI?</h2>
+          <p className="mt-3 text-sm leading-7 text-[var(--aq-muted)]">
+            Aqlyra AI was founded and is developed by <strong>Md Naim</strong>.
+            He builds the product as an AI knowledge workspace focused on
+            document retrieval, source-grounded answers and research tools.
+          </p>
+          <div className="mt-4 flex flex-wrap gap-5 text-sm font-semibold">
+            <a href="https://github.com/naim-munshi" target="_blank" rel="noopener noreferrer" className="text-[var(--aq-blue)] hover:underline">Md Naim on GitHub</a>
+            <a href="https://www.linkedin.com/in/md-naim-166111214/" target="_blank" rel="noopener noreferrer" className="text-[var(--aq-blue)] hover:underline">Md Naim on LinkedIn</a>
+          </div>
+        </section>
 
         <section aria-labelledby="what-aqlyra-does" className="mt-16">
           <h2 id="what-aqlyra-does" className="text-2xl font-bold">What you can do with Aqlyra</h2>
