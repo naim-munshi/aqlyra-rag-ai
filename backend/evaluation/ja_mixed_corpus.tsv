@@ -1,0 +1,21 @@
+language	passage	query
+ja	停電時に実験用冷凍庫を保護するには、非常用発電機に切り替えた後、庫内がマイナス60度以下になるまで開けない。	電気が止まったら冷凍サンプルをどう守る？
+en	If a field recorder is submerged, remove the batteries before drying it, and save the memory card in a separate moisture-proof bag.	水に落とした録音機は最初に何を外せばいい？
+ja	研究用のカメラを学外に持ち出すには、使用日より前に機材貸出票を事務室に提出し、担当者の承認を受ける。	大学の外で撮影するためにカメラを借りるには？
+en	Antenna calibration requires an unobstructed line of sight and a reference beacon positioned at least 30 meters away.	アンテナ調整のための基準信号はどれくらい離して置く？
+ja	面接の録音に参加者から同意が得られない場合は、録音せず、許可をもらって手書きのメモだけを残す。	インタビューで録音を断られたらどう記録する？
+en	To redact sensitive details before sharing a transcript, replace colleague names with stable participant codes and remove email addresses.	聞き取り記録を共有する前に、個人が分かる情報をどう処理する？
+ja	共同研究の交通費精算では、電子領収書のPDFと訪問目的を出張後10営業日以内に提出する。	研究の移動費を立て替えた。支払い証明はいつまでに出す？
+en	For international research reimbursement, convert the transaction to yen using the card issuer's statement rate, not today's exchange rate.	海外調査の立替経費は、どの為替レートで円に換算する？
+ja	河川調査の採水容器は、分析対象の水で三回すすいだ後、流れに向けて口を開けて試料を入れる。	川で水質検査用の水を取る前に容器はどう準備する？
+en	Transport urban soil samples in clean glass jars and label every jar with depth and the collection site's coordinates.	街の土壌サンプルを運ぶ瓶には何を記載する？
+ja	情報倫理講習を完了した証明書は受講ポータルの履歴からダウンロードでき、共同研究者にも提出を求める。	研究倫理に関する研修の修了証はどこで手に入る？
+en	To access restricted lab rooms on weekends, file an after-hours card access request with the department coordinator at least three days ahead.	土日に実験室へ入る権限を付けてもらうには誰に頼む？
+ja	雷注意報が発表されたら、屋上の風速測定を中止し、観測班は最寄りの建物内に避難する。	雷の予報が出たとき屋上での観測は続ける？
+en	If the campus air-quality monitor shows unusually high particulate readings, cross-check the neighboring station before labeling the data as a sensor fault.	粒子濃度が異常に高い。測定機の故障と判断する前に何を確認する？
+ja	資料の貸出期間を延長できるのは、次の利用者による取り置き予約が入っていない場合に限る。	借りた本をもう少し持っていたい。どんなとき更新できない？
+en	When a journal issue cannot be borrowed from the library, use the scan request form to obtain a copy of one article.	雑誌を持ち出せない場合、掲載記事だけ入手する方法は？
+ja	研究発表用の要旨は日本語なら400字以内とし、参考文献を文字数に含める。	学内発表の短い概要に引用文献を書くと字数に入る？
+en	Poster presenters must attach the board number to the top-right corner and use removable tape supplied at the registration desk.	ポスター発表では受付で何を受け取って掲示する？
+ja	温室の湿度が70パーセントを超えたら換気窓を開き、30分後にも高ければ除湿装置を使用する。	栽培室の湿気が多すぎるとき、まず何をする？
+en	If a plant growth lamp has failed, mark the outage in the notebook and rotate trays across working lamps only after recording their original position.	植物育成用の照明が切れた。苗を動かす前に何を書き留める？

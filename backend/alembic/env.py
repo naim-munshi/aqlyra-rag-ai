@@ -6,6 +6,10 @@ from sqlalchemy import engine_from_config, pool
 from app.config.settings import settings
 from app.database.base import Base
 from app.models import (
+    AgentDailyUsage,
+    AgentRun,
+    AgentStep,
+    CloudUploadIntent,
     Conversation,
     Document,
     EmailVerificationCode,
@@ -13,6 +17,8 @@ from app.models import (
     MemoryEmbedding,
     Message,
     Project,
+    RefreshSession,
+    PasswordResetCode,
     User,
 )
 
@@ -31,6 +37,10 @@ if config.config_file_name is not None:
 
 # Importing the models registers their tables with Base.metadata.
 _ = (
+    AgentDailyUsage,
+    AgentRun,
+    AgentStep,
+    CloudUploadIntent,
     Conversation,
     Document,
     EmailVerificationCode,
@@ -38,6 +48,8 @@ _ = (
     MemoryEmbedding,
     Message,
     Project,
+    RefreshSession,
+    PasswordResetCode,
     User,
 )
 target_metadata = Base.metadata
