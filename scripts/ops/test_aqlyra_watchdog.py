@@ -1,7 +1,7 @@
 """No network requests; synthetic watchdog responses only."""
 import unittest
 from unittest.mock import Mock, patch
-from urllib.error import URLError
+from urllib.error import HTTPError, URLError
 
 import aqlyra_watchdog as watchdog
 
@@ -50,6 +50,34 @@ class WatchdogTests(unittest.TestCase):
         with patch.object(watchdog, "probe", side_effect=[False, False]) as probe, patch.dict(watchdog.os.environ, {"GITHUB_STEP_SUMMARY": ""}):
             self.assertEqual(watchdog.main(), 1)
         self.assertEqual(probe.call_count, 2)
+
+    def test_evidence_separates_initial_readiness_from_recovery(self):
+        records = []
+        fetch = Mock(side_effect=[b'{"status":"unavailable"}', b'{"status":"ready"}'])
+        self.assertTrue(watchdog.probe("fake", "https://example.invalid", watchdog.frontend_ready,
+                                      fetch=fetch, sleep=Mock(), clock=lambda: 1.0, evidence=records))
+        self.assertEqual(records[0]["outcome"], "recovered")
+        self.assertFalse(records[0]["first_attempt_ready"])
+        self.assertEqual(records[0]["attempts"], 2)
+
+    def test_terminal_http_does_not_amplify_rate_limit(self):
+        records = []
+        fetch = Mock(side_effect=HTTPError("https://example.invalid", 429, "limited", {}, None))
+        sleep = Mock()
+        self.assertFalse(watchdog.probe("fake", "https://example.invalid", watchdog.frontend_ready,
+                                       fetch=fetch, sleep=sleep, evidence=records))
+        self.assertEqual(records[0]["outcome"], "http_429")
+        self.assertEqual(fetch.call_count, 1)
+        sleep.assert_not_called()
+
+    def test_initial_readiness_and_retry_budget(self):
+        records = []
+        self.assertTrue(watchdog.probe("fake", "https://example.invalid", watchdog.frontend_ready,
+                                      fetch=Mock(return_value=b'{"status":"ready"}'),
+                                      sleep=Mock(), evidence=records))
+        self.assertTrue(records[0]["first_attempt_ready"])
+        self.assertEqual(len(watchdog.RETRY_DELAYS), watchdog.ATTEMPTS - 1)
+        self.assertLess(watchdog.ATTEMPTS * watchdog.TIMEOUT + sum(watchdog.RETRY_DELAYS), 150)
 
     def test_redirect_is_not_followed(self):
         self.assertIsNone(watchdog.NoRedirect().redirect_request(None, None, 302, "", {}, "https://example.invalid"))

@@ -3,7 +3,7 @@ name: Aqlyra Watchcat
 on:
   schedule:
     # Best effort only: scheduled jobs may be delayed and free instance-hours are shared.
-    - cron: "6,16,26,36,46,56 * * * *"
+    - cron: "3,11,18,26,33,41,48,56 * * * *"
     - cron: "17 3 * * *"
   workflow_dispatch:
   pull_request:
@@ -12,17 +12,20 @@ on:
       - '.github/workflows/aqlyra-free-watchdog.yml'
       - 'scripts/ops/aqlyra_watchdog.py'
       - 'scripts/ops/test_aqlyra_watchdog.py'
+      - 'scripts/ops/watchcat_schedule.py'
+      - 'scripts/ops/test_watchcat_schedule.py'
+      - 'docs/WATCHCAT.md'
 
 permissions:
   contents: read
 
 concurrency:
-  group: aqlyra-watchdog-${{ github.event_name == 'pull_request' && github.ref || 'scheduled' }}
+  group: aqlyra-watchcat-${{ github.event_name == 'pull_request' && github.ref || 'scheduled' }}
   cancel-in-progress: false
 
 jobs:
   offline:
-    name: Watchdog offline regression
+    name: Watchcat offline regression
     if: github.event_name == 'pull_request'
     runs-on: ubuntu-latest
     timeout-minutes: 3
@@ -30,25 +33,42 @@ jobs:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
           persist-credentials: false
-      - run: python3 -m unittest discover -s scripts/ops -p test_aqlyra_watchdog.py -v
+      - run: |
+          python3 -m unittest discover -s scripts/ops -p test_aqlyra_watchdog.py -v
+          python3 -m unittest discover -s scripts/ops -p test_watchcat_schedule.py -v
 
   probe:
     name: Public frontend and backend readiness
     if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-latest
     timeout-minutes: 10
+    permissions:
+      contents: read
+      actions: read
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
           persist-credentials: false
       - name: Run bounded, anonymous GET probes
         run: python3 scripts/ops/aqlyra_watchdog.py
+      - name: Audit actual scheduling coverage (daily and manual)
+        if: ${{ !cancelled() && (github.event_name == 'workflow_dispatch' || github.event.schedule == '17 3 * * *') }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          {
+            gh api "repos/${GITHUB_REPOSITORY}/actions/workflows/aqlyra-free-watchdog.yml/runs?event=schedule&per_page=100&page=1"
+            gh api "repos/${GITHUB_REPOSITORY}/actions/workflows/aqlyra-free-watchdog.yml/runs?event=schedule&per_page=100&page=2"
+            gh api "repos/${GITHUB_REPOSITORY}/actions/workflows/aqlyra-free-watchdog.yml/runs?event=schedule&per_page=100&page=3"
+          } | jq -s '[.[].workflow_runs[]]' | python3 scripts/ops/watchcat_schedule.py --hours 24
       - name: Report failure
         if: failure()
-        run: echo '::error::Aqlyra watchdog failed; inspect Render/Vercel health and quota.'
+        run: echo '::error::Aqlyra Watchcat failed; inspect Render/Vercel health and quota.'
 
   browser-app-check:
-    name: Watchdog Chromium smoke
+    name: Watchcat Chromium smoke
     if: >-
       ${{ !cancelled() && (
         github.event_name == 'pull_request' ||
