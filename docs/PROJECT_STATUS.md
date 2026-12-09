@@ -4,11 +4,11 @@
 
 ## Source and deployment are separate
 
-The default branch was reviewed at `6bd16d5f42bbb75989d7590ac7b33f7ae4e2f884` on 31 October 2026. This documentation cleanup builds on that source baseline.
+The original documentation review used `6bd16d5f42bbb75989d7590ac7b33f7ae4e2f884` on 31 October 2026. The 9 December 2026 consolidation is based on `d0652de7bafe044062b901d948b254465b3df4f6`. Historical observations are not current production verification.
 
-The [hosted application](https://aqlyra-ai.vercel.app) is developed through release branches. Features described in a release pull request should not be assumed to exist on `main`, and a passing candidate build should not be described as deployed.
+The [hosted application](https://aqlyra-ai.vercel.app) has independent frontend and backend deployment histories. Features described in a release pull request should not be assumed to exist on `main`, and a passing candidate build should not be described as deployed.
 
-The [integration candidate, PR #58](https://github.com/naim-munshi/aqlyra-rag-ai/pull/58), records consolidation of newer frontend, Core and RAG changes. At review time it remained open and described additional release gates. Its deployment notes reported separate backend and frontend commits. These are maintainer-recorded results, not a new live verification performed by this documentation review.
+The historical [integration candidate, PR #58](https://github.com/naim-munshi/aqlyra-rag-ai/pull/58), records consolidation of newer frontend, Core and RAG changes. At review time it remained open and described additional release gates. Its deployment notes reported separate backend and frontend commits. These are maintainer-recorded results, not a new live verification performed by this documentation review.
 
 ## What a reviewer can verify
 

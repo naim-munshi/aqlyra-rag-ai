@@ -1,0 +1,21 @@
+case_id	language	passage	query	expected_answer
+lock-ja	ja	駅前の月極自転車置き場では、登録ステッカーを紛失した場合、管理棟の窓口に会員番号を伝えて再発行を申し込む。	毎月契約している駐輪場のシールをなくした。貼り直すものはどう入手する？	管理棟の窓口に会員番号を伝えて再発行
+lock-en	en	For the station bicycle garage, a lost locker key must be reported at the service desk. Bring photo identification; sticker registration is not used for lockers.	駅の駐輪施設でロッカーの鍵が見つからない。受付には何を持参したらいい？	photo identification
+print-ja	ja	市民工房の大型プリンターで試し刷りを行うときは、廃棄予定のロール紙を使い、本番用の紙とは別のトレーから送る。	大判の作品を出力する前に印刷を確認したい。練習用にはどの紙を使えばいい？	廃棄予定のロール紙
+print-en	en	Fine-art prints at the makerspace must rest flat for two hours after the finished print leaves the large-format printer. The rule does not apply to rough proofs.	工房で本番の大きな絵を出力した。丸める前にどのくらい平らなまま置く？	two hours
+parcel-ja	ja	商店街の共同配送窓口で冷蔵便を預ける場合、到着予定の前日までに保冷箱を予約する。当日持ち込みの箱は受け付けない。	冷やしたまま荷物を届けてもらいたい。配送窓口の箱はいつまでに確保すればいい？	到着予定の前日まで
+parcel-en	en	The shopping district's parcel desk accepts returned insulated boxes until 18:00 on Fridays. Box returns are processed separately from chilled shipments.	商店街の配送カウンターに使い終わった保冷箱を返したい。金曜は何時まで？	18:00
+screen-ja	ja	映画祭で音声ガイド受信機を借りるには、上映前に受付でチケットを見せて整理札を受け取る。札は機器返却時に回収する。	映画祭で場面の説明をイヤホンで聞きたい。上映前に受付で何を提示する？	チケット
+screen-en	en	At the film festival, caption display devices must be returned to the side counter beside Screen 2, not to the box office or the audio receiver desk.	映画祭で借りた字幕用の端末、上映後はどこへ返却する？	side counter beside Screen 2
+water-ja	ja	集合住宅で計画断水がある日は、工事が終わってから共用廊下の掲示板に終了の案内が出るまでは、洗濯機を使わない。	マンションで予定されていた断水のあと、洗濯を再開してよい合図は何？	共用廊下の掲示板に終了の案内
+water-en	en	During planned building water outages, residents may collect drinking water from the lobby on the ground floor. Bring a clean personal container.	建物の水が止まる日に飲み水を分けてもらいたい。館内のどこに行けばいい？	lobby on the ground floor
+venue-ja	ja	地域ホールの合奏練習室では、土曜のキャンセル待ちは受付の用紙に記入する。予約サイトに待機枠は表示されない。	土曜日に楽器を合わせる部屋が満室。空きが出た順に呼んでもらう登録はどうやる？	受付の用紙に記入
+venue-en	en	The community hall allows one borrowed music stand per performer. Request extra stands at least 48 hours before rehearsal; room waiting lists do not reserve equipment.	ホールで合奏するとき、追加の譜面台は練習開始の何時間前までに頼めばいい？	48 hours before rehearsal
+garden-ja	ja	市民農園で区画を返すときは、支柱と名札を外した後、作業小屋の返却簿に区画番号と作業日を記入する。	借りていた畑を明け渡すとき、片付けが終わったら何を記録する？	返却簿に区画番号と作業日
+garden-en	en	Community garden members who need to swap irrigation shifts must place the change card in the green mailbox beside the tool shed by Wednesday noon.	市民農園の水やり当番を交換したい。変更カードはどこに投函する？	green mailbox beside the tool shed
+ferry-ja	ja	湾内フェリーの団体券を受け取る代表者は、出航の二十分前までに東桟橋の窓口で予約番号を申し出る。	みんなの船の切符をまとめて引き取る。出発の何分前までに手続きする？	出航の二十分前まで
+ferry-en	en	The harbor ferry allows a pet carrier to be taken aboard only through the west pier gate. Tickets for parties are collected at a different pier.	港の船にペット用キャリーを持ち込むとき、どちらの桟橋の入口を通ればいい？	west pier gate
+repair-ja	ja	修理カフェで持ち帰りとなった工具には黄色の札を付ける。受付は黄色の札の控えを次の開催日まで保管する。	修理会でその日には直らず、持ち帰る工具には何色の目印を付ける？	黄色の札
+repair-en	en	Items repaired at the repair café leave the bench only after a volunteer signs the work card; parts may be collected independently at the spare-parts table.	修理会で直し終えた品物を作業台から持っていく前に、作業カードに誰の署名がいる？	a volunteer
+market-ja	ja	朝市で臨時の出店場所を変更する場合は、開始前に入口の案内係へ旧区画と新区画を伝える。看板の張り替えだけでは変更扱いにならない。	朝市で売り場を移動するとき、入口の担当にどんな情報を伝える？	旧区画と新区画
+market-en	en	Morning market stalls that serve takeaway drinks must keep the reusable cup deposit box on the customer-facing edge of the table. Stall allocation signs go elsewhere.	朝市で持ち帰り飲料を売るとき、カップの保証金を入れる箱は机のどちら側？	customer-facing edge of the table

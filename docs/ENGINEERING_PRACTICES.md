@@ -11,6 +11,7 @@ Aqlyra is an independent AI product with its own conversation model, retrieval, 
 
 ## A coherent change, not a PR per edit
 
+- Before starting any change, search current main and all existing open PRs (including drafts). If the workstream already exists, update that PR; open a new PR only if no suitable proposal exists. During backlog cleanup, keep new feature development paused.
 - Use **one active PR per coherent engineering workstream** (e.g., voice reliability, RAG quality, authentication, conversation UX). Add related code, regression tests, CI fixes and docs in new commits to the **same PR**.
 - A small independently deployable security hotfix can justify its own narrow PR. Opening one PR per test, screenshot, status report, string or margin change normally does not.
 - Use descriptive commit subjects: `fix(voice): preserve RTC room across history update` or `fix(ui): center Aqlyra's welcome composer`. Subject lines explain observed behavior, not resemblance to another app.
@@ -22,7 +23,7 @@ Aqlyra is an independent AI product with its own conversation model, retrieval, 
 1. Record **source branch and exact commit** for every intended change; map live Vercel, Render and Railway deployments separately. Never assume `main` is currently deployed.
 2. Check affected behavior, authentication/tenant isolation, mobile layout, real voice call lifecycle, rate limits, database consistency and rollback where relevant.
 3. Complete exact-head CI and review before release. Real provider/microphone/security E2E requires separate evidence and cannot be inferred from green workflows.
-4. Rebase or retarget *stacked PRs* to the actual retained integration parent. Close a redundant PR only when its code is confirmed included by commit ancestry or the PR is explicitly an obsolete validation-only snapshot; link its retained successor in the closing note.
+4. Rebase or retarget *stacked PRs* to the actual retained integration parent. Close a redundant PR only after every unique change is retained in a verified successor or explicitly superseded by reviewed, tested current-main behavior. Mere shared ancestry or overlapping files do not prove semantic equivalence. Link the retained successor, exact commit and verification evidence in the closing note; do not close an unverified feature merely to reduce the count.
 5. **Closing a PR is not deleting code or Git history.** Never delete branches still referenced by a live deployment, another PR or a release rollback. Do not rewrite protected `main`.
 6. Do not publish credentials, session JWTs, private documents, recorded audio, personal user identifiers or account secrets in logs, review comments or screenshots.
 

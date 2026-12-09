@@ -8,13 +8,31 @@ This deployment is **local to your computer only** and is not safe to
 publish through Tailscale Funnel, Cloudflare Tunnel, port-forwarding,
 or an Internet-facing reverse proxy.
 
-## Start with one command
+## Use the merged `main` release
+
+PR #36 has been merged into `main`; Study Abroad is retained. Use the
+current default branch for new Mac acceptance runs. The historical
+`release/core-without-study-abroad-20261027` branch is still the source
+for the existing Render services, but it is not the current full-stack
+development baseline.
+
+In the existing checkout, first inspect local changes. If `git status --short`
+shows edits you need, stop and preserve them before switching branches.
 
 ```bash
 cd ~/aqlyra-rag-ai
+git status --short
+git fetch origin
+git switch main
 git pull --ff-only origin main
+git rev-parse HEAD
 bash scripts/ops/mac_local_up.sh
 ```
+
+The latest verified main release at the time of this update is
+`ae75660987c82763fcb1dbf57d98ab50d69009e2`. Re-check `git rev-parse HEAD`
+after pulling rather than pinning future local runs to this SHA. Running
+this local stack does not merge or deploy anything.
 
 If the repository does not exist yet:
 
@@ -45,6 +63,109 @@ The script:
 No database or upload volume is wiped, and no paid cloud resource is
 created. Existing non-placeholder configuration and credentials stay
 unchanged.
+
+## Local acceptance checklist
+
+Use synthetic data only. The local launcher starts a real app/database stack,
+but it does not create a public HTTPS deployment and does not replace the
+GitHub Actions security/E2E checks.
+
+1. Register test account A, retrieve its six-digit code from Mailpit, verify,
+   and sign in.
+2. Upload a small synthetic Markdown or PDF file in A's workspace and wait
+   until processing completes. Confirm A can see the document and its content.
+3. Sign out. Register a separate test account B using a different synthetic
+   email address, verify through Mailpit, and sign in. Confirm B sees no
+   documents, conversations or Study Abroad cases belonging to A.
+4. Sign back in as A and verify the Study Abroad workspace remains available.
+   Use only synthetic case details; do not enter passport data or real
+   application records.
+5. Check backend readiness and the frontend login page again after a restart.
+
+The exact-head GitHub Actions **Native ARM64 Full-stack Predeploy** workflow
+also runs automated two-account HTTP checks against disposable PostgreSQL /
+pgvector and Redis. PR #247's exact-head CI passed 13/13, including native ARM64 full-stack
+acceptance. That is an automated Linux ARM64/container acceptance run, not a
+manual test on this physical Mac. This local checklist remains to be completed
+on the Mac before claiming Mac-specific acceptance. The workflow uses deterministic CI providers and does not prove
+live HTTPS, real SMTP/Google OAuth, real-model quality, voice-provider behavior,
+or offsite backup recovery.
+
+To inspect the running local stack without deleting volumes:
+
+```bash
+docker compose --env-file backend/.env -f docker-compose.yml \\
+  -f docker-compose.mac-local.yml --profile production ps
+```
+
+To stop containers while retaining the database and uploads, use:
+
+```bash
+docker compose --env-file backend/.env -f docker-compose.yml \\
+  -f docker-compose.mac-local.yml --profile production stop
+```
+
+Do not use `down -v` or prune volumes. No Cloudflare/Quick Tunnel is enabled
+by this procedure; keep the app loopback-only until a separate public HTTPS
+staging design and its authentication controls are reviewed.
+
+## Recover a diverged Mac checkout without rewriting Git history
+
+When `git pull --ff-only origin main` fails because the local branch has
+diverged, **do not** run `git reset --hard`, force-pull, or delete the
+existing checkout. You can run the reviewed current `main` in a separate
+detached worktree without rewriting the original repository:
+
+```bash
+cd ~/aqlyra-rag-ai
+git status --short --branch
+git fetch origin main
+git worktree list
+
+# Only create a fresh worktree when the destination does not yet exist.
+if [ ! -e "$HOME/aqlyra-rag-ai-live" ]; then
+  git worktree add --detach "$HOME/aqlyra-rag-ai-live" origin/main
+fi
+
+cd ~/aqlyra-rag-ai-live
+git log -1 --format='%h %s'
+test -f scripts/ops/mac_local_up.sh
+```
+
+Verify that the displayed commit matches the reviewed GitHub main
+before starting. If `~/aqlyra-rag-ai-live` already exists, do not
+blindly reuse it; inspect `git status`, `git rev-parse HEAD`, and
+`git worktree list` instead. The worktree shares Git objects but does
+not overwrite the original worktree's files, branch or uncommitted edits.
+
+**Important: Docker Compose project identity and existing data.**
+By default Compose derives its project name from the checkout directory:
+`aqlyra-rag-ai` and `aqlyra-rag-ai-live` can use *different*
+`postgres_data` and `uploads_data` volumes. That isolation keeps the
+original data untouched but means the new worktree might appear to have
+an empty database. The app's fixed container names can also conflict
+with running containers from the original checkout. Before startup,
+inspect without stopping or removing anything:
+
+```bash
+docker ps -a --filter 'name=aqlyra-' --format '{{.Names}} {{.Status}}'
+docker volume ls --format '{{.Name}}' | grep 'aqlyra' || true
+```
+
+If old Aqlyra containers (including stopped ones) exist, stop here and resolve the
+container-name collision deliberately; do not delete or prune containers
+or volumes. For a new, isolated local instance, after checking that no
+old services are in the way, run `bash scripts/ops/mac_local_up.sh`
+from the new worktree. Its `backend/.env` is also separate from the
+original checkout's `backend/.env`.
+
+Do **not** set `COMPOSE_PROJECT_NAME` to the original project's name
+merely to make data appear in the new worktree. Doing so may attach
+the new application code to an existing database and automatically run
+Alembic migrations against it. Reuse an existing project/volume only
+after identifying its owner, making a verified backup and reviewing
+migration compatibility. Never run `docker compose down -v`,
+`docker volume prune` or destructive Git cleanup as a recovery shortcut.
 
 ## Open the real software
 
@@ -111,14 +232,18 @@ Never run `docker compose down -v`, `docker volume prune`,
 or `docker system prune --volumes` to troubleshoot; those can
 destroy the database or uploads.
 
-## Public hosting is a different release gate
+## Public production is separate from this local stack
 
-The hosted application at [aqlyra-ai.vercel.app](https://aqlyra-ai.vercel.app)
-is separate from this local FastAPI instance. Running this guide does not
-change or connect the hosted application. See [Project status](PROJECT_STATUS.md)
-for the distinction between the default branch and release branches.
+The public deployment is separate: the Vercel frontend
+`aqlyra-ai.vercel.app` and Render API
+`aqlyra-api-free-launch.onrender.com` are independently deployed services.
+This local Compose stack does **not** connect to or update those services.
+Public health/readiness checks passing do not prove durable upload storage,
+off-site backup recovery, real SMTP/OAuth acceptance, or provider-backed
+AI quality. The live API currently reports local storage writes disabled
+and artifact storage as ephemeral-test-only.
 
-Public deployment requires authenticated HTTPS, persistent private storage,
-rate limits, real email delivery and configured model services. Keep the
-local Mailpit inbox and database ports private. Consult
-[Staging](STAGING.md) for acceptance criteria.
+Do not expose the local test Mailpit inbox, Docker DB ports, or deterministic
+fake model mode to the Internet. Do not treat running this local profile as
+a production deploy. For public-host changes, use the separately reviewed
+staging and deployment procedures in [STAGING.md](STAGING.md).

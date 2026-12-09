@@ -75,20 +75,26 @@ def resolve_conversation_document_scope(
             )
         )
 
-        existing_set = set(
-            existing_document_ids
-        )
+        if len(set(requested_document_ids)) != len(requested_document_ids):
+            raise ConversationDocumentScopeError(
+                "Duplicate document selections are not allowed"
+            )
 
-        new_document_ids = tuple(
+        existing_set = set(existing_document_ids)
+
+        # Document IDs are stable source identities. Filenames are display
+        # metadata, not replacement keys: two independent uploads may share
+        # a filename. A new source enters this conversation only when the
+        # caller explicitly selects its document ID.
+        requested_new_ids = [
             document_id
-            for document_id
-            in requested_document_ids
+            for document_id in requested_document_ids
             if document_id not in existing_set
-        )
-
+        ]
+        new_document_ids = tuple(requested_new_ids)
         effective_document_ids = (
             existing_document_ids
-            + new_document_ids
+            + tuple(requested_new_ids)
         )
 
     else:
@@ -116,6 +122,7 @@ def resolve_conversation_document_scope(
             Document.id,
             Document.user_id,
             Document.status,
+            Document.content_type,
         ).where(
             Document.id.in_(
                 effective_document_ids
@@ -157,13 +164,31 @@ def resolve_conversation_document_scope(
             "are not available"
         )
 
+    # Knowledge/RAG requires completed indexing; uploaded files are
+    # never eligible as ungrounded knowledge sources. Normal Converse
+    # may inspect ONE uploaded image directly with the multimodal
+    # provider, after the same per-owner and existence checks above.
+    # The image itself is independently verified against the cloud
+    # upload intent + stored SHA256 before pixels reach the provider.
+    direct_image_turn = (
+        conversation.mode == "normal"
+        and len(effective_document_ids) == 1
+    )
+    direct_image_types = {
+        "image/png",
+        "image/jpeg",
+        "image/webp",
+    }
     not_ready = [
         document_id
-        for document_id
-        in effective_document_ids
-        if (
-            documents[document_id].status
-            != "ready"
+        for document_id in effective_document_ids
+        if not (
+            documents[document_id].status == "ready"
+            or (
+                direct_image_turn
+                and documents[document_id].status == "uploaded"
+                and documents[document_id].content_type in direct_image_types
+            )
         )
     ]
 

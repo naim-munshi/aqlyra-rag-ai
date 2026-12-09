@@ -8,7 +8,9 @@ Describe the user-observed defect or independently valuable capability. Use **Aq
 - Based on branch and exact commit:
 - Existing production services affected:
 - Supersedes or depends on existing PRs:
-- Is this a necessary independent PR, or should it be a commit on an existing workstream PR?
+- Existing PR/main search performed (links and relevant exact commits):
+- Why an independent PR is necessary if no existing workstream fits:
+- Unique changes and verification required before any duplicate closure:
 
 ## Evidence and verification
 

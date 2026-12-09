@@ -1,3 +1,5 @@
+from datetime import timedelta
+
 from fastapi.testclient import TestClient
 from sqlalchemy import select
 from sqlalchemy.orm import Session
@@ -48,10 +50,11 @@ def create_document(
     user: User,
     suffix: str,
     status: str = "ready",
+    original_filename: str | None = None,
 ) -> Document:
     document = Document(
         user_id=str(user.id),
-        original_filename=f"{suffix}.txt",
+        original_filename=original_filename or f"{suffix}.txt",
         stored_filename=f"{suffix}.txt",
         storage_path=f"tests/{suffix}.txt",
         content_type="text/plain",
@@ -742,3 +745,97 @@ def test_knowledge_scope_rejects_document_51(
         db_session,
         conversation_id=conversation_id,
     ) == stored_scope
+
+def test_same_filename_documents_keep_independent_knowledge_scope(
+    client: TestClient,
+    db_session: Session,
+    monkeypatch,
+) -> None:
+    user = create_user(db_session, suffix="scope-same-name-owner")
+    previous = create_document(
+        db_session,
+        user=user,
+        suffix="policy-v1",
+        original_filename="current-policy.md",
+    )
+    newer_same_name = create_document(
+        db_session,
+        user=user,
+        suffix="policy-v2",
+        original_filename="current-policy.md",
+    )
+    newer_same_name.created_at = previous.created_at + timedelta(seconds=1)
+    db_session.commit()
+    db_session.refresh(newer_same_name)
+
+    authenticate_as(user)
+    first_conversation_id = create_knowledge_conversation(client)
+    second_conversation_id = create_knowledge_conversation(client)
+    db_session.add_all([
+        ConversationDocument(
+            conversation_id=first_conversation_id,
+            document_id=previous.id,
+        ),
+        ConversationDocument(
+            conversation_id=second_conversation_id,
+            document_id=previous.id,
+        ),
+    ])
+    db_session.commit()
+
+    captured: list[tuple[str, ...]] = []
+
+    def execute(**kwargs):
+        captured.append(tuple(kwargs["document_ids"]))
+        return fake_result()
+
+    monkeypatch.setattr(conversations_api, "execute_chat_turn", execute)
+
+    # A newer upload with the same filename is not an implicit replacement.
+    response = client.post(
+        f"/api/v1/conversations/{first_conversation_id}/messages",
+        json={
+            "content": "Use the current policy.",
+            "document_ids": [],
+        },
+    )
+    assert response.status_code == 200, response.text
+    assert captured[-1] == (previous.id,)
+    assert get_scope_ids(
+        db_session,
+        conversation_id=first_conversation_id,
+    ) == (previous.id,)
+
+    # Explicitly selecting the new document adds it as a distinct source.
+    response = client.post(
+        f"/api/v1/conversations/{first_conversation_id}/messages",
+        json={
+            "content": "Also consider the other policy file.",
+            "document_ids": [newer_same_name.id],
+        },
+    )
+    assert response.status_code == 200, response.text
+    assert captured[-1] == (previous.id, newer_same_name.id)
+    assert set(get_scope_ids(
+        db_session,
+        conversation_id=first_conversation_id,
+    )) == {previous.id, newer_same_name.id}
+
+    # Adding the newer source to one conversation does not change another.
+    response = client.post(
+        f"/api/v1/conversations/{second_conversation_id}/messages",
+        json={
+            "content": "Continue with my original policy.",
+            "document_ids": [],
+        },
+    )
+    assert response.status_code == 200, response.text
+    assert captured[-1] == (previous.id,)
+    assert get_scope_ids(
+        db_session,
+        conversation_id=second_conversation_id,
+    ) == (previous.id,)
+
+    # Both uploaded source records remain available.
+    assert db_session.get(Document, previous.id) is not None
+    assert db_session.get(Document, newer_same_name.id) is not None
