@@ -1,8 +1,8 @@
 # Aqlyra FastAPI backend
 
-The production API for the Aqlyra AI platform. Source is released separately from the frontend Vercel branch and optional SearXNG gateway.
+The FastAPI backend for the existing Aqlyra AI application. The public demo is a sample-based preview; the API-connected application remains **pre-production beta** and is not enterprise-production certified. Backend/API deployments are managed separately from the Vercel frontend and optional SearXNG gateway.
 
-**Production beta:** https://aqlyra-api-free-launch.onrender.com · [Main README](../README.md) · [Status matrix](../docs/PRODUCTION_STATUS_2026-10-31.md)
+**API-connected status:** Pre-production beta · https://aqlyra-api-free-launch.onrender.com · [Main README](../README.md) · [Status matrix](../docs/PRODUCTION_STATUS_2026-10-31.md)
 
 ## Runtime services
 
@@ -35,6 +35,6 @@ AI providers require separate opt-in configuration. Tests may use deterministic 
 - `GET /api/v1/readiness`: dependency checks; no raw secrets.
 - `GET /api/v1/metrics`: operational metrics per security configuration.
 
-Deployment branch: `release/core-without-study-abroad-20261027`. Verify the exact Render deployed SHA before claiming a code change is live. Never merge to protected `main` without approval. Browser Agent disabled by default; the keyless search backend must not replace Tavily until broad, cited live tests pass.
+Candidate branch (historical name): `release/core-without-study-abroad-20261027`; Study Abroad is retained in this release candidate. Verify the exact Render deployed SHA before claiming a code change is live. Never merge to protected `main` without approval. Browser Agent disabled by default; the keyless search backend must not replace Tavily until broad, cited live tests pass.
 
 See [full acceptance](../docs/RELEASE_ACCEPTANCE.md), [demo script](../docs/PRODUCT_DEMO_AND_ACCEPTANCE.md) and [recorded status](../docs/PRODUCTION_STATUS_2026-10-31.md).

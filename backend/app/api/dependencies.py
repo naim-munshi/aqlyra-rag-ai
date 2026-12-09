@@ -38,10 +38,8 @@ def get_current_user(
     except InvalidTokenError as exc:
         raise credentials_exception from exc
 
-    # JWT signature/expiry were verified; establish transaction-local tenant
-    # identity before the first user row is read. Database RLS is opt-in.
+    # Verified token subject before the first user query.
     bind_authenticated_tenant(db, user_id)
-
     user = get_user_by_id(
         db=db,
         user_id=user_id,

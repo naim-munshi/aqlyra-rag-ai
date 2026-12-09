@@ -33,7 +33,6 @@ def get_current_admin(
     """Explicit immutable user-ID allowlist; disabled if not configured."""
     if not is_admin_user(user):
         raise HTTPException(status_code=403, detail="Forbidden")
-    # Escalation is only possible AFTER the trusted admin allowlist passes.
     permit_verified_admin_scope(db)
     return user
 

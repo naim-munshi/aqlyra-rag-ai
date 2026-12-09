@@ -3,7 +3,7 @@ name: Disposable Backup + Restore Acceptance
 on:
   pull_request:
     branches:
-      - "release/**"
+      - main
     paths:
       - ".github/workflows/restore-disposable-acceptance.yml"
       - "scripts/ops/backup.sh"

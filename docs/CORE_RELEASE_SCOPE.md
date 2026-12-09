@@ -1,55 +1,33 @@
-# Aqlyra core release scope — Study Abroad deferred (2026-10-27)
+# Aqlyra release scope — Study Abroad retained
 
-## Source control and scope
+**Owner directive — 2026-12-01:** Study Abroad remains an active product feature and is included in PR #36. This document replaces the older core-only scope notes.
 
-- **Core candidate:** `release/core-without-study-abroad-20261027`,
-  created as a clean branch from the protected `main` release base.
-- **Source of integration:** the verified code snapshot of Draft PR #35,
-  commit `6458786dc1c79b549ebc0800f936fbc127d8e2f7`.
-- **Excluded**: all Study Abroad API, models, business logic, schemas,
-  migration `d4ec2f9b7860`, tests, Next.js route and UI.
-  The authenticated /study-abroad page and /api/v1/study-abroad APIs must
-  respond 404 rather than being displayed or operating unexpectedly.
-- **Included**: existing RAG document ingestion, indexing, embeddings,
-  pgvector schema and hybrid retrieval; auth and revocation fixes; AI Files;
-  Web Research; the Browser Agent in disabled/fail-closed production mode;
-  all security and release-gate fixes.
-- **No deletion or alteration of current production user data**, migrations,
-  uploads, document schemas, embeddings or credentials.
-- The original 2026-10-27 README was frozen for the initial candidate; it was later superseded by a 2026-10-31 production-beta README with explicitly bounded live verification. See [Production Status](PRODUCTION_STATUS_2026-10-31.md).
+## Included release surface
 
-Study Abroad is preserved on its feature/integration branches for a later
-separate review. Do not copy a mixed Study Abroad database migration into
-this release or attempt to run `alembic downgrade` against real user data
-to exclude that feature. If a *staging* database already applied the
-deferred revision, use a fresh disposable staging database rather than
-a destructive downgrade. Never delete live data to adjust scope.
+- Core chat, Knowledge/RAG, document upload/indexing, retrieval and citations.
+- Auth/session protections, tenant isolation, AI Files, Web Research and guarded Agent Harness/Browser Agent behavior.
+- **Study Abroad:** owner-scoped cases, checklists, linked documents, university shortlists, program-fit analysis, official-source research, evidence brief and the Next.js workspace/BFF.
+- Regression tests for Study Abroad API behavior, owner/cross-tenant access, checklist/document rebinding, source evidence, UI, proxy security and disposable E2E.
+- The sidebar exposes both Study Abroad and AI Files.
 
-## Merge controls
+## Database and migration policy
 
-A user authorized merging the **core except Study Abroad**. Actual merge
-must still satisfy the active GitHub `main` Ruleset: independent review,
-the required 11 CI job checks on the exact head, no stale approvals, and
-the release acceptance requirements in `docs/RELEASE_ACCEPTANCE.md`.
-Do not bypass this Ruleset; do not merge the old mixed Draft PR #33/#35
-by accident. Production deployment is separately gated.
+- Keep the original additive migrations `d4ec2f9b7860` (Study Abroad case/document/research/university tables) and `0bd6703bf8a4` (program-fit columns) in the Alembic chain.
+- Fresh databases must create the feature schema through the normal forward migration chain.
+- Existing installations keep their Study Abroad records. Do not remove tables, data or feature columns and do not run destructive downgrades.
+- Validate fresh install and upgrade paths on a disposable restored database before any production rollout. This code change does not authorize a production migration or deployment.
 
-## Phase sequence
+## Feature safety
 
-1. GitHub main protection verified.
-2. Staging infrastructure: currently incomplete. Existing Railway
-   `Aqlyra-Staging` has uncommitted backend + pgvector service drafts but
-   no confirmed live deployment, private volumes, Redis or frontend.
-   Select a host design and verify disposable, persistent, isolated
-   staging before real acceptance.
-3. Auth/session/privacy real E2E using at least two staging accounts.
-4. LLM-backed semantic RAG grounding, citations and tenant-isolation
-   acceptance.
-5. AI Files exports and Office/PDF multilingual reviews, **excluding**
-   Study Abroad.
-6. Browser/renderer worker isolation (or Browser Agent remains disabled).
-7. Off-host encrypted backup + tested restore, documented RPO/RTO.
-8. Independent release review, gradual deploy, live smoke, alerts
-   and rollback.
+- Study cases, linked documents and research records remain owner-scoped.
+- Cross-account access must fail closed; linked source documents remain owned by the account and are not duplicated or shared automatically.
+- Research and program criteria must preserve source provenance and distinguish verified requirements, user-provided facts and unknowns. Do not claim admission, credit-transfer or visa approval.
+- A successful unit/CI test is not evidence of real provider-backed research, production staging, or live external service availability.
 
-See `docs/GITHUB_RULESET.md` and Issue #34 for remaining evidence.
+## Release controls and current gates
+
+- Deployment-linked candidate branch: `release/core-without-study-abroad-20261027`; its name is historical and does **not** describe current scope. Study Abroad is included. Do not rename this branch without coordinating the existing Render branch linkage.
+- Require all 11 configured check contexts to pass on the exact final head, plus an independent review and resolved review threads.
+- The active `aqlyra-main-production-gate` now requires one independent approval (API-verified). Latest-push approval is still disabled in the live ruleset and must be enabled and read back before merge.
+- Live staging with backend, frontend, Postgres/pgvector, Redis, real HTTPS/providers, two-account acceptance and tested off-host backup/restore remains a separate release gate.
+- No ruleset bypass, production deploy, database mutation or merge is implied by this branch work.

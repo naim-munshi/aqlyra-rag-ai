@@ -10,6 +10,8 @@ from sqlalchemy import text
 from sqlalchemy.exc import DBAPIError
 
 from conftest import test_engine
+from app.database.base import Base
+from datetime import date
 
 
 _POLICY_PATH = (
@@ -23,7 +25,7 @@ def test_tenant_rls_denies_missing_context_and_cross_user_reads_or_writes() -> N
         "RLS acceptance must not run against a production database"
     )
     script = _POLICY_PATH.read_text(encoding="utf-8")
-    assert script.count("CREATE POLICY aqlyra_tenant_scope") == 17
+    assert script.count("CREATE POLICY aqlyra_tenant_scope") == 20
     assert "GRANT ALL" not in script
     assert "GRANT USAGE ON SCHEMA public TO aqlyra_tenant_runtime" in script
     executable_sql = "\n".join(
@@ -87,6 +89,18 @@ def test_tenant_rls_denies_missing_context_and_cross_user_reads_or_writes() -> N
                     {"id": "memory-" + who, "owner": who},
                 )
 
+                # Core inserts use model defaults and remain inside the rollback.
+                for table, values in (
+                    ("projects", {"id": "project-" + who, "user_id": who, "name": "synthetic", "mode": "normal"}),
+                    ("agent_runs", {"id": "run-" + who, "trace_id": "trace-" + who,
+                                    "user_id": who, "question_redacted": "synthetic"}),
+                    ("agent_steps", {"id": "step-" + who, "run_id": "run-" + who,
+                                     "step_index": 0, "step_type": "synthetic"}),
+                    ("agent_daily_usage", {"id": "usage-" + who, "user_id": who,
+                                           "usage_date": date(2026, 1, 1)}),
+                ):
+                    connection.execute(Base.metadata.tables[table].insert().values(**values))
+
             # Exercise the actual non-owner role; owner/BYPASSRLS tests are invalid.
             connection.exec_driver_sql(
                 "SET LOCAL ROLE aqlyra_tenant_runtime"
@@ -99,17 +113,21 @@ def test_tenant_rls_denies_missing_context_and_cross_user_reads_or_writes() -> N
             connection.execute(text(
                 "SELECT set_config('aqlyra.tenant_user_id', '', true)"
             ))
-            for table in ("users", "conversations", "messages", "memories"):
+            for table in ("users", "documents", "conversations", "projects", "memories", "cloud_upload_intents", "study_cases", "document_units", "document_chunks", "embedding_records", "memory_embeddings", "messages", "conversation_documents", "message_attachments", "study_case_documents", "study_research_reports", "study_universities", "agent_runs", "agent_steps", "agent_daily_usage"):
                 assert connection.execute(
                     text("SELECT count(*) FROM public." + table)
                 ).scalar_one() == 0
+            for table in ("refresh_sessions", "password_reset_codes", "email_verification_codes"):
+                assert connection.execute(text(
+                    "SELECT has_table_privilege(current_user, :table, 'SELECT')"
+                ), {"table": "public." + table}).scalar_one() is False
 
             # Tenant one sees only their records, including child messages.
             connection.execute(text(
                 "SELECT set_config('aqlyra.tenant_user_id', "
                 "'test-tenant-one', true)"
             ))
-            for table in ("users", "conversations", "messages", "memories"):
+            for table in ("users", "conversations", "messages", "memories", "projects", "agent_runs", "agent_steps", "agent_daily_usage"):
                 assert connection.execute(
                     text("SELECT count(*) FROM public." + table)
                 ).scalar_one() == 1
@@ -135,6 +153,19 @@ def test_tenant_rls_denies_missing_context_and_cross_user_reads_or_writes() -> N
                 "ROLLBACK TO SAVEPOINT rls_expected_reject"
             )
             connection.exec_driver_sql("RELEASE SAVEPOINT rls_expected_reject")
+
+            # Existing foreign keys alone allow linking another tenant's project.
+            for name, statement in (
+                ("project", "UPDATE public.conversations SET project_id = 'project-test-tenant-two' "
+                            "WHERE id = 'conversation-test-tenant-one'"),
+                ("agent", "UPDATE public.agent_steps SET run_id = 'run-test-tenant-two' "
+                          "WHERE id = 'step-test-tenant-one'"),
+            ):
+                with connection.begin_nested() as savepoint:
+                    with pytest.raises(DBAPIError) as rejected:
+                        connection.execute(text(statement))
+                    assert getattr(rejected.value.orig, "sqlstate", None) == "42501", name
+                    savepoint.rollback()
 
             # Change the transaction-local actor only for test assertion.
             connection.execute(text(

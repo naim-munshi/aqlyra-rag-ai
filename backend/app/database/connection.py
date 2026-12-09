@@ -35,6 +35,7 @@ def get_db():
         yield db
     finally:
         db.close()
+
 # Staged tenant-scoped DB access is opt-in until all production prerequisites
 # are verified. A regular Neon owner role has BYPASSRLS and is NOT protected
 # by an RLS policy. SET LOCAL ROLE changes the current effective role only
