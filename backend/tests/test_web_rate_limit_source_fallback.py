@@ -138,3 +138,60 @@ def test_source_only_notice_respects_bengali_and_japanese(public_web):
             )
         assert marker in response.answer
         assert response.answer.endswith("[W1]")
+
+
+def test_cloudflare_public_research_needs_separate_opt_in(monkeypatch):
+    from app.llms import cloudflare_fallback
+
+    monkeypatch.setattr(settings, "LLM_PROVIDER", "groq")
+    monkeypatch.setattr(settings, "WEB_RESEARCH_GROQ_FALLBACK_ENABLED", False)
+    monkeypatch.setattr(settings, "CLOUDFLARE_LLM_FALLBACK_ENABLED", True)
+    monkeypatch.setattr(settings, "WEB_RESEARCH_CLOUDFLARE_FALLBACK_ENABLED", False)
+    assert registry.create_bounded_web_fallback_provider() is None
+
+    created = []
+    monkeypatch.setattr(
+        cloudflare_fallback, "CloudflareTextProvider",
+        lambda **kwargs: created.append(kwargs) or object(),
+    )
+    monkeypatch.setattr(settings, "WEB_RESEARCH_CLOUDFLARE_FALLBACK_ENABLED", True)
+    monkeypatch.setattr(settings, "WEB_RESEARCH_LLM_TIMEOUT_SECONDS", 6.0)
+    monkeypatch.setattr(settings, "LLM_TIMEOUT_SECONDS", 40.0)
+    assert registry.create_bounded_web_fallback_provider() is not None
+    assert len(created) == 1
+    assert created[0]["timeout_seconds"] == 6.0
+    assert created[0]["max_output_tokens"] <= 700
+
+
+@pytest.mark.parametrize("cited", [True, False])
+def test_public_cloudflare_only_returns_validly_cited_generation(
+    public_web, monkeypatch, cited,
+):
+    from app.services.web_research_service import WebResearchEvidenceError
+
+    calls = []
+
+    class Alternate:
+        def generate(self, *, instructions, input_text):
+            calls.append(input_text)
+            return LLMGeneration(
+                text="Public city observations [W1]." if cited else "An uncited claim.",
+                provider_name="cloudflare", model_name="@cf/openai/gpt-oss-20b",
+            )
+
+    monkeypatch.setattr(settings, "LLM_PROVIDER", "groq")
+    monkeypatch.setattr(web, "create_latency_bounded_web_provider", Throttled)
+    monkeypatch.setattr(web, "create_bounded_web_fallback_provider", Alternate)
+    question = "What is the weather in Tokyo?"
+    with httpx.Client(transport=httpx.MockTransport(public_http)) as client:
+        if cited:
+            assert research_web(question, client=client).provider_name == "cloudflare"
+        else:
+            with pytest.raises(WebResearchEvidenceError):
+                research_web(question, client=client)
+    assert len(calls) == 1
+    import json
+    assert set(json.loads(calls[0])) == {
+        "user_question", "research_mode", "search_time_filter",
+        "included_domains", "retrieved_public_evidence",
+    }

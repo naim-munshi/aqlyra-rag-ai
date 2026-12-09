@@ -1,0 +1,248 @@
+[
+  {
+    "id": "archive-hours",
+    "kind": "multipart",
+    "question": "When is the archive open and where do bags go?",
+    "chunks": {
+      "door": "Archive opens at 10:00.",
+      "locker": "Bags go in a locker outside the reading room.",
+      "welcome": "The brochure welcomes visitors to the archive."
+    },
+    "required": [
+      "door",
+      "locker"
+    ],
+    "ranked_lists": [
+      [
+        [
+          "door",
+          0.98
+        ],
+        [
+          "welcome",
+          0.91
+        ]
+      ],
+      [
+        [
+          "locker",
+          0.4
+        ],
+        [
+          "welcome",
+          0.29
+        ]
+      ]
+    ]
+  },
+  {
+    "id": "dated-revisions",
+    "kind": "conflict",
+    "question": "Compare the March and July reimbursement limits.",
+    "chunks": {
+      "march": "The March memo sets a 40 dollar cap.",
+      "july": "The July memo sets a 60 dollar cap.",
+      "forms": "Use the reimbursement form to file a claim."
+    },
+    "required": [
+      "march",
+      "july"
+    ],
+    "ranked_lists": [
+      [
+        [
+          "march",
+          0.96
+        ],
+        [
+          "forms",
+          0.86
+        ]
+      ],
+      [
+        [
+          "july",
+          0.81
+        ],
+        [
+          "forms",
+          0.63
+        ]
+      ]
+    ]
+  },
+  {
+    "id": "shared-primary",
+    "kind": "control",
+    "question": "Which registration desk handles both training sessions?",
+    "chunks": {
+      "desk": "Both sessions use the east desk.",
+      "spring": "The spring session takes place in April.",
+      "fall": "The fall session takes place in October."
+    },
+    "required": [
+      "desk"
+    ],
+    "ranked_lists": [
+      [
+        [
+          "desk",
+          0.7
+        ],
+        [
+          "spring",
+          0.6
+        ]
+      ],
+      [
+        [
+          "desk",
+          0.73
+        ],
+        [
+          "fall",
+          0.64
+        ]
+      ]
+    ]
+  },
+  {
+    "id": "noisy-head",
+    "kind": "multipart",
+    "question": "What fee and renewal interval apply to a resident permit?",
+    "chunks": {
+      "fee": "Residents pay a 25 dollar fee.",
+      "renewal": "Resident permits renew every 12 months.",
+      "visitors": "Visitor passes do not need renewal."
+    },
+    "required": [
+      "fee",
+      "renewal"
+    ],
+    "ranked_lists": [
+      [
+        [
+          "fee",
+          0.98
+        ],
+        [
+          "renewal",
+          0.95
+        ]
+      ],
+      [
+        [
+          "visitors",
+          0.63
+        ],
+        [
+          "renewal",
+          0.51
+        ]
+      ]
+    ]
+  },
+  {
+    "id": "extra-query",
+    "kind": "multipart",
+    "question": "What time does loading stop and which phone number reaches dispatch?",
+    "chunks": {
+      "cutoff": "Loading stops at 16:00.",
+      "dispatch": "Dispatch is extension 205.",
+      "holiday": "The depot is closed on holidays.",
+      "lobby": "The lobby is next to loading."
+    },
+    "required": [
+      "cutoff",
+      "dispatch"
+    ],
+    "ranked_lists": [
+      [
+        [
+          "cutoff",
+          0.96
+        ],
+        [
+          "lobby",
+          0.64
+        ]
+      ],
+      [
+        [
+          "holiday",
+          0.79
+        ],
+        [
+          "lobby",
+          0.62
+        ]
+      ],
+      [
+        [
+          "dispatch",
+          0.89
+        ]
+      ]
+    ]
+  },
+  {
+    "id": "unrelated",
+    "kind": "missing",
+    "question": "Can a student renew the bus pass online?",
+    "chunks": {
+      "signup": "Students can register for library cards online.",
+      "price": "Day passes are available on the bus."
+    },
+    "required": [],
+    "ranked_lists": [
+      [
+        [
+          "signup",
+          0.35
+        ]
+      ],
+      [
+        [
+          "price",
+          0.33
+        ]
+      ]
+    ]
+  },
+  {
+    "id": "no-candidates",
+    "kind": "missing",
+    "question": "When are workshop supplies delivered?",
+    "chunks": {},
+    "required": [],
+    "ranked_lists": [
+      [],
+      []
+    ]
+  },
+  {
+    "id": "one-query",
+    "kind": "control",
+    "question": "What is the front desk extension?",
+    "chunks": {
+      "front": "Call extension 413 for the front desk.",
+      "supervisor": "The floor manager starts work at 12:00."
+    },
+    "required": [
+      "front"
+    ],
+    "ranked_lists": [
+      [
+        [
+          "front",
+          0.84
+        ],
+        [
+          "supervisor",
+          0.36
+        ]
+      ],
+      []
+    ]
+  }
+]

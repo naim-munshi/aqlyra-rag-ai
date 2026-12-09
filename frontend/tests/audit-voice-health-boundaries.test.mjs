@@ -31,7 +31,7 @@ test("frontend readiness maintains no-cache, request ID and retry hints", async 
   const oldBackend = process.env.BACKEND_API_URL;
   try {
     process.env.BACKEND_API_URL = "https://backend.example.test";
-    globalThis.fetch = async () => new Response(null, {
+    globalThis.fetch = async () => Response.json({ status: "ready" }, {
       status: 200, headers: { "X-Request-ID": "synthetic-id" },
     });
     const ready = await healthGet();

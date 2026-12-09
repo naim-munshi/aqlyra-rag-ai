@@ -1,0 +1,481 @@
+{
+  "status": "verified_real_production_weight_static_384d_synthetic",
+  "upstream_repo": "hotchpotch/bekko-static-embedding-v1",
+  "upstream_revision": "c18167b8f244c1bc6de21ce9b710bac8a29c4615",
+  "model": "bekko-static-multilingual-int8-mrl384-v1",
+  "dimension": 384,
+  "documents": 10,
+  "content_chunks": 30,
+  "queries": 60,
+  "source_file_sha256": {
+    "continuity_plan.md": "ba996d65e73a35ba0063cb6123ba6723d6c67a03c8069d956e3bcd462bfdf303",
+    "data_governance.md": "6c478bd945b0d74f202111ad646f0e3c49f13de96d3727e2962e538f182f8d2d",
+    "deployment_guide.md": "bc516d3aa8fdeeda36676148eb2ad7162315de50746399d68a788b76114de173",
+    "finance_controls.md": "08d18eb3ff72da10b9b743a009016a4596623966775bc634f3a150d32dd242d0",
+    "operations_policy.md": "19d0ff42417b1520e6cc4c93cbf82664fada7e05036c7066d89c98140e6e114b",
+    "platform_handbook.md": "27703101efe8be3496568c79443d9f180b1220a7209d26ac574e87a3cccde2b4",
+    "privacy_standard.md": "56f4d1a9e272e3ea3b7e75ae089d7f3a62e3db6e4020a93660340283cc11366c",
+    "research_notes.md": "b0470fc43bb1d5fdb5619593adfcaecbfc89be1e9c1b933618abb8151cf52184",
+    "security_policy.md": "c10453f6780d7af2442766452b49a8ee7f2690da4ce068382e4ab67105afc3f5",
+    "support_manual.md": "a29f869b8505f0ebade7e685f3d236200e707b04b5f71c3fc626a7210c11450d"
+  },
+  "scores_by_language": {
+    "en": {
+      "cases": 20,
+      "hit_at_1": 0.7,
+      "hit_at_3": 0.9,
+      "hit_at_5": 0.95,
+      "mrr_at_5": 0.81
+    },
+    "ja": {
+      "cases": 20,
+      "hit_at_1": 0.35,
+      "hit_at_3": 0.55,
+      "hit_at_5": 0.65,
+      "mrr_at_5": 0.4533
+    },
+    "bn": {
+      "cases": 20,
+      "hit_at_1": 0.6,
+      "hit_at_3": 0.75,
+      "hit_at_5": 0.85,
+      "mrr_at_5": 0.6917
+    },
+    "all": {
+      "cases": 60,
+      "hit_at_1": 0.55,
+      "hit_at_3": 0.7333,
+      "hit_at_5": 0.8167,
+      "mrr_at_5": 0.6517
+    }
+  },
+  "per_query": [
+    {
+      "query_id": "security-review-month",
+      "language": "en",
+      "expected_document": "security_policy.md",
+      "top1_document": "security_policy.md",
+      "first_relevant_rank": 1
+    },
+    {
+      "query_id": "security-review-month",
+      "language": "ja",
+      "expected_document": "security_policy.md",
+      "top1_document": "security_policy.md",
+      "first_relevant_rank": 1
+    },
+    {
+      "query_id": "security-review-month",
+      "language": "bn",
+      "expected_document": "security_policy.md",
+      "top1_document": "security_policy.md",
+      "first_relevant_rank": 1
+    },
+    {
+      "query_id": "security-emergency-code",
+      "language": "en",
+      "expected_document": "security_policy.md",
+      "top1_document": "security_policy.md",
+      "first_relevant_rank": 1
+    },
+    {
+      "query_id": "security-emergency-code",
+      "language": "ja",
+      "expected_document": "security_policy.md",
+      "top1_document": "support_manual.md",
+      "first_relevant_rank": 10
+    },
+    {
+      "query_id": "security-emergency-code",
+      "language": "bn",
+      "expected_document": "security_policy.md",
+      "top1_document": "operations_policy.md",
+      "first_relevant_rank": 3
+    },
+    {
+      "query_id": "incident-retention",
+      "language": "en",
+      "expected_document": "operations_policy.md",
+      "top1_document": "operations_policy.md",
+      "first_relevant_rank": 2
+    },
+    {
+      "query_id": "incident-retention",
+      "language": "ja",
+      "expected_document": "operations_policy.md",
+      "top1_document": "continuity_plan.md",
+      "first_relevant_rank": 2
+    },
+    {
+      "query_id": "incident-retention",
+      "language": "bn",
+      "expected_document": "operations_policy.md",
+      "top1_document": "data_governance.md",
+      "first_relevant_rank": 9
+    },
+    {
+      "query_id": "sev1-acknowledgement",
+      "language": "en",
+      "expected_document": "operations_policy.md",
+      "top1_document": "operations_policy.md",
+      "first_relevant_rank": 1
+    },
+    {
+      "query_id": "sev1-acknowledgement",
+      "language": "ja",
+      "expected_document": "operations_policy.md",
+      "top1_document": "support_manual.md",
+      "first_relevant_rank": 3
+    },
+    {
+      "query_id": "sev1-acknowledgement",
+      "language": "bn",
+      "expected_document": "operations_policy.md",
+      "top1_document": "operations_policy.md",
+      "first_relevant_rank": 1
+    },
+    {
+      "query_id": "vector-backup-time",
+      "language": "en",
+      "expected_document": "platform_handbook.md",
+      "top1_document": "platform_handbook.md",
+      "first_relevant_rank": 1
+    },
+    {
+      "query_id": "vector-backup-time",
+      "language": "ja",
+      "expected_document": "platform_handbook.md",
+      "top1_document": "operations_policy.md",
+      "first_relevant_rank": 30
+    },
+    {
+      "query_id": "vector-backup-time",
+      "language": "bn",
+      "expected_document": "platform_handbook.md",
+      "top1_document": "platform_handbook.md",
+      "first_relevant_rank": 1
+    },
+    {
+      "query_id": "retrieval-cache-ttl",
+      "language": "en",
+      "expected_document": "platform_handbook.md",
+      "top1_document": "platform_handbook.md",
+      "first_relevant_rank": 1
+    },
+    {
+      "query_id": "retrieval-cache-ttl",
+      "language": "ja",
+      "expected_document": "platform_handbook.md",
+      "top1_document": "platform_handbook.md",
+      "first_relevant_rank": 1
+    },
+    {
+      "query_id": "retrieval-cache-ttl",
+      "language": "bn",
+      "expected_document": "platform_handbook.md",
+      "top1_document": "support_manual.md",
+      "first_relevant_rank": 2
+    },
+    {
+      "query_id": "orbit-sample-count",
+      "language": "en",
+      "expected_document": "research_notes.md",
+      "top1_document": "research_notes.md",
+      "first_relevant_rank": 1
+    },
+    {
+      "query_id": "orbit-sample-count",
+      "language": "ja",
+      "expected_document": "research_notes.md",
+      "top1_document": "research_notes.md",
+      "first_relevant_rank": 1
+    },
+    {
+      "query_id": "orbit-sample-count",
+      "language": "bn",
+      "expected_document": "research_notes.md",
+      "top1_document": "research_notes.md",
+      "first_relevant_rank": 1
+    },
+    {
+      "query_id": "validation-split",
+      "language": "en",
+      "expected_document": "research_notes.md",
+      "top1_document": "research_notes.md",
+      "first_relevant_rank": 1
+    },
+    {
+      "query_id": "validation-split",
+      "language": "ja",
+      "expected_document": "research_notes.md",
+      "top1_document": "data_governance.md",
+      "first_relevant_rank": 17
+    },
+    {
+      "query_id": "validation-split",
+      "language": "bn",
+      "expected_document": "research_notes.md",
+      "top1_document": "research_notes.md",
+      "first_relevant_rank": 1
+    },
+    {
+      "query_id": "p1-escalation",
+      "language": "en",
+      "expected_document": "support_manual.md",
+      "top1_document": "support_manual.md",
+      "first_relevant_rank": 1
+    },
+    {
+      "query_id": "p1-escalation",
+      "language": "ja",
+      "expected_document": "support_manual.md",
+      "top1_document": "support_manual.md",
+      "first_relevant_rank": 1
+    },
+    {
+      "query_id": "p1-escalation",
+      "language": "bn",
+      "expected_document": "support_manual.md",
+      "top1_document": "support_manual.md",
+      "first_relevant_rank": 1
+    },
+    {
+      "query_id": "recovery-signals",
+      "language": "en",
+      "expected_document": "support_manual.md",
+      "top1_document": "support_manual.md",
+      "first_relevant_rank": 1
+    },
+    {
+      "query_id": "recovery-signals",
+      "language": "ja",
+      "expected_document": "support_manual.md",
+      "top1_document": "support_manual.md",
+      "first_relevant_rank": 1
+    },
+    {
+      "query_id": "recovery-signals",
+      "language": "bn",
+      "expected_document": "support_manual.md",
+      "top1_document": "support_manual.md",
+      "first_relevant_rank": 1
+    },
+    {
+      "query_id": "export-deadline",
+      "language": "en",
+      "expected_document": "privacy_standard.md",
+      "top1_document": "data_governance.md",
+      "first_relevant_rank": 2
+    },
+    {
+      "query_id": "export-deadline",
+      "language": "ja",
+      "expected_document": "privacy_standard.md",
+      "top1_document": "data_governance.md",
+      "first_relevant_rank": 6
+    },
+    {
+      "query_id": "export-deadline",
+      "language": "bn",
+      "expected_document": "privacy_standard.md",
+      "top1_document": "data_governance.md",
+      "first_relevant_rank": 4
+    },
+    {
+      "query_id": "audit-log-retention",
+      "language": "en",
+      "expected_document": "privacy_standard.md",
+      "top1_document": "privacy_standard.md",
+      "first_relevant_rank": 1
+    },
+    {
+      "query_id": "audit-log-retention",
+      "language": "ja",
+      "expected_document": "privacy_standard.md",
+      "top1_document": "privacy_standard.md",
+      "first_relevant_rank": 2
+    },
+    {
+      "query_id": "audit-log-retention",
+      "language": "bn",
+      "expected_document": "privacy_standard.md",
+      "top1_document": "privacy_standard.md",
+      "first_relevant_rank": 1
+    },
+    {
+      "query_id": "canary-traffic",
+      "language": "en",
+      "expected_document": "deployment_guide.md",
+      "top1_document": "continuity_plan.md",
+      "first_relevant_rank": 2
+    },
+    {
+      "query_id": "canary-traffic",
+      "language": "ja",
+      "expected_document": "deployment_guide.md",
+      "top1_document": "deployment_guide.md",
+      "first_relevant_rank": 3
+    },
+    {
+      "query_id": "canary-traffic",
+      "language": "bn",
+      "expected_document": "deployment_guide.md",
+      "top1_document": "research_notes.md",
+      "first_relevant_rank": 4
+    },
+    {
+      "query_id": "rollback-threshold",
+      "language": "en",
+      "expected_document": "deployment_guide.md",
+      "top1_document": "operations_policy.md",
+      "first_relevant_rank": 5
+    },
+    {
+      "query_id": "rollback-threshold",
+      "language": "ja",
+      "expected_document": "deployment_guide.md",
+      "top1_document": "support_manual.md",
+      "first_relevant_rank": 5
+    },
+    {
+      "query_id": "rollback-threshold",
+      "language": "bn",
+      "expected_document": "deployment_guide.md",
+      "top1_document": "deployment_guide.md",
+      "first_relevant_rank": 1
+    },
+    {
+      "query_id": "invoice-approval",
+      "language": "en",
+      "expected_document": "finance_controls.md",
+      "top1_document": "finance_controls.md",
+      "first_relevant_rank": 1
+    },
+    {
+      "query_id": "invoice-approval",
+      "language": "ja",
+      "expected_document": "finance_controls.md",
+      "top1_document": "support_manual.md",
+      "first_relevant_rank": 13
+    },
+    {
+      "query_id": "invoice-approval",
+      "language": "bn",
+      "expected_document": "finance_controls.md",
+      "top1_document": "privacy_standard.md",
+      "first_relevant_rank": 8
+    },
+    {
+      "query_id": "monthly-close-lock",
+      "language": "en",
+      "expected_document": "finance_controls.md",
+      "top1_document": "continuity_plan.md",
+      "first_relevant_rank": 2
+    },
+    {
+      "query_id": "monthly-close-lock",
+      "language": "ja",
+      "expected_document": "finance_controls.md",
+      "top1_document": "privacy_standard.md",
+      "first_relevant_rank": 21
+    },
+    {
+      "query_id": "monthly-close-lock",
+      "language": "bn",
+      "expected_document": "finance_controls.md",
+      "top1_document": "platform_handbook.md",
+      "first_relevant_rank": 2
+    },
+    {
+      "query_id": "dataset-registry-label",
+      "language": "en",
+      "expected_document": "data_governance.md",
+      "top1_document": "data_governance.md",
+      "first_relevant_rank": 1
+    },
+    {
+      "query_id": "dataset-registry-label",
+      "language": "ja",
+      "expected_document": "data_governance.md",
+      "top1_document": "data_governance.md",
+      "first_relevant_rank": 1
+    },
+    {
+      "query_id": "dataset-registry-label",
+      "language": "bn",
+      "expected_document": "data_governance.md",
+      "top1_document": "data_governance.md",
+      "first_relevant_rank": 1
+    },
+    {
+      "query_id": "telemetry-retention",
+      "language": "en",
+      "expected_document": "data_governance.md",
+      "top1_document": "data_governance.md",
+      "first_relevant_rank": 1
+    },
+    {
+      "query_id": "telemetry-retention",
+      "language": "ja",
+      "expected_document": "data_governance.md",
+      "top1_document": "data_governance.md",
+      "first_relevant_rank": 1
+    },
+    {
+      "query_id": "telemetry-retention",
+      "language": "bn",
+      "expected_document": "data_governance.md",
+      "top1_document": "data_governance.md",
+      "first_relevant_rank": 1
+    },
+    {
+      "query_id": "recovery-time-objective",
+      "language": "en",
+      "expected_document": "continuity_plan.md",
+      "top1_document": "continuity_plan.md",
+      "first_relevant_rank": 6
+    },
+    {
+      "query_id": "recovery-time-objective",
+      "language": "ja",
+      "expected_document": "continuity_plan.md",
+      "top1_document": "support_manual.md",
+      "first_relevant_rank": 14
+    },
+    {
+      "query_id": "recovery-time-objective",
+      "language": "bn",
+      "expected_document": "continuity_plan.md",
+      "top1_document": "support_manual.md",
+      "first_relevant_rank": 6
+    },
+    {
+      "query_id": "failover-schedule",
+      "language": "en",
+      "expected_document": "continuity_plan.md",
+      "top1_document": "continuity_plan.md",
+      "first_relevant_rank": 1
+    },
+    {
+      "query_id": "failover-schedule",
+      "language": "ja",
+      "expected_document": "continuity_plan.md",
+      "top1_document": "research_notes.md",
+      "first_relevant_rank": 5
+    },
+    {
+      "query_id": "failover-schedule",
+      "language": "bn",
+      "expected_document": "continuity_plan.md",
+      "top1_document": "continuity_plan.md",
+      "first_relevant_rank": 1
+    }
+  ],
+  "limitations": [
+    "Synthetic English source corpus; author-translated EN/JA/BN questions.",
+    "Real ONNX model weights and existing chunking, but OFFLINE dense cosine only.",
+    "Not production HTTP/pgvector/hybrid pipeline, answer generation, hallucination or user E2E.",
+    "Measured in a local isolated environment; no 512 MiB constraint or production document access."
+  ],
+  "encode_seconds_local_cpu": 0.042
+}

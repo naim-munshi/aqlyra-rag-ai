@@ -1,0 +1,372 @@
+{
+  "fixture_sha256": "deb94c4152cff231d766c0f88a38efe3a87eadb562fe771005bcdd54b4b57c52",
+  "embedding": [
+    "bekko-static-multilingual-int8-mrl384-v1",
+    "c18167b8f244c1bc6de21ce9b710bac8a29c4615"
+  ],
+  "translation": [
+    "onnx-community/opus-mt-ja-en",
+    "05470cd69b62aa32e3ee64ccfd41279789ee4b1e"
+  ],
+  "notes": "Offline dense retrieval, synthetic passages and fixture-provided source languages. Not a production test.",
+  "hit_counts_by_k": {
+    "original": {
+      "all": {
+        "1": [
+          12,
+          20
+        ],
+        "3": [
+          19,
+          20
+        ],
+        "5": [
+          19,
+          20
+        ]
+      },
+      "ja": {
+        "1": [
+          9,
+          10
+        ],
+        "3": [
+          10,
+          10
+        ],
+        "5": [
+          10,
+          10
+        ]
+      },
+      "en": {
+        "1": [
+          3,
+          10
+        ],
+        "3": [
+          9,
+          10
+        ],
+        "5": [
+          9,
+          10
+        ]
+      }
+    },
+    "translation_only": {
+      "all": {
+        "1": [
+          12,
+          20
+        ],
+        "3": [
+          18,
+          20
+        ],
+        "5": [
+          19,
+          20
+        ]
+      },
+      "ja": {
+        "1": [
+          2,
+          10
+        ],
+        "3": [
+          8,
+          10
+        ],
+        "5": [
+          9,
+          10
+        ]
+      },
+      "en": {
+        "1": [
+          10,
+          10
+        ],
+        "3": [
+          10,
+          10
+        ],
+        "5": [
+          10,
+          10
+        ]
+      }
+    },
+    "reciprocal_rank_fusion": {
+      "all": {
+        "1": [
+          14,
+          20
+        ],
+        "3": [
+          20,
+          20
+        ],
+        "5": [
+          20,
+          20
+        ]
+      },
+      "ja": {
+        "1": [
+          7,
+          10
+        ],
+        "3": [
+          10,
+          10
+        ],
+        "5": [
+          10,
+          10
+        ]
+      },
+      "en": {
+        "1": [
+          7,
+          10
+        ],
+        "3": [
+          10,
+          10
+        ],
+        "5": [
+          10,
+          10
+        ]
+      }
+    },
+    "english_slots_only": {
+      "all": {
+        "1": [
+          12,
+          20
+        ],
+        "3": [
+          19,
+          20
+        ],
+        "5": [
+          19,
+          20
+        ]
+      },
+      "ja": {
+        "1": [
+          9,
+          10
+        ],
+        "3": [
+          10,
+          10
+        ],
+        "5": [
+          10,
+          10
+        ]
+      },
+      "en": {
+        "1": [
+          3,
+          10
+        ],
+        "3": [
+          9,
+          10
+        ],
+        "5": [
+          9,
+          10
+        ]
+      }
+    }
+  },
+  "cases": [
+    {
+      "id": "lock-ja",
+      "language": "ja",
+      "translated_query": "I lost the seal on the station I signed every month. How do you get me a new one?",
+      "original": 1,
+      "translation_only": 3,
+      "reciprocal_rank_fusion": 1,
+      "english_slots_only": 1
+    },
+    {
+      "id": "lock-en",
+      "language": "en",
+      "translated_query": "I can't find my locker key at the station's station. What should I bring to the reception?",
+      "original": 1,
+      "translation_only": 1,
+      "reciprocal_rank_fusion": 1,
+      "english_slots_only": 1
+    },
+    {
+      "id": "print-ja",
+      "language": "ja",
+      "translated_query": "I want to see the print before printing the work of the Great Judge. Which paper should I use for practice?",
+      "original": 1,
+      "translation_only": 2,
+      "reciprocal_rank_fusion": 1,
+      "english_slots_only": 1
+    },
+    {
+      "id": "print-en",
+      "language": "en",
+      "translated_query": "I printed out the big picture in the workshop. How long will it be flat before I roll it?",
+      "original": 6,
+      "translation_only": 1,
+      "reciprocal_rank_fusion": 2,
+      "english_slots_only": 6
+    },
+    {
+      "id": "parcel-ja",
+      "language": "ja",
+      "translated_query": "I want you to carry my luggage cold. When do I get the box for the delivery window?",
+      "original": 1,
+      "translation_only": 1,
+      "reciprocal_rank_fusion": 1,
+      "english_slots_only": 1
+    },
+    {
+      "id": "parcel-en",
+      "language": "en",
+      "translated_query": "I want to return the completed air-conditioning box to the delivery counter in the shopping district. What time is Friday?",
+      "original": 2,
+      "translation_only": 1,
+      "reciprocal_rank_fusion": 1,
+      "english_slots_only": 2
+    },
+    {
+      "id": "screen-ja",
+      "language": "ja",
+      "translated_query": "I want to hear the scene explanation at the movie festival with earphones. What do you offer at the reception before the show?",
+      "original": 1,
+      "translation_only": 3,
+      "reciprocal_rank_fusion": 2,
+      "english_slots_only": 1
+    },
+    {
+      "id": "screen-en",
+      "language": "en",
+      "translated_query": "Where do you return the subtitle terminals you borrowed at the movie festival and after the show?",
+      "original": 3,
+      "translation_only": 1,
+      "reciprocal_rank_fusion": 2,
+      "english_slots_only": 3
+    },
+    {
+      "id": "water-ja",
+      "language": "ja",
+      "translated_query": "What's the good sign to resume washing after the drains scheduled in the apartment?",
+      "original": 1,
+      "translation_only": 1,
+      "reciprocal_rank_fusion": 1,
+      "english_slots_only": 1
+    },
+    {
+      "id": "water-en",
+      "language": "en",
+      "translated_query": "I want you to share the water you drink on the day the building stops. Where should I go in the hall?",
+      "original": 1,
+      "translation_only": 1,
+      "reciprocal_rank_fusion": 1,
+      "english_slots_only": 1
+    },
+    {
+      "id": "venue-ja",
+      "language": "ja",
+      "translated_query": "The room is filled with instruments on Saturday. How do you register for them to be called in order of absence?",
+      "original": 2,
+      "translation_only": 2,
+      "reciprocal_rank_fusion": 1,
+      "english_slots_only": 2
+    },
+    {
+      "id": "venue-en",
+      "language": "en",
+      "translated_query": "When you play in the hall, how many more tables do you want to ask before you start practicing?",
+      "original": 2,
+      "translation_only": 1,
+      "reciprocal_rank_fusion": 2,
+      "english_slots_only": 2
+    },
+    {
+      "id": "garden-ja",
+      "language": "ja",
+      "translated_query": "When you cut out the field you had borrowed, or when you're done with the cleaning, what will you record?",
+      "original": 1,
+      "translation_only": 8,
+      "reciprocal_rank_fusion": 3,
+      "english_slots_only": 1
+    },
+    {
+      "id": "garden-en",
+      "language": "en",
+      "translated_query": "I want to exchange water duty for the civil farm. Where do you want to mail the change cards?",
+      "original": 2,
+      "translation_only": 1,
+      "reciprocal_rank_fusion": 1,
+      "english_slots_only": 2
+    },
+    {
+      "id": "ferry-ja",
+      "language": "ja",
+      "translated_query": "I'll take all the tickets from everyone's ship. How long before we leave?",
+      "original": 1,
+      "translation_only": 3,
+      "reciprocal_rank_fusion": 1,
+      "english_slots_only": 1
+    },
+    {
+      "id": "ferry-en",
+      "language": "en",
+      "translated_query": "Which dock entrance do you want to pass when you bring a pet carrie into the harbor ship?",
+      "original": 1,
+      "translation_only": 1,
+      "reciprocal_rank_fusion": 1,
+      "english_slots_only": 1
+    },
+    {
+      "id": "repair-ja",
+      "language": "ja",
+      "translated_query": "How many colors do you mark the tools you take home from the repair meeting?",
+      "original": 1,
+      "translation_only": 4,
+      "reciprocal_rank_fusion": 2,
+      "english_slots_only": 1
+    },
+    {
+      "id": "repair-en",
+      "language": "en",
+      "translated_query": "Before taking the finished item from the stand at the repair meeting, whose signature is on the work card?",
+      "original": 3,
+      "translation_only": 1,
+      "reciprocal_rank_fusion": 1,
+      "english_slots_only": 2
+    },
+    {
+      "id": "market-ja",
+      "language": "ja",
+      "translated_query": "When moving the market in the morning market, what information do you give to the entrance manager?",
+      "original": 1,
+      "translation_only": 2,
+      "reciprocal_rank_fusion": 1,
+      "english_slots_only": 1
+    },
+    {
+      "id": "market-en",
+      "language": "en",
+      "translated_query": "When you sell your drinks and take them home in the morning market, which side of the desk is the box that holds the cup deposit?",
+      "original": 2,
+      "translation_only": 1,
+      "reciprocal_rank_fusion": 1,
+      "english_slots_only": 2
+    }
+  ]
+}

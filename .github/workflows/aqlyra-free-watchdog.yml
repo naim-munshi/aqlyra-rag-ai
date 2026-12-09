@@ -47,10 +47,16 @@ jobs:
         run: echo '::error::Aqlyra watchdog failed; inspect Render/Vercel health and quota.'
 
   browser-app-check:
-    name: Daily Chromium smoke
-    if: github.event_name == 'workflow_dispatch' || (github.event_name == 'schedule' && github.event.schedule == '17 3 * * *')
+    name: Watchdog Chromium smoke
+    if: >-
+      ${{ !cancelled() && (
+        github.event_name == 'pull_request' ||
+        (needs.probe.result == 'success' &&
+          (github.event_name == 'workflow_dispatch' ||
+            (github.event_name == 'schedule' && github.event.schedule == '17 3 * * *')))
+      ) }}
     needs: probe
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 8
     steps:
       - name: Set up Node.js
@@ -64,7 +70,26 @@ jobs:
           npm install --prefix "$playwright_dir" --no-save --no-package-lock playwright@1.56.1
           "$playwright_dir/node_modules/.bin/playwright" install --with-deps chromium
           echo "NODE_PATH=$playwright_dir/node_modules" >> "$GITHUB_ENV"
+      - name: Launch Chromium against an offline fixture on pull requests
+        if: github.event_name == 'pull_request'
+        run: |
+          node <<'JS'
+          const { chromium } = require("playwright");
+          (async () => {
+            const browser = await chromium.launch({ headless: true });
+            try {
+              const context = await browser.newContext({ offline: true });
+              const page = await context.newPage();
+              await page.setContent("<h1>Aqlyra watchdog fixture</h1>");
+              await page.getByRole("heading", { name: "Aqlyra watchdog fixture", exact: true }).waitFor({ timeout: 10000 });
+              console.log("Aqlyra offline Chromium launch PASS");
+            } finally {
+              await browser.close();
+            }
+          })().catch(() => { console.error("Aqlyra offline Chromium launch failed"); process.exitCode = 1; });
+          JS
       - name: Verify public home and sign-in screen
+        if: github.event_name != 'pull_request'
         env:
           AQLYRA_APP_URL: https://aqlyra-ai.vercel.app
         run: |

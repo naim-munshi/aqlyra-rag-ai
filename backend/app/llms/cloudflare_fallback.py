@@ -16,6 +16,7 @@ from app.llms.groq_provider import GroqLLMProvider
 from app.llms.openai_provider import (
     OpenAILLMProvider, _classified_request_error, _optional_integer, _read_value,
 )
+from app.llms.request_deadline import scoped_generation_client
 from app.llms.types import (
     LLMGeneration, LLMProvider, LLMProviderRateLimitError,
     LLMProviderResponseError, LLMStreamEvent, LLMValidationError,
@@ -61,8 +62,9 @@ class CloudflareTextProvider(OpenAILLMProvider):
         if not instructions.strip() or not input_text.strip():
             raise LLMValidationError("LLM instructions and input cannot be empty")
         self.check_available()
+        client = scoped_generation_client(self._client, self._timeout_seconds)
         try:
-            response = self._client.chat.completions.create(
+            response = client.chat.completions.create(
                 model=FALLBACK_MODEL,
                 messages=[
                     {"role": "system", "content": instructions},
@@ -192,9 +194,7 @@ class CloudflareFallback:
             yield event
 
 
-def with_cloudflare_fallback(
-    provider: LLMProvider, *, timeout_seconds: float | None = None,
-) -> LLMProvider:
+def with_cloudflare_fallback(provider: LLMProvider) -> LLMProvider:
     # Preserve injected, deterministic, high-quality-tier, web and other
     # providers. Only the explicitly opted-in same Groq model is eligible.
     if (
@@ -209,9 +209,6 @@ def with_cloudflare_fallback(
             account_id=settings.CLOUDFLARE_ACCOUNT_ID,
             api_token=settings.CLOUDFLARE_AI_API_TOKEN,
             max_output_tokens=provider.info.max_output_tokens,
-            timeout_seconds=min(
-                settings.LLM_TIMEOUT_SECONDS, 20.0,
-                timeout_seconds if timeout_seconds is not None else 20.0,
-            ),
+            timeout_seconds=min(settings.LLM_TIMEOUT_SECONDS, 20.0),
         ),
     )

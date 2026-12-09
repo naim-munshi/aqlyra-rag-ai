@@ -28,7 +28,7 @@ export async function POST(request: Request) {
   const timestamp = String(Math.floor(Date.now() / 1000));
   const digest = createHash("sha256").update(body).digest("hex");
   const signature = createHmac("sha256", secret)
-    .update(timestamp + ":" + clientIp + ":" + digest)
+    .update("visit:" + timestamp + ":" + clientIp + ":" + digest)
     .digest("hex");
   try {
     const result = await fetch(backendUrl("/guest/visit"), {

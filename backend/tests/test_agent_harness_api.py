@@ -269,7 +269,7 @@ def test_research_agent_returns_cited_answer_and_complete_trace(
     assert payload["is_refusal"] is False
     assert payload["cost_usd"] >= 0
     assert payload["cost_basis"] in {
-        "measured_generation_tokens", "upper_bound_usage_unavailable",
+        "measured_generation_tokens", "upper_bound_usage_unavailable", "reserved_usage_unavailable",
     }
     assert 1 <= len(payload["steps"]) <= settings.AGENT_MAX_STEPS
     assert any(
