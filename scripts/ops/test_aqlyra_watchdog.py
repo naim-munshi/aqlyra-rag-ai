@@ -70,6 +70,24 @@ class WatchdogTests(unittest.TestCase):
         self.assertEqual(fetch.call_count, 1)
         sleep.assert_not_called()
 
+    def test_backend_rate_limit_skips_proxy_and_recovery(self):
+        def limited(*args, evidence, **kwargs):
+            evidence.append({"terminal": True, "outcome": "http_429"})
+            return False
+        with patch.object(watchdog, "probe", side_effect=limited) as probe, patch.dict(watchdog.os.environ, {"GITHUB_STEP_SUMMARY": ""}):
+            self.assertEqual(watchdog.main(), 1)
+        self.assertEqual(probe.call_count, 1)
+
+    def test_terminal_backend_failure_is_not_retried_after_proxy(self):
+        def terminal(*args, evidence, **kwargs):
+            if not evidence:
+                evidence.append({"terminal": True, "outcome": "http_403"})
+                return False
+            return True
+        with patch.object(watchdog, "probe", side_effect=terminal) as probe, patch.dict(watchdog.os.environ, {"GITHUB_STEP_SUMMARY": ""}):
+            self.assertEqual(watchdog.main(), 1)
+        self.assertEqual(probe.call_count, 2)
+
     def test_initial_readiness_and_retry_budget(self):
         records = []
         self.assertTrue(watchdog.probe("fake", "https://example.invalid", watchdog.frontend_ready,

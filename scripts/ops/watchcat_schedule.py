@@ -21,6 +21,8 @@ def summarize(runs, now, hours):
             t = datetime.fromisoformat(run["run_started_at"].replace("Z", "+00:00"))
         except (KeyError, AttributeError, ValueError, TypeError):
             continue
+        if t.tzinfo is None:
+            continue
         if start <= t <= now:
             points.add(t)
     boundaries = [start, *sorted(points), now]

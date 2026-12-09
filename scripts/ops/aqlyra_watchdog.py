@@ -78,7 +78,7 @@ def probe(label, url, validate, *, fetch=get, sleep=time.sleep, clock=time.monot
         if ready or terminal or attempt == ATTEMPTS:
             elapsed = round((clock() - start) * 1000)
             record = {"label": label, "ready": ready, "first_attempt_ready": attempt == 1 and ready,
-                      "attempts": attempt, "outcome": outcome, "first_latency_ms": first_latency,
+                      "attempts": attempt, "outcome": outcome, "terminal": terminal, "first_latency_ms": first_latency,
                       "elapsed_ms": elapsed}
             if evidence is not None:
                 evidence.append(record)
@@ -93,10 +93,15 @@ def main():
     # Do not ping the other Render services: workspace free hours are shared.
     evidence = []
     direct = probe("API dependency readiness", API + "/readiness", api_ready, evidence=evidence)
-    frontend = probe("Frontend readiness proxy", FRONTEND + "/api/health", frontend_ready, evidence=evidence)
+    terminal_direct = bool(evidence and evidence[0]["terminal"])
+    # The frontend readiness proxy also calls the API. Do not amplify a 429.
+    rate_limited = bool(evidence and evidence[0]["outcome"] == "http_429")
+    frontend = False if rate_limited else probe(
+        "Frontend readiness proxy", FRONTEND + "/api/health", frontend_ready, evidence=evidence
+    )
     # A free instance can finish waking during the frontend probe.
     # One bounded final direct check avoids a false outage in that case.
-    if not direct and frontend:
+    if not direct and frontend and not terminal_direct:
         direct = probe("API dependency readiness after warmup", API + "/readiness", api_ready, evidence=evidence)
     ready = direct and frontend
     summary = os.environ.get("GITHUB_STEP_SUMMARY")
@@ -108,6 +113,8 @@ def main():
             for item in evidence:
                 output.write(f"- {item['label']}: {item['outcome']}; "
                              f"{item['attempts']} attempts; {item['elapsed_ms']} ms total.\n")
+            if rate_limited:
+                output.write("- Frontend probe skipped to respect backend rate limit.\n")
             output.write("- Retry recovery is not first-attempt availability.\n")
             output.write("- No authenticated requests or production data mutations.\n")
     return 0 if ready else 1
