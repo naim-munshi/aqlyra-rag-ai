@@ -32,7 +32,7 @@ def summarize(runs, now, hours):
             "gaps_over_12_minutes": sum(gap > TARGET_GAP_SECONDS for gap in gaps),
             "gaps_over_15_minutes": sum(gap > IDLE_SECONDS for gap in gaps),
             "excess_gap_seconds": round(sum(max(0, gap - IDLE_SECONDS) for gap in gaps)),
-            "coverage_warning": not points or any(gap > IDLE_SECONDS for gap in gaps)}
+            "coverage_warning": not points or any(gap > TARGET_GAP_SECONDS for gap in gaps)}
 
 
 def main():
@@ -46,7 +46,7 @@ def main():
     line = json.dumps(report, sort_keys=True)
     print("WATCHCAT_SCHEDULE " + line)
     if report["coverage_warning"]:
-        print("::warning::Watchcat schedule has gaps over idle threshold; not proof of uptime.")
+        print("::warning::Watchcat schedule has gaps over 12-minute target; not proof of uptime.")
     path = os.environ.get("GITHUB_STEP_SUMMARY")
     if path:
         with open(path, "a", encoding="utf-8") as out:
