@@ -26,6 +26,7 @@ REQUIRED = frozenset({
     "Documentation Consistency",
     "Always-on Merge Gate",
     "Static Security Analysis",
+    "Isolated Semantic Worker Acceptance",
 })
 
 
@@ -61,8 +62,16 @@ def github_api(path: str) -> dict | list:
     return result
 
 
-def verified_main_ruleset(rulesets: list[dict]) -> bool:
-    """Require enforced default-branch reviews, status checks and ref safety."""
+RELEASE_CHECK_CONTEXTS = CHECK_CONTEXTS | frozenset({
+    "Frontend CSRF, XSS and proxy security regression",
+    "Real semantic inference within 512MiB",
+})
+
+
+def _verified_ruleset(
+    rulesets: list[dict], *, exact_include: str, contexts_required: frozenset[str],
+) -> bool:
+    """Accept only an unambiguous exact ref, not approximated wildcard semantics."""
     for ruleset in rulesets:
         if not isinstance(ruleset, dict):
             continue
@@ -71,7 +80,7 @@ def verified_main_ruleset(rulesets: list[dict]) -> bool:
         refs = (ruleset.get("conditions") or {}).get("ref_name") or {}
         includes = set(refs.get("include") or [])
         excludes = set(refs.get("exclude") or [])
-        if includes != {"~DEFAULT_BRANCH"} or excludes:
+        if includes != {exact_include} or excludes:
             continue
         rules = {
             rule.get("type"): rule for rule in (ruleset.get("rules") or [])
@@ -99,14 +108,27 @@ def verified_main_ruleset(rulesets: list[dict]) -> bool:
             item.get("context") for item in checks
             if isinstance(item, dict) and isinstance(item.get("context"), str)
         }
-        if contexts == CHECK_CONTEXTS:
+        if contexts == contexts_required:
             return True
     return False
 
 
+def verified_main_ruleset(rulesets: list[dict]) -> bool:
+    return _verified_ruleset(
+        rulesets, exact_include="~DEFAULT_BRANCH", contexts_required=CHECK_CONTEXTS,
+    )
+
+
+def verified_release_ruleset(rulesets: list[dict], release_branch: str) -> bool:
+    return _verified_ruleset(
+        rulesets, exact_include="refs/heads/" + release_branch,
+        contexts_required=RELEASE_CHECK_CONTEXTS,
+    )
+
+
 def evaluate(
     main: dict, release: dict, runs: dict, rulesets: list[dict] | None = None,
-    *, expected_sha: str | None = None,
+    *, expected_sha: str | None = None, release_branch: str = RELEASE_BRANCH,
 ) -> tuple[bool, list[str], str]:
     errors: list[str] = []
     sha = release.get("commit", {}).get("sha", "")
@@ -123,6 +145,10 @@ def evaluate(
             "latest-push approval, stale-review dismissal, resolved conversations, "
             "zero bypass actors, strict required checks, deletion and force-push restrictions"
         )
+    if release.get("protected") is not True:
+        errors.append("Release branch is NOT branch protected")
+    if not verified_release_ruleset(rulesets or [], release_branch):
+        errors.append("No verified active exact release-branch ruleset")
     if main.get("commit", {}).get("sha") == sha:
         errors.append("Release branch points to main; review the intended candidate")
 
@@ -168,7 +194,7 @@ def main(argv: list[str] | None = None) -> int:
     )
     parser.add_argument(
         "--expected-sha",
-        help="Full lowercase commit SHA selected for verification",
+        required=True, help="Full lowercase commit SHA selected for verification",
     )
     args = parser.parse_args(argv)
     if args.expected_sha is not None and not re.fullmatch(r"[0-9a-f]{40}", args.expected_sha):
@@ -197,7 +223,8 @@ def main(argv: list[str] | None = None) -> int:
         if not isinstance(main_data, dict) or not isinstance(release_data, dict) or not isinstance(run_data, dict):
             raise ValueError("Invalid GitHub metadata")
         ok, errors, sha = evaluate(
-            main_data, release_data, run_data, rulesets, expected_sha=args.expected_sha
+            main_data, release_data, run_data, rulesets, expected_sha=args.expected_sha,
+            release_branch=args.release_branch,
         )
         if ok:
             final_release = github_api(release_path)
@@ -216,7 +243,8 @@ def main(argv: list[str] | None = None) -> int:
         "production_approved": False,
         "errors": errors,
         "manual_approval_required": [
-            "Owner approval and enforced main branch ruleset",
+            "Owner approval and enforced main and exact release-branch rulesets",
+            "Independent PostgreSQL 18 compatibility acceptance (not a current main CI job)",
             "Real HTTPS staging with Google, SMTP, LLM and embeddings",
             "DB migrations verified on a restored disposable dataset",
             "Cross-tenant auth/RAG and consent tests with real providers",

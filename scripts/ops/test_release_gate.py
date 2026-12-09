@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import contextlib
+import copy
 import importlib.util
 import io
 import json
@@ -20,7 +21,7 @@ class ReleaseGateTests(unittest.TestCase):
     def setUp(self):
         self.sha = "a" * 40
         self.main = {"protected": True, "commit": {"sha": "b" * 40}}
-        self.release = {"commit": {"sha": self.sha}}
+        self.release = {"protected": True, "commit": {"sha": self.sha}}
         self.rulesets = [{
             "target": "branch",
             "enforcement": "active",
@@ -45,6 +46,12 @@ class ReleaseGateTests(unittest.TestCase):
                 }},
             ],
         }]
+        release_ruleset = copy.deepcopy(self.rulesets[0])
+        release_ruleset["conditions"]["ref_name"]["include"] = ["refs/heads/" + gate.RELEASE_BRANCH]
+        release_ruleset["rules"][3]["parameters"]["required_status_checks"] = [
+            {"context": context} for context in gate.RELEASE_CHECK_CONTEXTS
+        ]
+        self.rulesets.append(release_ruleset)
         self.runs = {
             "workflow_runs": [
                 {
@@ -83,8 +90,9 @@ class ReleaseGateTests(unittest.TestCase):
             with self.subTest(last_sha=last_sha):
                 responses = [
                     self.main, self.release, self.runs,
-                    [{"target": "branch", "enforcement": "active", "id": 1}],
-                    self.rulesets[0], {"commit": {"sha": last_sha}},
+                    [{"target": "branch", "enforcement": "active", "id": 1},
+                     {"target": "branch", "enforcement": "active", "id": 2}],
+                    self.rulesets[0], self.rulesets[1], {"commit": {"sha": last_sha}},
                 ]
                 output = io.StringIO()
                 with patch.object(gate, "github_api", side_effect=responses) as api:
@@ -224,16 +232,21 @@ class ReleaseGateTests(unittest.TestCase):
             if path == "/actions/runs?branch=release-candidate-test&per_page=100":
                 return self.runs
             if path == "/rulesets":
-                return [{"id": 42, "target": "branch", "enforcement": "active"}]
+                return [{"id": 42, "target": "branch", "enforcement": "active"},
+                        {"id": 43, "target": "branch", "enforcement": "active"}]
             if path == "/rulesets/42":
                 return self.rulesets[0]
+            if path == "/rulesets/43":
+                rule = copy.deepcopy(self.rulesets[1])
+                rule["conditions"]["ref_name"]["include"] = ["refs/heads/release-candidate-test"]
+                return rule
             raise AssertionError("Unexpected API path: " + path)
 
         stream = io.StringIO()
         with patch.object(gate, "github_api", side_effect=mocked_github_api):
             with contextlib.redirect_stdout(stream):
                 result = gate.main([
-                    "--json", "--release-branch", "release-candidate-test"
+                    "--json", "--release-branch", "release-candidate-test", "--expected-sha", self.sha
                 ])
         report = json.loads(stream.getvalue())
         self.assertEqual(result, 0)
@@ -255,6 +268,36 @@ class ReleaseGateTests(unittest.TestCase):
         )
         self.assertFalse(ok)
 
+
+
+    def test_missing_explicit_reviewed_sha_fails_before_network(self):
+        with patch.object(gate, "github_api") as api, contextlib.redirect_stderr(io.StringIO()):
+            with self.assertRaises(SystemExit):
+                gate.main(["--json"])
+        api.assert_not_called()
+
+    def test_release_protection_and_exact_ruleset_are_mandatory(self):
+        self.release["protected"] = False
+        self.assertFalse(gate.evaluate(self.main, self.release, self.runs, self.rulesets)[0])
+        self.release["protected"] = True
+        self.assertFalse(gate.evaluate(self.main, self.release, self.runs, self.rulesets[:1])[0])
+        ref = self.rulesets[1]["conditions"]["ref_name"]
+        ref["include"] = ["refs/heads/release/**"]
+        self.assertFalse(gate.evaluate(self.main, self.release, self.runs, self.rulesets)[0])
+        ref["include"] = ["refs/heads/" + gate.RELEASE_BRANCH]
+        ref["exclude"] = ["refs/heads/release/**"]
+        self.assertFalse(gate.evaluate(self.main, self.release, self.runs, self.rulesets)[0])
+
+    def test_semantic_worker_workflow_and_release_context_are_mandatory(self):
+        self.assertIn("Isolated Semantic Worker Acceptance", gate.REQUIRED)
+        for run in self.runs["workflow_runs"]:
+            if run["name"] == "Isolated Semantic Worker Acceptance":
+                run["conclusion"] = "failure"
+        self.assertFalse(gate.evaluate(self.main, self.release, self.runs, self.rulesets)[0])
+        self.assertIn("Real semantic inference within 512MiB", gate.RELEASE_CHECK_CONTEXTS)
+        checks = self.rulesets[1]["rules"][3]["parameters"]["required_status_checks"]
+        checks.pop()
+        self.assertFalse(gate.verified_release_ruleset(self.rulesets, gate.RELEASE_BRANCH))
 
 
 if __name__ == "__main__":

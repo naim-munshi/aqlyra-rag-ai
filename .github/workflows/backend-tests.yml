@@ -339,7 +339,26 @@ jobs:
             tests/test_agent_harness_api.py \
             -q
 
+      - name: Run Japanese paired retrieval rank gate tests
+        working-directory: backend
+        run: python -m unittest evaluation.test_check_ja_retrieval_gates
+
       - name: Run backend tests
         working-directory: backend
         run: |
           python -m pytest
+
+      - name: Run synthetic citation contract evaluation
+        working-directory: backend
+        run: |
+          PYTHONPATH=. python scripts/evaluate_citation_contract.py \
+            --output evaluation/reports/citation-contract-ci.json
+
+      - name: Upload synthetic citation contract report
+        if: success()
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
+        with:
+          name: aqlyra-citation-contract-evaluation
+          path: backend/evaluation/reports/citation-contract-ci.json
+          if-no-files-found: error
+          retention-days: 30

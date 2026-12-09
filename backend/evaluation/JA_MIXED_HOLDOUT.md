@@ -56,3 +56,41 @@ slots avoided regression without improving Hit@1. Neither result justifies
 enabling translation globally. The original English-only rollout benchmark
 remains separate, and these numbers do not cover hybrid staging retrieval,
 citation accuracy, or production latency.
+
+## Paired rank decision check
+
+Use the dependency-free [rank checker](check_ja_retrieval_gates.py) to keep
+the original English-source target separate from mixed-corpus regressions.
+It recomputes counts from the individual frozen cases, checks every case ID,
+and reports gained/lost IDs at K=1/3/5. Both published translation variants
+fail: translation-only regresses Japanese sources; English-slots-only
+has no mixed English-source Hit@1 gain. Both are 12/20 on the original
+English-source target, below 14/20.
+
+From the repository root:
+
+```sh
+python backend/evaluation/check_ja_retrieval_gates.py --historical translation_only
+python backend/evaluation/check_ja_retrieval_gates.py --historical english_slots_only
+(cd backend && python -m unittest evaluation.test_check_ja_retrieval_gates)
+```
+
+For a new candidate, freeze the configuration before measuring. Pass
+`--candidate ranks.json`, whose only keys are `original_english_source`
+and `mixed_holdout`. Each maps **every** frozen case ID to a positive
+integer first-relevant rank. The reference IDs are in
+`evidence/ja-protected-slots-20261206.json` under
+`english_corpus.per_query[*].query_id` and in
+`evidence/ja-mixed-holdout-20261206.json` under `cases[*].id`.
+If the candidate does not retrieve the relevant source within the same
+depth, record a rank beyond that depth, not an omitted row. A diagnostic
+pass requires: original Hit@1 >=70%, no net regression at K=1/3/5
+in either mixed source-language slice, and strictly higher mixed
+English-source Hit@1. Check individual losses even if net slice counts
+pass. Exit: 0 thresholds met, 1 invalid evidence, 2 thresholds missed.
+
+These are already-inspected offline rank records. Passing the checker does
+not approve a deploy, prove new-model accuracy, or make this corpus unseen
+again. Independently freeze and compare fresh cases in a controlled hybrid
+staging run, check citations and latency, and do not deploy based only on
+this report.

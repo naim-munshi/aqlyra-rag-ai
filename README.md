@@ -59,3 +59,7 @@ Application controls include verified sign-in, HttpOnly session cookies, account
 The optional Research Agent Harness reserves an application-side cost estimate before running. Its owner-scoped trace reports provider/model, token usage, estimated cost basis, latency, and step outcomes. Estimates are not provider invoices or an account-wide billing limit; unreported usage and costs outside the tracked generation calls are not fully itemized. [Budget and trace design](docs/agent-harness.md).
 
 The backend emits request IDs, status and timing metrics, and numeric grounding-stage timing. These metrics help distinguish retrieval latency from generation and verification; published offline timings are not live p95 or time-to-first-token. [Observability and baseline](docs/PERFORMANCE_BASELINE.md) · [Grounding measurement protocol](docs/RAG_QUALITY_LATENCY_AB_20261116.md).
+
+## Engineering collaboration
+
+[Engineering practices](docs/ENGINEERING_PRACTICES.md) · [Documentation index](docs/README.md) · [Source and deployment evidence](docs/PROJECT_STATUS.md)
