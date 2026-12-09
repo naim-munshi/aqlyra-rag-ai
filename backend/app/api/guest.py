@@ -7,7 +7,7 @@ import time
 from typing import Annotated, Literal
 
 from fastapi import APIRouter, HTTPException, Request, Response
-from pydantic import BaseModel, ConfigDict, Field, StringConstraints, ValidationError
+from pydantic import BaseModel, ConfigDict, Field, StringConstraints, ValidationError, model_validator
 from starlette.concurrency import run_in_threadpool
 
 from app.config.settings import settings
@@ -31,7 +31,7 @@ class _Turn(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     role: Literal["user", "assistant"]
-    content: Annotated[str, StringConstraints(max_length=4_000)]
+    content: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=4_000)]
 
 
 class _Question(BaseModel):
@@ -39,6 +39,12 @@ class _Question(BaseModel):
 
     message: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=800)]
     history: list[_Turn] = Field(default_factory=list, max_length=4)
+
+    @model_validator(mode="after")
+    def validate_history(self):
+        if any(previous.role == current.role for previous, current in zip(self.history, self.history[1:])):
+            raise ValueError("Chat history roles must alternate")
+        return self
 
 
 async def _verify_proxy(request: Request, operation: str) -> tuple[bytes, str]:
@@ -70,6 +76,13 @@ async def _verify_proxy(request: Request, operation: str) -> tuple[bytes, str]:
             raise ValueError
     except ValueError:
         raise HTTPException(401, "Unauthorized guest request") from None
+
+    declared_length = request.headers.get("content-length")
+    if declared_length is not None:
+        if not declared_length.isascii() or not declared_length.isdecimal():
+            raise HTTPException(400, "Invalid request body")
+        if len(declared_length) > 20 or int(declared_length) > _MAX_BODY_BYTES:
+            raise HTTPException(413, "Guest message is too long")
 
     body = bytearray()
     async for chunk in request.stream():
