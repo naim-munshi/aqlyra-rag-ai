@@ -3,7 +3,6 @@
 # The API is a NONCOMMERCIAL developer preview, NOT 24/7 production.
 previews:
   generation: "off"
-
 services:
   - type: web
     name: aqlyra-private-free-staging

@@ -71,8 +71,8 @@ was performed as part of these deployments.
 
 ## Exact targets and current state
 
-- Source: `naim-munshi/aqlyra-rag-ai`; core-only candidate PR #36 from
-  `release/core-without-study-abroad-20261027`. Study Abroad stays excluded.
+- Source: `naim-munshi/aqlyra-rag-ai`; release integration candidate PR #36 from
+  `release/core-without-study-abroad-20261027`. Study Abroad remains included; keep its API, frontend and migration path covered.
 - Vercel project: existing `aqlyra`, Hobby team. Protected
   Production deployment is READY at `https://aqlyra-navy.vercel.app`;
   `BACKEND_API_URL` points to the allocated Render backend endpoint.

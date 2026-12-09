@@ -7,6 +7,7 @@ from pytesseract import (
     TesseractNotFoundError,
 )
 
+from app.config.settings import settings
 from app.parsers.common import (
     calculate_quality_score,
     create_parsed_unit,
@@ -20,6 +21,8 @@ from app.parsers.types import (
 
 OCR_LANGUAGES = "eng+jpn+ben"
 OCR_TIMEOUT_SECONDS = 30
+# Bounded grayscale OCR within Render Free memory envelope.
+MAX_OCR_IMAGE_PIXELS = 9_000_000
 
 
 class ImageOCRParser:
@@ -43,6 +46,19 @@ class ImageOCRParser:
                     or "UNKNOWN"
                 )
 
+                # Check dimensions BEFORE EXIF rotation or raster conversion:
+                # Pillow would otherwise decode an oversized decompression
+                # bomb into process memory on the 512 MiB production tier.
+                raw_width, raw_height = source_image.size
+                if (
+                    raw_width < 1
+                    or raw_height < 1
+                    or raw_width * raw_height > MAX_OCR_IMAGE_PIXELS
+                ):
+                    raise DocumentParsingError(
+                        "Image OCR exceeds supported pixel limit"
+                    )
+
                 oriented_image = (
                     ImageOps.exif_transpose(
                         source_image
@@ -57,13 +73,30 @@ class ImageOCRParser:
                     )
                 )
 
-                extracted_text = (
-                    pytesseract.image_to_string(
-                        prepared_image,
-                        lang=OCR_LANGUAGES,
+                # Keep the high-detail first pass. On a genuine Tesseract
+                # timeout, allow one optional bounded low-resolution recovery.
+                # Never turn a textless or invalid image into a ready document.
+                recovery_used = False
+                try:
+                    extracted_text = pytesseract.image_to_string(
+                        prepared_image, lang=OCR_LANGUAGES,
                         timeout=OCR_TIMEOUT_SECONDS,
                     )
-                )
+                except (TesseractError, TesseractNotFoundError):
+                    raise
+                except RuntimeError as exc:
+                    if (
+                        not settings.KNOWLEDGE_IMAGE_OCR_RECOVERY_ENABLED
+                        or "timeout" not in str(exc).lower().replace("timed out", "timeout")
+                    ):
+                        raise
+                    recovery_used = True
+                    prepared_image.thumbnail((1800, 1800), Image.Resampling.LANCZOS)
+                    extracted_text = pytesseract.image_to_string(
+                        prepared_image, lang=OCR_LANGUAGES,
+                        timeout=settings.KNOWLEDGE_IMAGE_OCR_RECOVERY_TIMEOUT_SECONDS,
+                    )
+                processed_width, processed_height = prepared_image.size
 
         except TesseractNotFoundError as exc:
             raise DocumentParsingError(
@@ -108,6 +141,9 @@ class ImageOCRParser:
                 "width": width,
                 "height": height,
                 "ocr_languages": OCR_LANGUAGES,
+                "ocr_recovery_used": recovery_used,
+                "ocr_processed_width": processed_width,
+                "ocr_processed_height": processed_height,
             },
         )
 

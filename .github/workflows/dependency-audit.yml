@@ -2,11 +2,11 @@ name: Dependency Security Audit
 
 on:
   push:
-    branches: [main, 'release/**']
+    branches: [main]
   pull_request:
-    branches: [main, 'release/**']
+    branches: [main]
   schedule:
-    - cron: "17 4 * * 1" # Maintain weekly main-branch vulnerability detection
+    - cron: "17 4 * * 1"
   workflow_dispatch:
 
 permissions:

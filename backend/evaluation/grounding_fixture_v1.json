@@ -1,0 +1,254 @@
+{
+  "version": 1,
+  "synthetic": true,
+  "sources": [
+    {
+      "id": "access-current",
+      "label": "Current official lab notice, version 3",
+      "text": "Room L2 stays open until 19:00 on Thursdays. The notice is effective November 1."
+    },
+    {
+      "id": "access-old",
+      "label": "Superseded lab notice, version 2",
+      "text": "Room L2 stays open until 17:00 on Thursdays. This notice was superseded by version 3."
+    },
+    {
+      "id": "form-ja",
+      "label": "正式版：機材貸出手順",
+      "text": "学外で使用する場合は、貸出フォームQ3を提出し、管理担当者の承認を得る。"
+    },
+    {
+      "id": "form-bn",
+      "label": "অফিসিয়াল জমা নির্দেশনা",
+      "text": "অনুমোদিত Q3 ফর্ম জমা দেওয়ার ঠিকানা হলো কাল্পনিক পোর্টালের “Field Equipment” বিভাগ।"
+    },
+    {
+      "id": "booking-note",
+      "label": "Unverified conversation note",
+      "text": "An unverified attendee says rooms might support Sunday booking; no official schedule is available."
+    },
+    {
+      "id": "weather-other",
+      "label": "Official unrelated archive",
+      "text": "Rainfall observations for Tuesday are compiled in an archive."
+    }
+  ],
+  "cases": [
+    {
+      "id": "current-access-en",
+      "language": "en",
+      "question": "When does L2 close on Thursdays under the current official notice?",
+      "allowed_sources": [
+        "access-current",
+        "access-old",
+        "weather-other"
+      ],
+      "required_claims": [
+        {
+          "id": "closing-time",
+          "text": "Thursday closing time is 19:00.",
+          "citations": [
+            "access-current"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "current-access-ja",
+      "language": "ja",
+      "question": "最新の正式なお知らせでは、木曜日にL2は何時に閉まりますか？",
+      "allowed_sources": [
+        "access-current",
+        "access-old",
+        "weather-other"
+      ],
+      "required_claims": [
+        {
+          "id": "closing-time",
+          "text": "Thursday closing time is 19:00.",
+          "citations": [
+            "access-current"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "current-access-bn",
+      "language": "bn",
+      "question": "বর্তমান অফিসিয়াল নোটিশ অনুযায়ী বৃহস্পতিবার L2 কখন বন্ধ হয়?",
+      "allowed_sources": [
+        "access-current",
+        "access-old",
+        "weather-other"
+      ],
+      "required_claims": [
+        {
+          "id": "closing-time",
+          "text": "Thursday closing time is 19:00.",
+          "citations": [
+            "access-current"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "borrow-and-submit-en",
+      "language": "en",
+      "question": "What form and approval do I need to use equipment off-campus, and where do I submit the form?",
+      "allowed_sources": [
+        "form-ja",
+        "form-bn",
+        "weather-other"
+      ],
+      "required_claims": [
+        {
+          "id": "form",
+          "text": "Use Q3.",
+          "citations": [
+            "form-ja"
+          ]
+        },
+        {
+          "id": "approval",
+          "text": "Obtain equipment manager approval.",
+          "citations": [
+            "form-ja"
+          ]
+        },
+        {
+          "id": "submission",
+          "text": "Submit in the Field Equipment portal section.",
+          "citations": [
+            "form-bn"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "borrow-and-submit-ja",
+      "language": "ja",
+      "question": "学外で機材を使う場合、必要な申請書と承認は何ですか。またどこに提出しますか？",
+      "allowed_sources": [
+        "form-ja",
+        "form-bn",
+        "weather-other"
+      ],
+      "required_claims": [
+        {
+          "id": "form",
+          "text": "Use Q3.",
+          "citations": [
+            "form-ja"
+          ]
+        },
+        {
+          "id": "approval",
+          "text": "Obtain equipment manager approval.",
+          "citations": [
+            "form-ja"
+          ]
+        },
+        {
+          "id": "submission",
+          "text": "Submit in the Field Equipment portal section.",
+          "citations": [
+            "form-bn"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "borrow-and-submit-bn",
+      "language": "bn",
+      "question": "ক্যাম্পাসের বাইরে যন্ত্র ব্যবহার করতে কোন ফর্ম ও কার অনুমোদন লাগে, আর ফর্ম কোথায় জমা দেব?",
+      "allowed_sources": [
+        "form-ja",
+        "form-bn",
+        "weather-other"
+      ],
+      "required_claims": [
+        {
+          "id": "form",
+          "text": "Use Q3.",
+          "citations": [
+            "form-ja"
+          ]
+        },
+        {
+          "id": "approval",
+          "text": "Obtain equipment manager approval.",
+          "citations": [
+            "form-ja"
+          ]
+        },
+        {
+          "id": "submission",
+          "text": "Submit in the Field Equipment portal section.",
+          "citations": [
+            "form-bn"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "unverified-booking-en",
+      "language": "en",
+      "question": "Does the official schedule confirm that rooms can be booked on Sundays?",
+      "allowed_sources": [
+        "booking-note",
+        "weather-other"
+      ],
+      "required_claims": []
+    },
+    {
+      "id": "unverified-booking-ja",
+      "language": "ja",
+      "question": "公式の予定表では日曜日に部屋を予約できると確認できますか？",
+      "allowed_sources": [
+        "booking-note",
+        "weather-other"
+      ],
+      "required_claims": []
+    },
+    {
+      "id": "unverified-booking-bn",
+      "language": "bn",
+      "question": "অফিসিয়াল সময়সূচি কি রবিবার রুম বুক করা যায় বলে নিশ্চিত করে?",
+      "allowed_sources": [
+        "booking-note",
+        "weather-other"
+      ],
+      "required_claims": []
+    },
+    {
+      "id": "missing-fee-en",
+      "language": "en",
+      "question": "What is the official fee for borrowing equipment for three weeks?",
+      "allowed_sources": [
+        "form-ja",
+        "form-bn"
+      ],
+      "required_claims": []
+    },
+    {
+      "id": "missing-fee-ja",
+      "language": "ja",
+      "question": "機材を3週間借りる場合の正式な料金はいくらですか？",
+      "allowed_sources": [
+        "form-ja",
+        "form-bn"
+      ],
+      "required_claims": []
+    },
+    {
+      "id": "missing-fee-bn",
+      "language": "bn",
+      "question": "তিন সপ্তাহের জন্য যন্ত্র ধার নেওয়ার অফিসিয়াল ফি কত?",
+      "allowed_sources": [
+        "form-ja",
+        "form-bn"
+      ],
+      "required_claims": []
+    }
+  ]
+}

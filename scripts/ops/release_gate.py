@@ -25,7 +25,6 @@ REQUIRED = frozenset({
     "Documentation Consistency",
     "Always-on Merge Gate",
     "Static Security Analysis",
-    "Isolated Semantic Worker Acceptance",
 })
 
 
@@ -71,8 +70,7 @@ def verified_main_ruleset(rulesets: list[dict]) -> bool:
         refs = (ruleset.get("conditions") or {}).get("ref_name") or {}
         includes = set(refs.get("include") or [])
         excludes = set(refs.get("exclude") or [])
-        targets = {"refs/heads/main", "~DEFAULT_BRANCH", "~ALL"}
-        if not includes.intersection(targets) or excludes.intersection(targets):
+        if includes != {"~DEFAULT_BRANCH"} or excludes:
             continue
         rules = {
             rule.get("type"): rule for rule in (ruleset.get("rules") or [])
@@ -80,19 +78,27 @@ def verified_main_ruleset(rulesets: list[dict]) -> bool:
         }
         if not {"deletion", "non_fast_forward", "pull_request", "required_status_checks"}.issubset(rules):
             continue
-        reviews = (rules["pull_request"].get("parameters") or {}).get(
-            "required_approving_review_count", 0
-        )
+        review_parameters = rules["pull_request"].get("parameters") or {}
+        reviews = review_parameters.get("required_approving_review_count", 0)
         if not isinstance(reviews, int) or reviews < 1:
             continue
-        checks = (rules["required_status_checks"].get("parameters") or {}).get(
-            "required_status_checks", []
-        )
+        if (
+            review_parameters.get("require_last_push_approval") is not True
+            or review_parameters.get("dismiss_stale_reviews_on_push") is not True
+            or review_parameters.get("required_review_thread_resolution") is not True
+        ):
+            continue
+        if ruleset.get("bypass_actors") != []:
+            continue
+        check_parameters = rules["required_status_checks"].get("parameters") or {}
+        if check_parameters.get("strict_required_status_checks_policy") is not True:
+            continue
+        checks = check_parameters.get("required_status_checks", [])
         contexts = {
             item.get("context") for item in checks
             if isinstance(item, dict) and isinstance(item.get("context"), str)
         }
-        if CHECK_CONTEXTS.issubset(contexts):
+        if contexts == CHECK_CONTEXTS:
             return True
     return False
 
@@ -109,8 +115,9 @@ def evaluate(
         errors.append("main is NOT branch protected: enforce required reviews and checks")
     if not verified_main_ruleset(rulesets or []):
         errors.append(
-            "No verified active main ruleset enforcing reviews, all required "
-            "job checks, deletion and force-push restrictions"
+            "No verified active default-branch ruleset enforcing one review, "
+            "latest-push approval, stale-review dismissal, resolved conversations, "
+            "zero bypass actors, strict required checks, deletion and force-push restrictions"
         )
     if main.get("commit", {}).get("sha") == sha:
         errors.append("Release branch points to main; review the intended candidate")

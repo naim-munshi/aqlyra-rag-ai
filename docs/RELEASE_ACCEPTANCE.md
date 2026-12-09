@@ -1,3 +1,5 @@
+> **Current owner directive — 2026-12-01:** Study Abroad is retained in this release. This supersedes historical statements below that describe Study Abroad as deferred or excluded. The candidate must include the Study Abroad API, models, schema migrations, frontend and regression/E2E coverage. Fresh-database migration tests must validate its tables/columns; upgrades must preserve existing cases and linked documents. Never run destructive downgrades or mutate production data as part of this code change.
+
 > **Historical release gate:** This document began as a pre-production acceptance plan for the October 27 Core. The application has since reached a **partial production beta** on separate Vercel and Render release branches. Its tests and checks remain mandatory; do **not** read the original "production not live" statement as a current status report. For last-verified live evidence and outstanding gates, see [Production Status](PRODUCTION_STATUS_2026-10-31.md). The protected `main` branch must not be merged without owner approval.
 
 # Aqlyra final release acceptance and operating handoff
@@ -5,7 +7,7 @@
 **Repository:** `naim-munshi/aqlyra-rag-ai` only. This is the **full-stack**
 application, not the separate `aqlyrax` Vercel portfolio demonstration.
 
-**Source candidate:** `release/core-without-study-abroad-20261027`, selectively integrated from Draft PR #35 and verified on its own PR. The Study Abroad feature is deferred on its original development branches. The reviewed core requires GitHub Ruleset approval and staging acceptance. Production is **not** live until all external
+**Source candidate:** `release/core-without-study-abroad-20261027`, integrated from the reviewed core and retained Study Abroad feature work. The branch name is historical: this branch is deployment-linked to the existing Render service, and the current release scope explicitly includes Study Abroad. Do not rename it without coordinating that service linkage. The reviewed core requires GitHub Ruleset approval and staging acceptance. Production is **not** live until all external
 acceptance gates below are verified on the exact release commit.
 
 ## What the automated checks have established
@@ -13,7 +15,7 @@ acceptance gates below are verified on the exact release commit.
 The integration branch has a CI-backed baseline for Python/Postgres,
 JavaScript/Next.js, high-severity Python SAST, audited dependency pins, an ARM64 Caddy -> Next.js ->
 FastAPI -> Postgres/Redis smoke, fresh-volume Docker readiness,
-owner-scoped RAG/auth, generated Office files, and browser-agent fail-closed behavior. Study Abroad is explicitly excluded from this release. **Always verify the current head's checks**,
+owner-scoped RAG/auth, generated Office files, and browser-agent fail-closed behavior. Study Abroad remains included in the release and its feature contracts must pass on the exact candidate head. **Always verify the current head's checks**,
 not the earlier passing SHA. A mocked LLM response is not proof of
 provider-backed factual accuracy, and a disposable backup is not a
 production off-host restore test.
@@ -30,19 +32,23 @@ python3 scripts/ops/release_gate.py --json
 ```
 
 The release script verifies that (1) `main` reports protected,
-(2) an **active enforced ruleset targeting main** requires PR review,
-all 11 expected job check contexts, and non-fast-forward/deletion
-restrictions, and (3) the latest attempts of all eight required workflows (including the isolated semantic worker)
+(2) an **active enforced default-branch ruleset** requires at least one
+independent approval, approval of the latest reviewable push, stale-review
+dismissal, resolved review conversations, no bypass actors, all 11 exact job
+check contexts with strict head checks, and non-fast-forward/deletion
+restrictions, and (3) the latest attempts of all seven required workflows
 passed against the **exact** current release branch HEAD. It does
 not deploy or approve production, and always reports
 `production_approved=false`.
 
 Follow [the exact main-branch Ruleset setup](GITHUB_RULESET.md) first.
-The owner must use [GitHub Rulesets](https://github.com/naim-munshi/aqlyra-rag-ai/settings/rules)
-to apply an **active** `main` ruleset, require pull requests/reviews
-and the required job checks, restrict deletions/force pushes and verify rules
-are enforced (including bypass permissions). A green GitHub workflow
-named "Merge Gate" **does not** protect an unprotected branch.
+The owner has saved and API-verified one required approving review. The live
+ruleset readback still reports `require_last_push_approval=false`; enable
+**Require approval of the most recent reviewable push** in the existing
+[GitHub Ruleset](https://github.com/naim-munshi/aqlyra-rag-ai/settings/rules)
+before merge. Keep stale-review dismissal, review-thread resolution, all
+required checks, deletion/force-push restrictions and the empty bypass list.
+A green GitHub workflow named "Merge Gate" **does not** replace these controls.
 
 ## Production readiness: mandatory external checks
 
@@ -60,7 +66,7 @@ passport scans, raw user messages or medical records).
 | Private RAG | Real-file ingest/OCR/embedding, retrieval quality with cited answers; no cross-user documents in responses; unsupported claims refused |
 | AI Files | Create and download actual DOCX/XLSX/PPTX/PDF/MD, enforce cross-account 404, delete/version, require fresh consent whenever source selection changes |
 | Browser Agent | Remain production-disabled until separate OS/container isolation, egress firewall, durable approvals, prompt injection/SSRF review |
-| Migrations | Rehearse `f18a3c42e917` on a **restored disposable database** with backed-up uploads, not a live wipe. The Study Abroad migration `d4ec2f9b7860` must not ship in this scoped release. |
+| Migrations | Rehearse `f18a3c42e917` on a **restored disposable database** with backed-up uploads, not a live wipe. Historical Study Abroad revisions `d4ec2f9b7860` and `0bd6703bf8a4` retain their original additive DDL. Fresh databases create the Study Abroad tables and fit columns; existing installations keep their records. Validate upgrades on a disposable restored database and never run destructive downgrades against user data. |
 | Backups | Encrypt and test an off-host backup (Postgres + uploads + private artifacts) and record RPO/RTO/retention/restore owner |
 | Language rendering | Inspect Japanese, Bangla, Arabic and mixed-script files on real Office/PDF clients; PDF glyph/shaping support may fail |
 | Performance | Synthetic load, p95 latency, error/rate-limit behavior, memory/CPU quotas and provider spend |
@@ -107,7 +113,7 @@ before collecting any new sensitive files.
   unlimited artifact generation, true background job queues,
   source-specific visa guarantees and unrestricted browser automation
   are out of scope for the pre-production core.
-- Study Abroad (API, frontend, models, migration and source-validation code) is deferred and must be brought back through a separate PR with explicit review and provider-backed acceptance.
+- Study Abroad remains included in this release. Provider-backed admission/visa claims remain prohibited unless official evidence is cited and independently validated; feature readiness must pass owner-isolation and evidence-quality tests.
 - `main` remains protected; a reviewed PR and verified staging evidence are required before merge or production rollout.
 
 ## Incident and rollback contacts

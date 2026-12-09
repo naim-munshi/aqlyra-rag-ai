@@ -1,4 +1,5 @@
 import json
+import time
 
 from fastapi.responses import StreamingResponse
 from fastapi import (
@@ -20,6 +21,8 @@ from app.database.connection import get_db
 from app.embeddings import EmbeddingError, EmbeddingProviderQuotaError
 from app.llms import (
     LLMProviderRequestError,
+    LLMProviderRateLimitError,
+    LLMProviderPayloadTooLargeError,
     LLMProviderResponseError,
     LLMValidationError,
 )
@@ -48,7 +51,7 @@ from app.services.web_research_service import (
 from app.services.chat_service import (
     ChatValidationError,
     execute_chat_turn,
-    resolve_public_office_followup,
+    resolve_public_research_followup,
     stream_normal_chat_reply,
 )
 from app.services.memory_extraction_service import (
@@ -290,6 +293,20 @@ def create_message_endpoint(
             ),
         ) from exc
 
+    except LLMProviderPayloadTooLargeError as exc:
+        app_logger.warning("conversation_llm_payload_too_large")
+        raise HTTPException(
+            status_code=413,
+            detail="AI request is too long for the current provider. Shorten the message or use document upload.",
+        ) from exc
+
+    except LLMProviderRateLimitError as exc:
+        app_logger.warning("conversation_llm_rate_limited")
+        raise HTTPException(
+            status_code=429,
+            detail="AI provider rate limit reached. Try again shortly.",
+        ) from exc
+
     except (
         EmbeddingError,
         LLMProviderRequestError,
@@ -449,6 +466,8 @@ def create_message_stream_endpoint(
     )
 
     def event_stream():
+        stream_started = time.perf_counter()
+        first_delta_logged = False
         yield _encode_stream_event(
             "start",
             {
@@ -476,10 +495,11 @@ def create_message_stream_endpoint(
             # country clarification; never include private chat history
             # or personal memories in outgoing web research.
             public_question = (
-                resolve_public_office_followup(
+                resolve_public_research_followup(
                     db=db, conversation=conversation, message=user_content,
                 )
-                if not request.document_ids else user_content
+                if not request.document_ids and request.web_mode != "off"
+                else user_content
             )
             selected_web = (
                 route_web_request(public_question, request.web_mode)
@@ -503,6 +523,17 @@ def create_message_stream_endpoint(
                 )
 
                 if result.content:
+                    # This path emits only after the document/web answer has
+                    # been fully assembled and validated. Never mislabel it
+                    # as true LLM token-streaming TTFT.
+                    app_logger.info(
+                        "chat_stream_first_delta",
+                        path_type="validated_full_answer",
+                        elapsed_ms=round(
+                            (time.perf_counter() - stream_started) * 1000, 2
+                        ),
+                    )
+                    first_delta_logged = True
                     yield _encode_stream_event(
                         "delta",
                         {
@@ -597,6 +628,15 @@ def create_message_stream_endpoint(
                     == "delta"
                 ):
                     if event.delta_text:
+                        if not first_delta_logged:
+                            app_logger.info(
+                                "chat_stream_first_delta",
+                                path_type="normal_model_delta",
+                                elapsed_ms=round(
+                                    (time.perf_counter() - stream_started) * 1000, 2
+                                ),
+                            )
+                            first_delta_logged = True
                         yield _encode_stream_event(
                             "delta",
                             {
@@ -755,6 +795,28 @@ def create_message_stream_endpoint(
                         "the embedding service quota was exhausted. "
                         "Use Normal chat or try again later."
                     ),
+                },
+            )
+
+        except LLMProviderPayloadTooLargeError:
+            app_logger.warning("conversation_stream_llm_payload_too_large")
+            yield _encode_stream_event(
+                "error",
+                {
+                    "status": 413,
+                    "code": "provider_payload_too_large",
+                    "detail": "AI request is too long for the current provider. Shorten the message or use document upload.",
+                },
+            )
+
+        except LLMProviderRateLimitError:
+            app_logger.warning("conversation_stream_llm_rate_limited")
+            yield _encode_stream_event(
+                "error",
+                {
+                    "status": 429,
+                    "code": "provider_rate_limited",
+                    "detail": "AI provider rate limit reached. Try again shortly.",
                 },
             )
 

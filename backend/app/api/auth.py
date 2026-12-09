@@ -1,16 +1,22 @@
 from fastapi import APIRouter, Depends, HTTPException, status
 from sqlalchemy import select
 from app.api.dependencies import get_current_user
+from app.auth.admin_access import is_admin_user
 from app.models.user import User
 from sqlalchemy.orm import Session
 
 from app.auth.security import (
     InvalidVerificationTokenError,
+    InvalidTokenError,
     create_access_token,
+    create_refresh_token,
+    decode_refresh_token_claims,
+    decode_legacy_refresh_token_claims,
     create_email_verification_token,
     decode_email_verification_token,
 )
 from app.core.rate_limit import (
+    limit_refresh_request,
     limit_login_identity,
     limit_login_request,
     limit_resend_request,
@@ -30,6 +36,7 @@ from app.schemas.auth import (
     PasswordResetConfirmRequest,
     PasswordResetMessage,
     TokenResponse,
+    RefreshTokenRequest,
     VerificationDispatchResponse,
 )
 from app.schemas.user import UserCreate, UserLogin, UserResponse
@@ -55,6 +62,13 @@ from app.services.password_reset_service import (
     discard_password_reset,
     reset_password,
 )
+from app.services.refresh_session_service import (
+    InvalidRefreshSessionError,
+    RefreshTokenReplayError,
+    create_refresh_session,
+    rotate_refresh_session,
+    rotate_legacy_refresh_session,
+)
 from app.services.user_service import (
     DuplicateUserError,
     authenticate_user,
@@ -68,6 +82,29 @@ router = APIRouter(
     prefix="/auth",
     tags=["Authentication"],
 )
+
+
+def _user_response(user: User) -> UserResponse:
+    """Return the public profile with the same verified-admin policy as /users/me."""
+    return UserResponse.model_validate(user).model_copy(
+        update={"is_admin": is_admin_user(user)}
+    )
+
+
+def _issued_session(db: Session, user: User) -> TokenResponse:
+    """Issue a persisted refresh family and a short-lived access token."""
+    token_version = int(user.auth_epoch)
+    refresh_token = create_refresh_session(
+        db, user, token_version=token_version,
+    )
+    return TokenResponse(
+        access_token=create_access_token(
+            subject=str(user.id),
+            token_version=token_version,
+        ),
+        refresh_token=refresh_token,
+        user=_user_response(user),
+    )
 
 
 @router.post(
@@ -214,14 +251,7 @@ def login_user(
             detail="Email verification required",
         )
 
-    access_token = create_access_token(
-        subject=str(user.id),
-        token_version=user.auth_epoch,
-    )
-
-    return TokenResponse(
-        access_token=access_token,
-    )
+    return _issued_session(db, user)
 
 
 @router.post(
@@ -264,12 +294,7 @@ def verify_email(
             detail="User account is inactive",
         )
 
-    return TokenResponse(
-        access_token=create_access_token(
-            subject=str(user.id),
-            token_version=user.auth_epoch,
-        )
-    )
+    return _issued_session(db, user)
 
 
 @router.post(
@@ -299,12 +324,7 @@ def claim_pending_email(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail=str(exc),
         ) from exc
-    return TokenResponse(
-        access_token=create_access_token(
-            subject=str(user.id),
-            token_version=user.auth_epoch,
-        )
-    )
+    return _issued_session(db, user)
 
 
 @router.post(
@@ -412,11 +432,80 @@ def google_login(
             detail="User account is inactive",
         )
 
+    return _issued_session(db, user)
+
+
+@router.post(
+    "/refresh",
+    response_model=TokenResponse,
+    status_code=status.HTTP_200_OK,
+    dependencies=[Depends(limit_refresh_request)],
+)
+def refresh_session(
+    request_data: RefreshTokenRequest,
+    db: Session = Depends(get_db),
+) -> TokenResponse:
+    """Rotate a persisted refresh ticket without extending its fixed deadline."""
+    try:
+        try:
+            user_id, version, session_id, generation, token_id = decode_refresh_token_claims(
+                request_data.refresh_token,
+            )
+        except InvalidTokenError:
+            # Roll existing 14-day refresh tickets into persisted families
+            # without extending their absolute expiry.
+            user_id, version, token_id, issued_at, expires_at = decode_legacy_refresh_token_claims(
+                request_data.refresh_token,
+            )
+            rotated = rotate_legacy_refresh_session(
+                db,
+                user_id=user_id,
+                token_version=version,
+                token_id=token_id,
+                issued_at=issued_at,
+                expires_at=expires_at,
+            )
+        else:
+            rotated = rotate_refresh_session(
+                db,
+                user_id=user_id,
+                token_version=version,
+                session_id=session_id,
+                generation=generation,
+                token_id=token_id,
+            )
+    except RefreshTokenReplayError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Session expired. Please sign in again.",
+        ) from exc
+    except (InvalidTokenError, InvalidRefreshSessionError) as exc:
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Session expired. Please sign in again.",
+        ) from exc
+
+    user = rotated.user
+    if settings.EMAIL_VERIFICATION_REQUIRED and user.email_verified_at is None:
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Email verification required.",
+        )
+
     return TokenResponse(
         access_token=create_access_token(
             subject=str(user.id),
-            token_version=user.auth_epoch,
-        )
+            token_version=rotated.token_version,
+        ),
+        refresh_token=create_refresh_token(
+            subject=str(user.id),
+            token_version=rotated.token_version,
+            session_id=rotated.session.session_id,
+            generation=rotated.session.generation,
+            issued_at=rotated.session.issued_at,
+            expires_at=rotated.session.expires_at,
+        ),
+        user=_user_response(user),
     )
 
 
