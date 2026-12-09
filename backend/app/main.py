@@ -1,4 +1,5 @@
 import logging
+import os
 from urllib.parse import urlsplit
 from fastapi import FastAPI
 
@@ -10,6 +11,7 @@ from app.services.web_research_capability import public_web_research_status
 _knowledge_worker = KnowledgeIndexWorker()
 from app.middleware.auth_body_limit import AuthenticationBodyLimitMiddleware
 from app.middleware.json_body_limit import JsonBodyLimitMiddleware
+from app.middleware.multipart_body_limit import MultipartBodyLimitMiddleware
 from app.middleware.chat_concurrency import ChatConcurrencyMiddleware
 from app.middleware.cors import setup_cors
 from app.middleware.observability import (
@@ -52,6 +54,11 @@ app.add_middleware(
 # Separate, bounded direct-Render ingress for other JSON payloads.
 # Last middleware is outermost in Starlette; auth requests bypass this one.
 app.add_middleware(JsonBodyLimitMiddleware)
+app.add_middleware(
+    MultipartBodyLimitMiddleware,
+    max_body_bytes=(settings.MAX_UPLOAD_SIZE_MB * 1024 * 1024) + (64 * 1024),
+    upload_path=f"{settings.API_V1_STR}/documents/upload",
+)
 
 app.include_router(
     api_router,
@@ -69,6 +76,48 @@ async def root():
 
 @app.on_event("startup")
 def start_knowledge_index_worker() -> None:
+    if settings.CLOUDFLARE_SYNTHETIC_PROBE_ON_STARTUP:
+        from threading import Thread
+        from app.services.cloudflare_live_probe import run_cloudflare_live_probe
+        Thread(
+            target=run_cloudflare_live_probe,
+            name="aqlyra-cloudflare-synthetic-probe",
+            daemon=True,
+        ).start()
+    # One-shot synthetic Neon S3 durability probe. The flag is temporary and
+    # defaults OFF; the probe writes/reads/deletes only a fresh ops/ object.
+    probe_enabled = os.getenv(
+        "PRIVATE_STORAGE_PROBE_ON_STARTUP", ""
+    ).strip().lower() in {"1", "true", "yes"}
+    if probe_enabled:
+        from threading import Thread
+
+        def run_private_storage_probe_once() -> None:
+            if not settings.PRIVATE_OBJECT_STORAGE_ENABLED:
+                logging.getLogger(__name__).warning(
+                    "private_storage_probe status=SKIP reason=feature_disabled"
+                )
+                return
+            try:
+                from app.services.private_storage_probe import (
+                    run_private_storage_probe,
+                )
+                run_private_storage_probe(cfg=settings)
+            except Exception as exc:
+                logging.getLogger(__name__).warning(
+                    "private_storage_probe status=FAIL error_type=%s",
+                    type(exc).__name__,
+                )
+            else:
+                logging.getLogger(__name__).info(
+                    "private_storage_probe status=PASS scope=synthetic_write_read_delete"
+                )
+
+        Thread(
+            target=run_private_storage_probe_once,
+            name="aqlyra-private-storage-probe",
+            daemon=True,
+        ).start()
     # Existing FastAPI service can process the durable queue without
     # adding a new deployment or requiring a user to hold an HTTP request.
     # Non-secret operator evidence: a configured API key is NOT a live provider PASS.
@@ -155,6 +204,13 @@ def start_knowledge_index_worker() -> None:
             target=run_browser_html_canary,
             name="aqlyra-browser-html-canary",
             daemon=True,
+        ).start()
+    if settings.ARTIFACT_STORAGE_CANARY_ON_STARTUP:
+        from threading import Thread
+        from app.services.artifact_storage_canary import run_artifact_storage_canary
+        Thread(
+            target=run_artifact_storage_canary,
+            name="aqlyra-artifact-storage-canary", daemon=True,
         ).start()
     if settings.WEB_KEYLESS_CANARY_ON_STARTUP:
         from threading import Thread

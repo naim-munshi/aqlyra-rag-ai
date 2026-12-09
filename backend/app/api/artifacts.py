@@ -6,7 +6,6 @@ from uuid import UUID
 
 from fastapi import APIRouter, Depends, HTTPException, Response, status
 from fastapi.responses import FileResponse
-from starlette.background import BackgroundTask
 from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session
 
@@ -24,7 +23,6 @@ from app.services.artifact_storage import (
     ArtifactStorageError,
     artifact_download,
     create_artifact,
-    cleanup_artifact_download,
     delete_artifact,
     list_artifacts,
     read_artifact,
@@ -35,13 +33,17 @@ from app.services.rag_answer_service import answer_question
 router = APIRouter(prefix="/artifacts", tags=["AI Artifacts"])
 ArtifactFormat = Literal["docx", "xlsx", "pptx", "pdf", "md"]
 
+
 def _canonical_artifact_id(value: str) -> str:
-    """Validate artifact identifiers before consulting storage backends."""
     try:
         return str(UUID(str(value)))
     except (ValueError, AttributeError, TypeError) as exc:
         raise HTTPException(status_code=404, detail="Artifact not found") from exc
 
+
+def _public_artifact(item: dict) -> dict:
+    return {key: value for key, value in item.items()
+            if key not in {"owner_id", "storage_backend", "metadata_signature"}}
 
 
 class GenerateArtifactRequest(BaseModel):
@@ -78,19 +80,15 @@ def _persist(
             content=content.strip(), provider_name=provider,
             source_document_ids=sources, citation_count=citations,
         )
-        return {
-            key: value for key, value in item.items()
-            if key not in {"owner_id", "storage_backend"}
-        }
+        return _public_artifact(item)
     except ArtifactQuotaError as exc:
         raise HTTPException(status_code=409, detail=str(exc)) from exc
     except ArtifactStorageError as exc:
-        raise HTTPException(
-            status_code=503,
-            detail="Artifact storage is temporarily unavailable.",
-        ) from exc
+        if settings.ARTIFACT_REMOTE_STORAGE_ENABLED:
+            raise HTTPException(status_code=503, detail="Private artifact storage unavailable") from exc
+        raise HTTPException(status_code=422, detail="Artifact content or storage is invalid") from exc
     except ValueError as exc:
-        raise HTTPException(status_code=422, detail="Artifact content is invalid.") from exc
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
 
 
 @router.post("/generate", status_code=status.HTTP_201_CREATED,
@@ -242,53 +240,60 @@ def list_generated(current_user: User = Depends(get_current_user)) -> dict:
     try:
         items = list_artifacts(user_id=str(current_user.id))
     except ArtifactStorageError as exc:
-        raise HTTPException(
-            status_code=503,
-            detail="Artifact storage is temporarily unavailable.",
-        ) from exc
-    return {"items": items, "total": len(items)}
+        raise HTTPException(status_code=503, detail="Artifact storage unavailable") from exc
+    return {"items": [_public_artifact(item) for item in items], "total": len(items)}
 
 
 @router.get("/{artifact_id}")
 def get_generated(
     artifact_id: str, current_user: User = Depends(get_current_user),
 ) -> dict:
-    identity = _canonical_artifact_id(artifact_id)
+    artifact_id = _canonical_artifact_id(artifact_id)
     try:
-        item = read_artifact(user_id=str(current_user.id), artifact_id=identity)
+        item = read_artifact(user_id=str(current_user.id), artifact_id=artifact_id)
     except ArtifactStorageError as exc:
-        raise HTTPException(
-            status_code=503,
-            detail="Artifact storage is temporarily unavailable.",
-        ) from exc
+        if settings.ARTIFACT_REMOTE_STORAGE_ENABLED:
+            raise HTTPException(status_code=503, detail="Artifact storage unavailable") from exc
+        item = None
     if item is None:
         raise HTTPException(status_code=404, detail="Artifact not found")
-    return {
-        key: value for key, value in item.items()
-        if key not in {"owner_id", "storage_backend"}
-    }
+    return _public_artifact(item)
 
 
 @router.get("/{artifact_id}/download", response_class=FileResponse)
 def download(
     artifact_id: str, current_user: User = Depends(get_current_user),
-) -> FileResponse:
-    identity = _canonical_artifact_id(artifact_id)
+) -> Response:
+    artifact_id = _canonical_artifact_id(artifact_id)
     try:
-        result = artifact_download(user_id=str(current_user.id), artifact_id=identity)
+        result = artifact_download(user_id=str(current_user.id), artifact_id=artifact_id)
     except ArtifactStorageError as exc:
-        raise HTTPException(
-            status_code=503,
-            detail="Artifact storage is temporarily unavailable.",
-        ) from exc
+        if settings.ARTIFACT_REMOTE_STORAGE_ENABLED:
+            raise HTTPException(status_code=503, detail="Artifact storage unavailable") from exc
+        result = None
     if result is None:
         raise HTTPException(status_code=404, detail="Artifact not found")
     path, item = result
+    headers = {
+        "Cache-Control": "private, no-store",
+        "X-Content-Type-Options": "nosniff",
+    }
+    if isinstance(path, bytes):
+        # Remote object storage returns verified bytes, not a local pathname.
+        # Keep local artifacts on FileResponse while serving remote artifacts
+        # directly without asking Starlette to stat() the byte payload.
+        headers["Content-Disposition"] = (
+            f'attachment; filename="{item["filename"]}"'
+        )
+        return Response(
+            content=path,
+            media_type=MIMES[item["format"]],
+            headers=headers,
+        )
     return FileResponse(
         path, media_type=MIMES[item["format"]], filename=item["filename"],
         content_disposition_type="attachment",
-        headers={"Cache-Control": "private, no-store", "X-Content-Type-Options": "nosniff"},
-        background=BackgroundTask(cleanup_artifact_download, path),
+        headers=headers,
     )
 
 
@@ -296,16 +301,15 @@ def download(
 def remove(
     artifact_id: str, current_user: User = Depends(get_current_user),
 ) -> Response:
-    identity = _canonical_artifact_id(artifact_id)
+    artifact_id = _canonical_artifact_id(artifact_id)
     try:
         deleted = delete_artifact(
-            user_id=str(current_user.id), artifact_id=identity,
+            user_id=str(current_user.id), artifact_id=artifact_id,
         )
     except ArtifactStorageError as exc:
-        raise HTTPException(
-            status_code=503,
-            detail="Artifact storage is temporarily unavailable.",
-        ) from exc
+        if settings.ARTIFACT_REMOTE_STORAGE_ENABLED:
+            raise HTTPException(status_code=503, detail="Artifact storage unavailable") from exc
+        deleted = False
     if not deleted:
         raise HTTPException(status_code=404, detail="Artifact not found")
     return Response(status_code=204)

@@ -4,6 +4,7 @@ from typing import Protocol
 from app.llms import (
     LLMProvider,
     LLMProviderRequestError,
+    LLMProviderRateLimitError,
     LLMProviderResponseError,
 )
 from app.rag.citation_types import (
@@ -137,6 +138,9 @@ class LLMGroundingVerifier:
                 input_text=input_text,
             )
 
+        except LLMProviderRateLimitError:
+            # Preserve retry information through the fail-closed verifier.
+            raise
         except LLMProviderRequestError as exc:
             raise GroundingVerifierRequestError(
                 "Grounding verifier provider request failed"

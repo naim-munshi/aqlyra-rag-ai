@@ -1,152 +1,65 @@
 # Aqlyra AI
 
-**In 30 seconds:** Full-stack, multilingual Knowledge RAG + general AI chat. Next.js/Vercel frontend, FastAPI/Render backend, Neon PostgreSQL + pgvector, Redis and a separate 384D semantic worker. Private Knowledge combines genuine dense and lexical retrieval, RRF fusion, evidence context and traceable citations.
+Private-document Q&A that shows its sources and declines to answer when the evidence is insufficient.
 
-**Verified result (10 November 2026):** **1,035 / 1,035 eligible ready chunks indexed** with matching current-model semantic vectors (`bekko-static-multilingual-int8-mrl384-v1`); **7 quarantined answer-key chunks excluded**. This measures **index coverage only**, not precision, grounded-answer accuracy, speedup or user-level E2E reliability.
+[Live app](https://aqlyra-ai.vercel.app/) · [Architecture](docs/ARCHITECTURE.md) · [Run locally](docs/SETUP.md) · [Evaluation evidence](https://github.com/naim-munshi/aqlyra-rag-ai/pull/265) · [License](LICENSE)
 
-**Real-model offline benchmark (10 November 2026):** IBM Granite 97M multilingual R2, 384D genuine model weights, **20 English synthetic queries over 30 generated chunks**, Hit Rate@1 **0.90**, Hit Rate@3 **1.00**, MRR@5 **0.933**. This is an **offline dense-only test**, not end-to-end production accuracy or a directly comparable rerun of the historical 70-chunk deterministic baseline. [Measured GitHub Actions run](https://github.com/naim-munshi/aqlyra-rag-ai/actions/runs/42760735012) · [Benchmark methodology PR #176](https://github.com/naim-munshi/aqlyra-rag-ai/pull/176).
+## 1. Problem
 
-**Multilingual evaluation (new):** Actual deployed-weight Aqlyra static 384D ONNX encoder, **60 synthetic queries** over 30 English-source chunks: **Hit Rate@1 = 70% EN / 35% JA / 60% BN**. [Real 512 MiB model CI](https://github.com/naim-munshi/aqlyra-rag-ai/actions/runs/42775027087). The separate Granite 97M run yielded **85% EN / 70% JA / 45% BN** on 60 synthetic queries. These are **offline dense retrieval**, not end-user answer accuracy; Japanese retrieval is a documented gap. [Full Phase 1 evidence and acceptance report](docs/PORTFOLIO_PHASE1_AUDIT_20261110.md).
+Searching a document is not the same as answering from it. An AI assistant can return a fluent answer to a question the documents never resolved, or search the wrong collection. Aqlyra separates **Converse** (general chat) from **Knowledge** (Q&A over selected, account-scoped documents). Knowledge attaches source references, checks claims against the evidence, and can refuse an answer rather than invent supporting text. [RAG pipeline and trade-offs](docs/RAG_PIPELINE.md).
 
-**See it:** [Live application](https://aqlyra-ai.vercel.app) · [Public scripted demo](https://aqlyra-ai.vercel.app/demo) (*no live inference in demo*) · [Backend evaluation protocol](backend/evaluation/REPRODUCIBLE_PROTOCOL.md).
+## 2. Build
 
-**Status:** Publicly accessible engineering beta/development deployment, **not enterprise-production certified**. Real Google/password session E2E, multilingual voice E2E, representative live answer-quality evaluation and **cloud** backup/restore acceptance are independent outstanding gates. The protected `main` branch is a historical baseline, not the deployed backend.
+Next.js and TypeScript provide the UI and session layer. FastAPI orchestrates ingestion and answering, PostgreSQL/pgvector stores and searches indexed content, a 384-dimensional multilingual encoder provides dense vectors, and Redis handles rate limiting. Knowledge combines lexical and dense retrieval using reciprocal rank fusion (RRF). Citation format and semantic support are checked separately; the semantic verifier can make mistakes, so neither step is a guarantee of truth. [Architecture](docs/ARCHITECTURE.md) · [Grounding and latency protocol](docs/RAG_QUALITY_LATENCY_AB_20261116.md).
 
----
+```mermaid
+flowchart LR
+    U["Signed-in user"] --> UI["Next.js"]
+    UI --> API["FastAPI"]
+    API --> S["Account-owned document scope"]
+    S --> D["Dense retrieval: 384D encoder"]
+    S --> L["Lexical retrieval: full-text search"]
+    D --> R["Reciprocal rank fusion"]
+    L --> R
+    R --> G["Generate from selected evidence"]
+    G --> C["Check citations and semantic support"]
+    C -->|Supported| A["Answer with sources"]
+    C -->|Insufficient after allowed repair| N["Refuse"]
+    API --> I["Parse or OCR → chunk → embed"]
+    I --> P["PostgreSQL and pgvector"]
+    P --> D
+    P --> L
+    API --> Q["Redis rate limits"]
+```
 
-## Detailed architecture, evidence and historical operational notes
+Setup and maintenance: [macOS local stack](docs/MAC_LOCAL_SOFTWARE.md), [frontend development](frontend/README.md), [backend development](backend/README.md), [staging and release](docs/STAGING.md), [upstream historical README / commands](https://github.com/naim-munshi/aqlyra-rag-ai/blob/3272176a5213e9a3f15a6332f5b7879b8f614a09/README.md). Use GitHub [issues](https://github.com/naim-munshi/aqlyra-rag-ai/issues) for bug reports without including private documents or credentials.
 
-**Source-grounded AI chat, private-document RAG, web research and an auditable full-stack deployment.**
+## 3. Evaluation
 
-[Current repository review](docs/REPOSITORY_CLEANUP_REVIEW_2026-11-08.md) · [Security assessment](docs/SECURITY_AUDIT_2026-11-08.md) · [Live application](https://aqlyra-ai.vercel.app) · [Demo and acceptance guide](docs/PRODUCT_DEMO_AND_ACCEPTANCE.md) · [GitHub Actions](https://github.com/naim-munshi/aqlyra-rag-ai/actions) · [Historical 31 October status](docs/PRODUCTION_STATUS_2026-10-31.md)
+**Offline, synthetic dense retrieval only.** Hit@1 is the share of questions for which the top result was the labeled passage. These runs do not measure hybrid retrieval, answer accuracy, citation correctness, or production traffic.
 
-> **Operational review — 8 November 2026:** The deployed **backend** uses `release/core-without-study-abroad-20261027` (Render) and the official **frontend** uses `fix/center-empty-chat-composer-20261102` (Vercel). The protected `main` branch is **not** the deployed release; do not merge either divergent release or delete branches without checking full review gates. Automatic public Web Research/follow-ups and a bounded 429 fallback have shipped. Knowledge has tenant-scoped lexical fallback for documents without semantic vectors; real 384D embedding recovery increased coverage from **22 to 26 of 1,030 chunks** in the bounded November 8 test. This is **not** full dense RAG coverage. Browser-authenticated two-user acceptance, real LiveKit voice E2E, durable artifact storage, and encrypted off-host backup/restore remain outstanding. Render Free cold starts and provider quotas affect availability. Verify current deployment health and exact-head CI instead of assuming the historical table below is current. See [repo cleanup audit](docs/REPOSITORY_CLEANUP_REVIEW_2026-11-08.md) and [security assessment](docs/SECURITY_AUDIT_2026-11-08.md).
+| Fixed corpus and query variant | Hit@1 |
+| --- | ---: |
+| English-source corpus, original Japanese queries | 7/20 (35%) |
+| Same queries and corpus, machine-translated Japanese → English | 12/20 (60%) |
+| Same corpus, existing labeled English reference (not machine translation) | 14/20 (70%) |
 
-> **Production beta — verified 31 October 2026.** Aqlyra has a live Next.js frontend on Vercel, FastAPI backend on Render, Neon PostgreSQL/pgvector, Redis, cloud document storage, Groq-based chat, Tavily-backed Web Search, and a separate authenticated multilingual semantic-embedding worker. Some features remain limited or disabled; see the status matrix. Live availability and provider quotas can change after this verification date. A green CI build is not a replacement for authenticated user acceptance.
+A separate mixed corpus showed why aggregate accuracy is not enough. The original, translation-only, and rank-fusion variants each reached **15/20 (75%)** overall, but translation alone reduced Hit@1 on Japanese-source passages from **9/10 to 5/10**. Fusion recovered some of that loss (**8/10**). The decision: **do not translate every Japanese query by default**. Measure a language-aware approach in staging on held-out cases, including citations and end-to-end latency, before considering rollout.
 
-## What Aqlyra does
+The evidence and runners are on [evaluation-only PR #265](https://github.com/naim-munshi/aqlyra-rag-ai/pull/265), not a production change. See the pinned [English-source protocol and raw results](https://github.com/naim-munshi/aqlyra-rag-ai/blob/01e994830f54593d755da79e8954cf507fb6e659/backend/evaluation/JA_TRANSLATION_AB.md) and [mixed-corpus breakdown and raw results](https://github.com/naim-munshi/aqlyra-rag-ai/blob/01e994830f54593d755da79e8954cf507fb6e659/backend/evaluation/JA_MIXED_CORPUS.md).
 
-**Converse** provides multi-turn AI chat, user-scoped history and memory, web research when needed, and selected attachment/image handling. Web answers should show source references; general model responses are not automatically verified facts.
+## 4. Production & Security
 
-**Knowledge** is a private-document RAG workflow. Users upload supported files, the service parses and chunks text, retrieves relevant evidence using dense semantic vectors and lexical search, builds a bounded context, and validates document citations. Documents, conversations, attachments and memory have owner-scoped access controls.
+Aqlyra is a **deployed engineering beta**, not an enterprise security or uptime certification. The frontend runs on Vercel; the API and semantic worker run on Render. Check [current public readiness](https://aqlyra-ai.vercel.app/api/health) separately from GitHub source and [CI results](https://github.com/naim-munshi/aqlyra-rag-ai/actions). A passing probe is one observation, not an uptime or feature-acceptance claim.
 
-**Web Search** currently uses **Tavily in production**. An independent, token-protected SearXNG gateway is under controlled acceptance; a real 5-result probe has succeeded using a bounded Wikimedia fallback, but that is not equivalent to a complete independent general-purpose web index. Tavily must not be disabled until broad search accuracy, source quality and outage behavior pass live acceptance.
+Application controls include verified sign-in, HttpOnly session cookies, account ownership checks for private data, and Redis rate limits that fail closed when required. [Security tests](docs/SECURITY_TESTING.md) cover these boundaries and [release acceptance](docs/RELEASE_ACCEPTANCE.md) distinguishes local or CI checks from live checks. Database role separation and row-level security require staged rollout; independent off-site restore and full authenticated production acceptance should not be inferred from CI. Guest Chat and the new Web Research fallback are opt-in and require separate acceptance before enablement. [Rollout checklist](docs/AUDIT_REPAIR_ROLLOUT.md) · [Off-site recovery preparation](docs/OFFSITE_NEON_RECOVERY_PREPARATION.md).
 
-> **2026-11-02 incident update:** The official frontend now exposes real-time LiveKit Voice only; user microphone E2E is BLOCKED by two missing Render LiveKit credential values. Semantic embedding reliability is degraded by repeat 502s. Groq returned intermittent 413/429 errors. Treat the 31 October acceptance baseline below as historical; see [verified recovery directive](docs/AQLYRA_MASTER_ENGINEERING_BASELINE.md).
+## 5. Cost & Logs
 
-## Historical capability matrix (31 October–2 November 2026)
+The optional Research Agent Harness reserves an application-side cost estimate before running. Its owner-scoped trace reports provider/model, token usage, estimated cost basis, latency, and step outcomes. Estimates are not provider invoices or an account-wide billing limit; unreported usage and costs outside the tracked generation calls are not fully itemized. [Budget and trace design](docs/agent-harness.md).
 
-| Capability | Historical verification | Important qualification |
-| --- | --- | --- |
-| Email and Google identity; authenticated chat | Production beta | Two-account browser/security E2E not yet certified |
-| General Converse with Groq | Live; reliability work open | 2026-11-01 production logs include successful 200 responses and occasional 413 payload-too-large / 429 rate-limit errors; response quality and recovery need real-user validation |
-| Memory recall | Degraded during semantic-worker outages | Repeated live embedding HTTP 502 caused documented lexical fallback; no claim of semantic recall reliability until real-provider acceptance |
-| PDF Knowledge ingestion and lexical search | Verified | One legacy PDF was recovered into **12 chunks** |
-| Dense semantic RAG | Earlier provider/database canary PASS; ongoing 502 incident | Preserved genuine **384-d** vectors and original multilingual ONNX model; a bounded transient retry/circuit breaker is in PR #93, not evidence that worker health is restored |
-| Tavily Web Research | Provider pipeline verified | Real public canary returned four validated sources; citations do not guarantee factual truth |
-| Self-hosted SearXNG | Limited canary PASS | Wikipedia-backed 5-result probe; wider web coverage/zero-result resilience not yet certified |
-| Browser Voice | No longer offered as silent fallback on official frontend | Browser synthesis cannot reliably support hands-free interruption on iOS. Official Voice UI uses LiveKit-only connection and reports unavailability rather than simulating a call |
-| LiveKit realtime voice | Worker registered; real call BLOCKED | Railway 1/1 replica Online, but Render startup diagnostics show missing **LIVEKIT_API_KEY** and **LIVEKIT_API_SECRET**. Authenticated room/audio, STT, TTS, barge-in and two-account E2E remain unverified |
-| Browser Agent | **Disabled in production** | Signed approvals and Redis replay protection do **not** replace network-isolated browser execution |
-| PDF/DOCX/XLSX/PPTX/other artifact generation | Implemented | Format-specific and cross-user production acceptance outstanding |
-| Backups | Neon recovery branch exists | **Off-host encrypted export + isolated database/object restore remain unverified** |
+The backend emits request IDs, status and timing metrics, and numeric grounding-stage timing. These metrics help distinguish retrieval latency from generation and verification; published offline timings are not live p95 or time-to-first-token. [Observability and baseline](docs/PERFORMANCE_BASELINE.md) · [Grounding measurement protocol](docs/RAG_QUALITY_LATENCY_AB_20261116.md).
 
-For the auditable version of this table, run instructions and known limitations, see [Production Status](docs/PRODUCTION_STATUS_2026-10-31.md).
+## Engineering collaboration
 
-## Try Aqlyra
-
-1. Open **[the live app](https://aqlyra-ai.vercel.app)** and sign in if needed. An explicitly linked [**/demo**](https://aqlyra-ai.vercel.app/demo) is a *scripted, non-inference portfolio walkthrough*; it is not proof of live RAG.
-2. Under **Converse**, ask a standard multi-turn question, then a time-sensitive question with Web Search. Verify source URLs and distinguish page-backed content from uncertain assertions.
-3. Under **Knowledge**, upload a non-sensitive test PDF, select it, then ask one answerable question and one unsupported question. Verify document citations and refusal behavior.
-4. If LiveKit Voice is configured, test a real authenticated microphone session and confirm the agent connects. The official UI does not substitute browser speech as a fake live call; a microphone E2E PASS has not been established by the automated deployment checks.
-5. Do not attempt production Browser Agent execution while its isolated sandbox is disabled.
-
-**Full reproducible demo:** [PRODUCT_DEMO_AND_ACCEPTANCE.md](docs/PRODUCT_DEMO_AND_ACCEPTANCE.md) includes an interviewer-friendly five-minute flow, synthetic sample materials, safe test prompts and PASS/FAIL evidence requirements. Never upload actual passports, customer secrets or other sensitive records as demo data.
-
-## Architecture
-
-~~~mermaid
-flowchart TB
-  U[Browser] --> F[Next.js on Vercel]
-  F --> API[FastAPI on Render]
-  API --> GROQ[Groq LLM]
-  API --> SEARCH[Tavily Web Research]
-  API -. limited independent search .-> SX[Token-protected SearXNG / Wikimedia gateway]
-  API --> DB[(Neon PostgreSQL + pgvector)]
-  API --> REDIS[(Redis rate limits)]
-  API --> OBJ[(Private cloud documents)]
-  API --> EMB[Authenticated semantic worker]
-  EMB --> ONNX[Compact multilingual ONNX vectors]
-  OBJ --> PARSE[Parse, OCR, chunk]
-  PARSE --> DB
-  API --> HY[Dense + lexical retrieval / fusion]
-  HY --> DB
-  HY --> CIT[Evidence, answer and citation validation]
-  API -. controlled, disabled .-> BROWSER[Browser Agent execution]
-  F -. browser-dependent .-> SPEECH[Web Speech fallback]
-~~~
-
-The semantic worker is separate from the main API because a larger contextual E5 ONNX model exceeded a **512 MiB** free-service memory limit. The deployed compact *static* multilingual encoder was tested in its own 512 MiB container. It is a real pretrained semantic representation, but it is not equivalent to a large contextual sentence model. The vector schema is 384-dimensional, and lexical retrieval remains available as fallback.
-
-## Repository map
-
-| Path | Purpose |
-| --- | --- |
-| [frontend/](frontend/) | Next.js authenticated workspace, UI, proxy API, public scripted portfolio demo |
-| [backend/app/api/](backend/app/api/) | FastAPI endpoints and ownership enforcement |
-| [backend/app/services/](backend/app/services/) | Converse, web research, file/indexing, RAG, browser and artifact orchestration |
-| [backend/app/embeddings/](backend/app/embeddings/) | Provider registry and isolated semantic-worker HTTPS client |
-| [backend/semantic_worker/](backend/semantic_worker/) | CPU-only, token-protected pretrained multilingual semantic encoder |
-| [backend/app/retrieval/](backend/app/retrieval/) | Dense + lexical retrieval and rank fusion |
-| [backend/app/rag/](backend/app/rag/) | Context, citations and grounding checks |
-| [ops/searxng/](https://github.com/naim-munshi/aqlyra-rag-ai/tree/feat/hybrid-searxng-web-research-20261031/ops/searxng) | Optional keyless metasearch gateway and bounded fallback |
-| [.github/workflows/](.github/workflows/) | Python/PostgreSQL, Node/Next.js, security, dependency, Docker, ARM64 and model acceptance |
-| [docs/](docs/) | Setup, architecture, production acceptance and handoff |
-
-## Develop and test
-
-Use separate local test credentials and a disposable database. **Never point a test or CI runner at the production Neon database.**
-
-~~~bash
-cp -n backend/.env.example backend/.env
-docker compose --env-file backend/.env up -d --build postgres redis backend
-cd frontend
-npm ci
-cp -n .env.example .env.local
-npm run dev
-~~~
-
-Backend verification (from a configured developer environment):
-
-~~~bash
-cd backend
-python -m pytest -q
-~~~
-
-Frontend verification:
-
-~~~bash
-cd frontend
-npm run lint
-npx tsc --noEmit
-node --experimental-strip-types --test tests/*.test.mjs
-npm run build
-~~~
-
-The production stack requires real provider/environment configuration; development defaults and mocked tests are *not* evidence of production answer accuracy. See [SETUP.md](docs/SETUP.md), [Architecture](docs/ARCHITECTURE.md) and [Security](docs/SECURITY_TESTING.md). For voice and Browser Agent safety, review [the production status matrix](docs/PRODUCTION_STATUS_2026-10-31.md) before enabling any flags.
-
-## Production safety and release process
-
-- Current backend release: **`release/core-without-study-abroad-20261027`**. Frontend Vercel release: **`release/unified-core-frontend-rag-20261031`**; they are separate release tracks.
-- Keep protected `main` unchanged unless the repository owner explicitly approves a reviewed merge.
-- Use exact-head GitHub CI, limited-scope PRs, non-destructive deployment, post-deploy HTTP checks and sanitized logs.
-- Never log API tokens, original user messages, private uploaded content or browser approval secrets.
-- Browser Agent production execution must remain disabled until separate network/OS isolation, outbound host controls, durable approvals and real E2E are proven.
-- A Neon recovery branch protects a point-in-time database state, but **does not constitute an encrypted off-host backup or verified restore**.
-- Do not claim SMTP, voice, document permissions or cross-account production acceptance without actual end-to-end evidence.
-
-See [RELEASE_ACCEPTANCE.md](docs/RELEASE_ACCEPTANCE.md) and [PRODUCTION_STATUS_2026-10-31.md](docs/PRODUCTION_STATUS_2026-10-31.md) for release gates.
-
-## License
-
-See [LICENSE](LICENSE).
+[Engineering practices](docs/ENGINEERING_PRACTICES.md) · [Documentation index](docs/README.md) · [Source and deployment evidence](docs/PROJECT_STATUS.md)

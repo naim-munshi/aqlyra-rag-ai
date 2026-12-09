@@ -85,3 +85,29 @@ def test_injected_clients_are_not_cooled_down_across_users():
     second_client.responses.fail = False
     second = GroqLLMProvider(api_key="", client=second_client)
     assert second.generate(instructions="safe", input_text="question").text == "Safe normal answer"
+
+
+def test_provider_retry_after_extends_shared_cooldown(monkeypatch):
+    import app.llms.groq_provider as mod
+    clock = [100.0]
+    monkeypatch.setattr(mod, "monotonic", lambda: clock[0])
+    client = FakeClient()
+    error = Synthetic429("private response")
+    error.response = type("Response", (), {"headers": {"retry-after": "90"}})()
+
+    def reject(**kwargs):
+        client.responses.calls += 1
+        raise error
+
+    monkeypatch.setattr(client.responses, "create", reject)
+    provider = GroqLLMProvider(api_key="", client=client)
+    with pytest.raises(LLMProviderRateLimitError) as first:
+        provider.generate(instructions="safe", input_text="private")
+    assert first.value.retry_after_seconds == 90
+    clock[0] += 31
+    with pytest.raises(LLMProviderRateLimitError) as blocked:
+        provider.check_available()
+    assert blocked.value.retry_after_seconds == 59
+    assert client.responses.calls == 1
+    clock[0] += 60
+    provider.check_available()

@@ -104,40 +104,9 @@ Use test accounts only. Verify:
 The automated smoke test cannot prove these authenticated or provider-backed
 flows work. All must pass before public launch.
 
-## GitHub branch protection (main active; release branch owner action)
+## GitHub branch protection (owner-only setting)
 
-**Verified on 2026-11-18:** `main` is protected by the active
-`aqlyra-main-production-gate` ruleset. The deployed backend branch
-`release/core-without-study-abroad-20261027` is **not protected**.
-The release gate now fails closed unless both `main` and the exact
-release-candidate branch have an active ruleset with required reviews,
-CI checks, deletion protection and non-fast-forward protection.
-
-**Repository owner action (cannot be completed by this connector):**
-
-1. Open **Settings → Rules → Rulesets → New branch ruleset** in GitHub.
-2. Name it `Protect Aqlyra production release`, set enforcement to
-   **Active**, and target the exact branch
-   `refs/heads/release/core-without-study-abroad-20261027`.
-3. Require a pull request and at least one approving review. Require the
-   release checks recorded in `scripts/ops/release_gate.py` (`RELEASE_CHECK_CONTEXTS`), including both PostgreSQL matrix jobs and the frontend CSRF/XSS regression.
-4. Enable **Block force pushes** and **Restrict deletions**. Consider stale
-   approval dismissal and conversation resolution as additional safeguards.
-5. Verify GitHub reports the release branch as protected and the active
-   ruleset includes the exact branch.
-
-Run the read-only candidate check before an intended release:
-
-```bash
-python3 scripts/ops/release_gate.py
-```
-
-It checks the exact release SHA, CI outcomes, active `main` ruleset and
-active release-branch ruleset. It always reports
-`production_approved=false`; HTTPS staging, real-provider,
-tenant-isolation, storage and recovery acceptance still require separate
-evidence and owner approval.
-
+Main has an active 11-context ruleset; production promotion requires independent approval and the exact release branch must have its own 14-context ruleset. Follow [GitHub ruleset setup](GITHUB_RULESET.md) and [release acceptance](RELEASE_ACCEPTANCE.md). Required workflows must run for every main/release push and PR, even documentation-only changes. Do not substitute a single green check or weaken any rule. The connector cannot write administrator-only settings.
 
 ## Release and rollback
 
@@ -146,10 +115,7 @@ and the timestamp/location of the latest verified off-host backup. Before
 deploying a migration, rehearse its forward and recovery behavior on staging.
 
 Deploy by pinned, reviewed commits, not by force-pushing `main`.
-The `main` branch has an active protection ruleset. The deployed
-production release branch must also be protected as described above;
-run the read-only release gate and complete all manual staging checks
-before an owner-approved production release. On a release
+Main source protection is active; the separate exact release ruleset and independent approvals must be verified before production promotion. On a release
 failure, stop accepting new writes, inspect service health, and restore a
 **verified** snapshot when schema or data rollback is necessary. Restoring the
 database and upload archive replaces current data and can lose writes since

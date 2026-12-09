@@ -1,4 +1,5 @@
 from app.models.cloud_upload_intent import CloudUploadIntent
+from app.models.agent_trace import AgentDailyUsage, AgentRun, AgentStep
 from app.models.conversation import Conversation
 from app.models.conversation_document import ConversationDocument
 from app.models.document import Document
@@ -12,10 +13,14 @@ from app.models.message import Message
 from app.models.message_attachment import MessageAttachment
 from app.models.password_reset_code import PasswordResetCode
 from app.models.project import Project
+from app.models.refresh_session import RefreshSession
 from app.models.study_case import StudyCase, StudyCaseDocument, StudyResearchReport, StudyUniversity
 from app.models.user import User
 
 __all__ = [
+    "AgentDailyUsage",
+    "AgentRun",
+    "AgentStep",
     "CloudUploadIntent",
     "Conversation",
     "ConversationDocument",
@@ -30,6 +35,7 @@ __all__ = [
     "MessageAttachment",
     "PasswordResetCode",
     "Project",
+    "RefreshSession",
     "StudyCase",
     "StudyCaseDocument",
     "StudyResearchReport",

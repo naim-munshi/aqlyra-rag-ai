@@ -1,4 +1,5 @@
 import json
+from types import SimpleNamespace
 
 import pytest
 from sqlalchemy import select
@@ -17,6 +18,7 @@ from app.services.memory_extraction_service import (
     extract_memories_best_effort,
     extract_memories_for_message,
 )
+from app.services.memory_service import normalize_memory_content
 
 
 def create_user(
@@ -132,6 +134,73 @@ def test_extracts_valid_durable_memory(
     assert memory.content == (
         "I prefer Python over Java."
     )
+
+
+def test_explicit_preference_update_retires_exact_previous_memory(
+    db_session: Session,
+) -> None:
+    user = create_user(db_session, suffix="extract-update")
+    old_content, old_normalized = normalize_memory_content(
+        "I prefer Java."
+    )
+    old_memory = Memory(
+        user_id=str(user.id),
+        kind="preference",
+        content=old_content,
+        normalized_content=old_normalized,
+        importance=0.8,
+        confidence=0.95,
+    )
+    db_session.add(old_memory)
+    db_session.commit()
+
+    message = create_message(
+        db_session,
+        user=user,
+        content="I now prefer Python instead of Java.",
+    )
+    payload = {
+        "memories": [{
+            "kind": "preference",
+            "content": "I prefer Python instead of Java.",
+            "importance": 0.9,
+            "confidence": 0.98,
+        }],
+        "retirements": [{
+            "kind": "preference",
+            "content": "I prefer Java.",
+            "confidence": 0.98,
+        }],
+    }
+
+    class RecordingProvider:
+        input_text = ""
+
+        def generate(self, *, instructions: str, input_text: str):
+            self.input_text = input_text
+            return SimpleNamespace(
+                text=json.dumps(payload, ensure_ascii=False)
+            )
+
+    provider = RecordingProvider()
+    memories = extract_memories_for_message(
+        db=db_session,
+        user_id=str(user.id),
+        source_message_id=message.id,
+        provider=provider,
+    )
+
+    db_session.refresh(old_memory)
+    supplied_context = json.loads(provider.input_text)
+
+    assert {
+        "kind": "preference",
+        "content": "I prefer Java.",
+    } in supplied_context["CURRENT_ACTIVE_MEMORIES"]
+    assert old_memory.is_active is False
+    assert len(memories) == 1
+    assert memories[0].content == "I prefer Python instead of Java."
+    assert memories[0].is_active is True
 
 
 def test_empty_extraction_writes_nothing(
@@ -844,3 +913,109 @@ def test_same_memory_cannot_be_created_and_retired(
                 }
             ),
         )
+
+def test_unrelated_active_memory_is_not_forwarded_to_provider(
+    db_session: Session,
+) -> None:
+    user = create_user(db_session, suffix="extract-private-filter")
+    private_content = "My private home address is 17 Example Street."
+    cleaned, normalized = normalize_memory_content(private_content)
+    db_session.add(Memory(
+        user_id=str(user.id),
+        kind="fact",
+        content=cleaned,
+        normalized_content=normalized,
+        importance=0.9,
+        confidence=0.99,
+    ))
+    db_session.commit()
+    message = create_message(
+        db_session,
+        user=user,
+        content="Explain recursion with a short example.",
+    )
+
+    class RecordingProvider:
+        input_text = ""
+
+        def generate(self, *, instructions: str, input_text: str):
+            self.input_text = input_text
+            return SimpleNamespace(text=json.dumps({
+                "memories": [],
+                "retirements": [],
+            }))
+
+    provider = RecordingProvider()
+    extract_memories_for_message(
+        db=db_session,
+        user_id=str(user.id),
+        source_message_id=message.id,
+        provider=provider,
+    )
+
+    supplied_context = json.loads(provider.input_text)
+    assert supplied_context["CURRENT_ACTIVE_MEMORIES"] == []
+    assert private_content not in provider.input_text
+
+
+def test_memory_provider_context_is_relevant_and_byte_bounded(
+    db_session: Session,
+) -> None:
+    user = create_user(db_session, suffix="extract-memory-budget")
+    for index in range(30):
+        content = f"I use Python for backend service {index}. " + ("details " * 70)
+        cleaned, normalized = normalize_memory_content(content)
+        db_session.add(Memory(
+            user_id=str(user.id),
+            kind="fact",
+            content=cleaned,
+            normalized_content=normalized,
+            importance=0.8,
+            confidence=0.95,
+        ))
+    unrelated = "My private home address is 17 Example Street."
+    cleaned, normalized = normalize_memory_content(unrelated)
+    db_session.add(Memory(
+        user_id=str(user.id),
+        kind="fact",
+        content=cleaned,
+        normalized_content=normalized,
+        importance=0.9,
+        confidence=0.99,
+    ))
+    db_session.commit()
+    message = create_message(
+        db_session,
+        user=user,
+        content="I still use Python for backend work.",
+    )
+
+    class RecordingProvider:
+        input_text = ""
+
+        def generate(self, *, instructions: str, input_text: str):
+            self.input_text = input_text
+            return SimpleNamespace(text=json.dumps({
+                "memories": [],
+                "retirements": [],
+            }))
+
+    provider = RecordingProvider()
+    extract_memories_for_message(
+        db=db_session,
+        user_id=str(user.id),
+        source_message_id=message.id,
+        provider=provider,
+    )
+
+    supplied_context = json.loads(provider.input_text)
+    active_context = supplied_context["CURRENT_ACTIVE_MEMORIES"]
+    encoded = json.dumps(
+        active_context,
+        ensure_ascii=False,
+        separators=(",", ":"),
+    ).encode("utf-8")
+    assert 1 <= len(active_context) <= 12
+    assert len(encoded) <= 8_192
+    assert all("Python" in item["content"] for item in active_context)
+    assert unrelated not in provider.input_text

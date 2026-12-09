@@ -83,7 +83,10 @@ def search_searxng(
                     else {}
                 ),
             },
-            timeout=8.0,
+            # The protected gateway can try its 4s upstream and two 3s
+            # Wikimedia fallbacks sequentially. Allow the same read budget as
+            # its startup probe without increasing connect/write/pool budgets.
+            timeout=httpx.Timeout(8.0, read=14.0),
             follow_redirects=False,
         )
         response.raise_for_status()
