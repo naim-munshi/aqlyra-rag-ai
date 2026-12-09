@@ -207,3 +207,68 @@ def test_guest_reuses_bounded_calculator_after_both_quotas(guest_client, monkeyp
     assert response.status_code == 200
     assert response.json()["answer"] == answer
     assert [limit["bucket"] for limit in limits] == ["guest-ip", "guest-global"]
+
+@pytest.mark.parametrize("message,fragment", [
+    ("Who is the current president of Japan?", "can't verify"),
+    ("Who is the current president?", "Which country"),
+    ("বাংলাদেশের প্রধানমন্ত্রী কে?", "যাচাই"),
+    ("日本の首相は誰？", "確認できません"),
+    ("Who founded Aqlyra?", "Md Naim"),
+    ("Aqlyra-এর প্রতিষ্ঠাতা কে?", "Md Naim"),
+    ("Aqlyraの創設者は？", "Md Naim"),
+])
+def test_guest_public_facts_are_bounded_and_quota_charged(guest_client, monkeypatch, message, fragment):
+    client, cfg = guest_client
+    limits = []
+    monkeypatch.setattr(guest, "enforce_rate_limit", lambda **kw: limits.append(kw))
+    monkeypatch.setattr(guest, "create_llm_provider", lambda **kw: pytest.fail("must not infer"))
+    response = client.post("/guest/chat", **_signed(cfg, "chat", {"message": message}))
+    assert response.status_code == 200
+    assert fragment in response.json()["answer"]
+    assert [x["bucket"] for x in limits] == ["guest-ip", "guest-global"]
+    assert "Tavily" not in response.json()["answer"]
+
+
+def test_guest_officeholder_followup_stays_unverified(guest_client, monkeypatch):
+    client, cfg = guest_client
+    monkeypatch.setattr(guest, "enforce_rate_limit", lambda **kw: None)
+    monkeypatch.setattr(guest, "create_llm_provider", lambda **kw: pytest.fail("must not infer"))
+    history = [
+        {"role": "user", "content": "Who is the prime minister?"},
+        {"role": "assistant", "content": "Which country do you mean?"},
+    ]
+    response = client.post("/guest/chat", **_signed(cfg, "chat", {"message": "Japan", "history": history}))
+    assert response.status_code == 200
+    assert "can't verify" in response.json()["answer"]
+
+
+@pytest.mark.parametrize("message,fragment", [
+    ("What does he do?", "builds Aqlyra"),
+    ("Where does he live?", "don't have verified public information"),
+])
+def test_guest_founder_followup_does_not_invent_private_facts(guest_client, monkeypatch, message, fragment):
+    client, cfg = guest_client
+    monkeypatch.setattr(guest, "enforce_rate_limit", lambda **kw: None)
+    monkeypatch.setattr(guest, "create_llm_provider", lambda **kw: pytest.fail("must not infer"))
+    history = [
+        {"role": "user", "content": "Who founded Aqlyra?"},
+        {"role": "assistant", "content": "Aqlyra was founded by Md Naim."},
+    ]
+    response = client.post("/guest/chat", **_signed(cfg, "chat", {"message": message, "history": history}))
+    assert response.status_code == 200
+    assert fragment in response.json()["answer"]
+
+
+@pytest.mark.parametrize("message", [
+    "Who founded OpenAI?",
+    "Who was the prime minister of Japan in 2010?",
+    "Explain what a president does.",
+    "Write a poem about Aqlyra's founder.",
+])
+def test_guest_public_fact_guard_does_not_replace_unrelated_requests(guest_client, monkeypatch, message):
+    client, cfg = guest_client
+    monkeypatch.setattr(guest, "enforce_rate_limit", lambda **kw: None)
+    monkeypatch.setattr(guest, "create_llm_provider", lambda **kw: SimpleNamespace(generate=lambda **kw: SimpleNamespace(text="ordinary response")))
+    response = client.post("/guest/chat", **_signed(cfg, "chat", {"message": message}))
+    assert response.status_code == 200
+    assert response.json()["answer"] == "ordinary response"

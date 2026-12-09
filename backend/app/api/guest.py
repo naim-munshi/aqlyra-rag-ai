@@ -14,6 +14,7 @@ from app.config.settings import settings
 from app.core.rate_limit import enforce_rate_limit
 from app.llms import LLMError, LLMProviderRateLimitError, create_llm_provider
 from app.services.safe_calculation_service import exact_calculation_reply
+from app.services.guest_public_facts import guest_public_fact_reply
 
 router = APIRouter(prefix="/guest", include_in_schema=False)
 _IP_LIMIT = 5
@@ -116,6 +117,11 @@ def _generate(question: _Question) -> str:
     computed = exact_calculation_reply(question.message)
     if computed is not None:
         return computed
+    public_fact = guest_public_fact_reply(
+        question.message, history=[turn.model_dump() for turn in question.history],
+    )
+    if public_fact is not None:
+        return public_fact
     try:
         provider = create_llm_provider(
             provider_name="groq",
