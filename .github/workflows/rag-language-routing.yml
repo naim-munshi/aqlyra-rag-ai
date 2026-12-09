@@ -1,0 +1,26 @@
+name: RAG language routing contracts
+on:
+  push:
+    branches: [feat/rag-accuracy-gated-20261209]
+    paths:
+      - backend/app/retrieval/language_routing.py
+      - backend/tests/test_language_routing_policy.py
+      - .github/workflows/rag-language-routing.yml
+  pull_request:
+    branches: [main]
+    paths:
+      - backend/app/retrieval/language_routing.py
+      - backend/tests/test_language_routing_policy.py
+      - .github/workflows/rag-language-routing.yml
+permissions:
+  contents: read
+jobs:
+  routing-contracts:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+      - name: Run isolated routing regressions
+        run: PYTHONPATH=backend python3 -m unittest discover -s backend/tests -p test_language_routing_policy.py -v
