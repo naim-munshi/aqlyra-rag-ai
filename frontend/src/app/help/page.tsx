@@ -1,4 +1,22 @@
+import type { Metadata } from "next";
 import Link from "next/link";
+
+const description = "Learn how to use Aqlyra's AI conversation, document search, grounded citations and file tools, with guidance on privacy and model limitations.";
+
+export const metadata: Metadata = {
+  title: "Help and Knowledge Workspace Guide",
+  description,
+  alternates: { canonical: "https://aqlyra-ai.vercel.app/help" },
+  robots: { index: true, follow: true },
+  openGraph: {
+    type: "website",
+    url: "https://aqlyra-ai.vercel.app/help",
+    siteName: "Aqlyra",
+    title: "Aqlyra Help — AI Knowledge Workspace Guide",
+    description,
+  },
+  twitter: { card: "summary", title: "Aqlyra Help", description },
+};
 
 const topics = [
   {
@@ -15,7 +33,7 @@ const topics = [
   },
   {
     heading: "Privacy and safety",
-    text: "Your documents are account-scoped. Treat AI output as research assistance rather than guaranteed professional advice. Avoid uploading secrets you do not want the configured model provider to process.",
+    text: "Your documents are account-scoped. To generate answers, Aqlyra may send your question, relevant chat context, or excerpts from selected documents to its AI provider. Groq is the primary provider; when the Cloudflare Workers AI fallback is enabled, it may process the same relevant inputs if Groq reaches a rate limit. Avoid submitting passwords or other secrets. Treat AI output as research assistance, not professional advice.",
   },
 ];
 
@@ -25,6 +43,9 @@ export default function HelpPage() {
       <div className="mx-auto max-w-3xl">
         <Link href="/" className="text-sm text-[var(--aq-blue)] hover:underline">
           Back to Aqlyra
+        </Link>
+        <Link href="/how-it-works" className="ml-5 text-sm text-[var(--aq-blue)] hover:underline">
+          How RAG works
         </Link>
         <h1 className="mt-5 text-3xl font-bold">Aqlyra Help</h1>
         <p className="mt-3 text-sm leading-7 text-[var(--aq-muted)]">

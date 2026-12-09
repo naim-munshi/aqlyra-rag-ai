@@ -17,7 +17,10 @@ from app.api.dependencies import get_current_user
 from app.config.settings import settings
 from app.services.storage_durability_policy import local_writes_permitted
 from app.services.knowledge_index_queue import enqueue_document, should_index
-from app.services.cloud_document_access import private_document_read_grant
+from app.services.cloud_document_access import (
+    private_document_read_grant,
+    verified_cloud_document_key,
+)
 from app.services.cloud_process_io import cloud_processing_source
 from app.services.cloud_document_deletion import delete_cloud_document
 from app.services.private_object_storage import PrivateObjectStorageError
@@ -164,11 +167,29 @@ async def upload_document(
     )
 
     try:
-        return create_document(
+        document = create_document(
             db=db,
             user_id=str(current_user.id),
             pending_upload=pending_upload,
         )
+        try:
+            queued_document = enqueue_document(
+                db=db,
+                owner_id=str(current_user.id),
+                document_id=document.id,
+            )
+        except Exception as queue_error:
+            # Keep the durable upload and let the UI's manual process path
+            # recover if the background queue is temporarily unavailable.
+            db.rollback()
+            app_logger.warning(
+                "knowledge_auto_index_enqueue_failed "
+                "document_id=%s error_type=%s",
+                document.id,
+                type(queue_error).__name__,
+            )
+            queued_document = None
+        return queued_document or document
 
     except DuplicateDocumentError as exc:
         delete_stored_file(
@@ -292,10 +313,13 @@ def process_uploaded_document(
             detail=str(exc),
         ) from exc
 
-    except StoredDocumentNotFoundError as exc:
+    except (StoredDocumentNotFoundError, StoredFileNotFoundError) as exc:
+        # process_document raises StoredDocumentNotFoundError for local
+        # originals that vanished between upload and manual processing.
+        # Do not misclassify that expected condition as an internal 500.
         raise HTTPException(
             status_code=status.HTTP_409_CONFLICT,
-            detail=str(exc),
+            detail="Original document file is unavailable. Please upload it again.",
         ) from exc
 
     except PrivateObjectStorageError as exc:
@@ -372,6 +396,38 @@ def retry_knowledge_index(
         return DocumentResponse.model_validate(document)
     if document.status == "ready":
         return DocumentResponse.model_validate(document)
+
+    # Local originals may vanish on an ephemeral instance. Cloud metadata
+    # can also outlive its actual S3 object, so an upload-intent DB match
+    # alone does NOT prove the source bytes can still be recovered.
+    # Perform one bounded owner+checksum+content verification BEFORE
+    # mutating status. The context manager deletes its temporary file.
+    if document.storage_path.startswith("cloud://"):
+        try:
+            verified_cloud_document_key(
+                db=db, owner_id=str(current_user.id), document=document,
+            )
+            with cloud_processing_source(
+                db=db, owner_id=str(current_user.id), document=document,
+            ):
+                pass
+        except PrivateObjectStorageError as exc:
+            raise HTTPException(
+                status_code=409,
+                detail=(
+                    "Private original is missing or could not be verified. "
+                    "Please contact support before replacing this file."
+                ),
+            ) from exc
+    else:
+        try:
+            resolve_stored_file_path(document.storage_path)
+        except (StoredFileNotFoundError, StoredDocumentNotFoundError) as exc:
+            raise HTTPException(
+                status_code=409,
+                detail="Original file is no longer available in local storage. Please contact support for safe re-upload.",
+            ) from exc
+
     queued = enqueue_document(
         db=db, owner_id=str(current_user.id), document_id=document_id,
     )

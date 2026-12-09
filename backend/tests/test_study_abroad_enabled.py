@@ -1,4 +1,4 @@
-"""Study Abroad route activation in the scoped Core backend (schema already migrated)."""
+"""Study Abroad remains enabled in the release backend (schema already migrated)."""
 from app.database.base import Base
 
 def test_study_abroad_route_is_registered(client):

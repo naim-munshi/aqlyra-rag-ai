@@ -75,6 +75,8 @@ def configure_livekit(
         "VOICE_AGENT_READY",
         True,
     )
+    from app.services import voice_session_service as voice
+    monkeypatch.setattr(voice, "_dispatch_voice_agent", lambda **_: None)
 
 
 def test_voice_session_requires_authentication(
@@ -122,7 +124,6 @@ def test_authenticated_user_can_create_voice_session(
     )
     assert payload["conversation_id"]
     assert payload["mode"] == "normal"
-    # Session JWTs are private capabilities and must never be cached.
     assert response.headers["cache-control"] == "private, no-store"
     assert response.headers["pragma"] == "no-cache"
 

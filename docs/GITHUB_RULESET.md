@@ -1,36 +1,36 @@
 # GitHub main branch ruleset - owner setup and verification
 
-Status as checked on 2026-10-27: `main` is not protected and there are no
-active repository rulesets. **This requires a GitHub repository administrator's
-explicit action.** GitHub's connected code integration cannot update Rulesets;
-do not confuse an always-on CI job with enforced branch protection.
+Verified current state (2026-12-01): the active `aqlyra-main-production-gate`
+ruleset targets the default branch, enforces all 11 job checks, deletion and
+non-fast-forward protection, and now requires **1 approving review**. GitHub API
+readback confirms `required_approving_review_count=1`,
+`dismiss_stale_reviews_on_push=true`,
+`required_review_thread_resolution=true`, and an empty bypass list.
+One review-policy gap remains: `require_last_push_approval=false`. Enable that
+setting before merge, then read the active ruleset back again. The connected
+GitHub code integration exposes read-only Ruleset access; use the repository
+Settings UI or an authorized administrator client. Do not confuse an always-on
+CI job with independent review.
 
-## Owner action - create one enforced ruleset
+## Owner action - tighten the existing ruleset
 
-Open https://github.com/naim-munshi/aqlyra-rag-ai/settings/rules.
-**Fastest:** choose **New ruleset > Import a ruleset** and select
-[the ready-to-import Aqlyra ruleset JSON](aqlyra-main.ruleset.json).
-Review all settings and select **Create**. This imports the 11 job checks,
-requires an independent PR review, and enables force-push/deletion protection.
-If import is unavailable, use **New branch ruleset** and the fields below.
-Do not include an admin bypass; if GitHub rejects any imported field,
-review it explicitly instead of silently downgrading enforcement.
+Open https://github.com/naim-munshi/aqlyra-rag-ai/settings/rules and edit the
+existing active `aqlyra-main-production-gate` ruleset. Do **not** create a
+second overlapping ruleset.
 
-- Ruleset name: `aqlyra-main-production-gate`
-- Enforcement: **Active**, not Evaluate or Disabled.
-- Target: **Default branch (`main`) only**. Do not protect the feature and
-  integration branches by accident.
-- Restrict deletions: on.
-- Block force pushes: on.
-- Require a pull request before merging: on.
-- Required approving reviews: **at least one independent reviewer**.
-  Prefer dismissing stale approvals on new commits.
-- Require status checks to pass: on; require every job below.
-- Expected check source: GitHub Actions, where selectable.
-- Bypass permissions: **none**, unless a documented emergency-only access
-  process is authorized independently.
-- Review the impact of requiring branches to be up-to-date. GitHub may request
-  a fresh CI run when `main` advances.
+Set and save:
+- Enforcement: **Active**; target the default branch (`main`) only.
+- Required approving reviews: **1** (already saved and API-verified; independent of the PR author).
+- Require approval of the most recent reviewable push: **on**.
+- Dismiss stale approvals on new commits: **on**.
+- Require all review conversations to be resolved: **on**.
+- Preserve all 11 required GitHub Actions job contexts listed below.
+- Preserve deletion and non-fast-forward restrictions.
+- Bypass permissions: **none**.
+
+Then read the active ruleset back and verify the saved values. If GitHub
+does not permit changing the existing ruleset, stop and use an authorized
+repository administrator; do not work around it by weakening enforcement.
 
 ### All required check names (11)
 
@@ -60,9 +60,10 @@ just to obtain a green badge.
 ## Verify enforcement without changing production
 
 1. Reopen the ruleset; ensure it says **Active** and targets `main`, with
-   the exact 11 required job checks, at least one required review, and both
-   deletion and force-push restrictions.
-2. Inspect the latest core release PR, excluding Study Abroad, and verify required checks are populated
+   the exact 11 required job checks, one required review, latest-push approval,
+   stale-review dismissal, resolved review conversations, an empty bypass list,
+   and both deletion and force-push restrictions.
+2. Inspect the latest release PR, including Study Abroad, and verify required checks are populated
    on its **exact current head SHA**, not on a previous commit.
 3. In the intended release branch checkout, use:
    ```sh

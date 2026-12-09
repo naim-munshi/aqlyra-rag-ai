@@ -38,10 +38,21 @@ class Settings(BaseSettings):
     ACCESS_TOKEN_EXPIRE_MINUTES: (
         int
     ) = 30
+    # Browser-facing BFF stores refresh in a separate HttpOnly Secure cookie.
+    # Absolute maximum session age; explicit logout/password reset revokes
+    # refresh and access tokens via the existing user.auth_epoch column.
+    REFRESH_TOKEN_EXPIRE_DAYS: int = Field(default=14, ge=1, le=30)
 
     # Admin monitoring is disabled unless explicitly assigned to verified
     # immutable user UUIDs. Never use emails/usernames as admin identities.
     ADMIN_USER_IDS: str = ""
+    # An exact, verified mailbox can be granted operator access without
+    # relying on a public frontend variable or a mutable username.
+    # Empty by default. Existing UUID allowlist stays independently valid.
+    ADMIN_OWNER_EMAIL: str = ""
+    # Irreversible deletion must be enabled separately AFTER recovery/storage
+    # acceptance; disabled accounts can be restored while this is false.
+    ADMIN_ACCOUNT_DELETION_ENABLED: bool = False
 
     # Verified identity
     EMAIL_VERIFICATION_REQUIRED: bool = True
@@ -81,6 +92,12 @@ class Settings(BaseSettings):
     DATABASE_POOL_TIMEOUT_SECONDS: float = Field(default=30, gt=0, le=60)
     DATABASE_POOL_RECYCLE_SECONDS: int = Field(default=1800, ge=60, le=7200)
 
+    # Per-process chat admission: queue BEFORE sync dependencies acquire AnyIO
+    # thread tokens and SQLAlchemy connections. Allow other endpoints headroom.
+    # Applies to non-streaming and streaming chat, not anonymous web research.
+    CHAT_MAX_IN_FLIGHT_REQUESTS: int = Field(default=12, ge=1, le=64)
+    CHAT_QUEUE_TIMEOUT_SECONDS: float = Field(default=10.0, ge=0.1, le=60.0)
+
     # Redis
     REDIS_URL: str = (
         "redis://localhost:6379/0"
@@ -102,6 +119,8 @@ class Settings(BaseSettings):
 
     RATE_LIMIT_LOGIN_IP_LIMIT: int = 10
     RATE_LIMIT_LOGIN_IP_WINDOW_SECONDS: int = 60
+    RATE_LIMIT_REFRESH_IP_LIMIT: int = 30
+    RATE_LIMIT_REFRESH_IP_WINDOW_SECONDS: int = 3600
 
     RATE_LIMIT_LOGIN_IDENTITY_LIMIT: int = 10
     RATE_LIMIT_LOGIN_IDENTITY_WINDOW_SECONDS: int = 300
@@ -159,6 +178,16 @@ class Settings(BaseSettings):
     # Provider credentials
     OPENAI_API_KEY: str = ""
     GROQ_API_KEY: str = ""
+    # Guest inference is isolated from the authenticated provider's key.
+    GUEST_CHAT_ENABLED: bool = False
+    GUEST_PROXY_SECRET: str = ""
+    GUEST_GROQ_API_KEY: str = ""
+    GUEST_GROQ_MODEL: str = ""
+    # Private-context inference requires explicit operator approval; off by default.
+    CLOUDFLARE_LLM_FALLBACK_ENABLED: bool = False
+    CLOUDFLARE_SYNTHETIC_PROBE_ON_STARTUP: bool = False
+    CLOUDFLARE_ACCOUNT_ID: str = ""
+    CLOUDFLARE_AI_API_TOKEN: str = ""
     CONVERSE_VISION_MODEL: str = (
         "qwen/qwen3.8-27b"
     )
@@ -178,6 +207,29 @@ class Settings(BaseSettings):
     BROWSER_AGENT_HTML_CANARY_ON_STARTUP: bool = False
     BROWSER_AGENT_ALLOWED_HOSTS: str = ""
     WEB_RESEARCH_ENABLED: bool = False
+    # Knowledge research-agent harness stays off until per-model prices and
+    # a daily spend limit are explicitly configured in the deployment.
+    AGENT_HARNESS_ENABLED: bool = False
+    AGENT_STRICT_GENERATION_BUDGET_ENABLED: bool = False
+    AGENT_MULTI_QUERY_FUSION_ENABLED: bool = False
+    # Empty by default: only explicitly approved canary users may run or inspect Agent Harness traces.
+    AGENT_HARNESS_ALLOWED_USER_IDS: str = ""
+    AGENT_DAILY_BUDGET_USD: float = Field(default=0.25, gt=0, le=100)
+    AGENT_INPUT_PRICE_PER_1M_USD: float | None = Field(default=None, ge=0, le=1000)
+    AGENT_OUTPUT_PRICE_PER_1M_USD: float | None = Field(default=None, ge=0, le=1000)
+    AGENT_MAX_INPUT_TOKENS: int = Field(default=12_000, ge=1_000, le=100_000)
+    AGENT_MAX_OUTPUT_TOKENS: int = Field(default=2_000, ge=100, le=20_000)
+    AGENT_MAX_STEPS: int = Field(default=7, ge=5, le=7)
+    AGENT_MAX_RETRIEVALS: int = Field(default=3, ge=1, le=3)
+    AGENT_RUN_DEADLINE_SECONDS: float | None = Field(default=None, gt=0, le=300)
+    # Public research is never allowed to exhaust chat latency through
+    # automatic provider retries. Override explicitly only after staging.
+    WEB_RESEARCH_LLM_MAX_RETRIES: int = Field(default=0, ge=0, le=2)
+    WEB_RESEARCH_LLM_TIMEOUT_SECONDS: float = Field(default=20.0, ge=3, le=60)
+    # Optional bounded second model only for public web synthesis on 429.
+    WEB_RESEARCH_CLOUDFLARE_FALLBACK_ENABLED: bool = False
+    WEB_RESEARCH_GROQ_FALLBACK_ENABLED: bool = False
+    WEB_RESEARCH_GROQ_FALLBACK_MODEL: str = "openai/gpt-oss-20b"
     # Temporary one-shot operator-only E2E check; OFF after validation.
     WEB_RESEARCH_CANARY_ON_STARTUP: bool = False
     WEB_KEYLESS_CANARY_ON_STARTUP: bool = False
@@ -234,6 +286,14 @@ class Settings(BaseSettings):
     LLM_TIMEOUT_SECONDS: float = 60.0
     LLM_MAX_RETRIES: int = 2
     LLM_REASONING_EFFORT: str = ""
+    # Optional single-call Groq quality tier for explicitly complex normal
+    # chat requests. Disabled until A/B relevance, p95 and quota tests pass.
+    # This never grants models extra tools or document permissions.
+    LLM_QUALITY_ROUTING_ENABLED: bool = False
+    LLM_QUALITY_MODEL: str = "openai/gpt-oss-120b"
+    LLM_QUALITY_MAX_OUTPUT_TOKENS: int = Field(
+        default=1_600, ge=256, le=2_048,
+    )
 
     # Durable Knowledge indexing. Disabled by default for legacy/staging.
     # Store queue state in existing Document.status (no schema migration).
@@ -241,8 +301,29 @@ class Settings(BaseSettings):
     # Operator recovery for previously finalized cloud uploads; default OFF.
     KNOWLEDGE_BACKFILL_ON_STARTUP: bool = False
     KNOWLEDGE_SEMANTIC_BACKFILL_ON_STARTUP: bool = False
+    # Production requires an explicit verified owner-linked document for canary recovery.
+    KNOWLEDGE_SEMANTIC_BACKFILL_TARGET_DOCUMENT_ID: str = ""
+    # Explicit second operator opt-in: safely resume the oldest verified
+    # cloud document without a hard-coded target. Never enable by default.
+    KNOWLEDGE_SEMANTIC_BACKFILL_ALL_VERIFIED_ENABLED: bool = False
+    # Separate, default-off multi-pass recovery; max 1,024 chunks per startup.
+    KNOWLEDGE_SEMANTIC_RECOVERY_CAMPAIGN_ENABLED: bool = False
+    # Batch-level limit; total recovery startup budget remains <=64 chunks.
+    KNOWLEDGE_SEMANTIC_BACKFILL_MAX_CHUNKS: int = Field(default=8, ge=1, le=24)
+    # One-shot recovery may resume several small, individually committed batches.
+    # Hard total safety budget: max_chunks * max_batches <= 64.
+    KNOWLEDGE_SEMANTIC_BACKFILL_MAX_BATCHES: int = Field(default=1, ge=1, le=8)
     KNOWLEDGE_LEXICAL_FALLBACK_ENABLED: bool = False
+    # Extra owner-scoped Unicode query runs only on multilingual lexical FTS hits.
+    # Opt in after real PostgreSQL/latency and user-isolation acceptance.
+    KNOWLEDGE_MULTILINGUAL_UNICODE_FUSION_ENABLED: bool = False
+    # Avoid remote semantic calls for tenant-scoped Knowledge without vectors.
+    # Default OFF until production read-only coverage and CI acceptance.
+    KNOWLEDGE_SKIP_DENSE_WHEN_UNINDEXED_ENABLED: bool = False
     KNOWLEDGE_INDEX_POLL_SECONDS: int = Field(default=8, ge=2, le=120)
+    # Default off until low-CPU deployment has passed synthetic OCR recovery.
+    KNOWLEDGE_IMAGE_OCR_RECOVERY_ENABLED: bool = False
+    KNOWLEDGE_IMAGE_OCR_RECOVERY_TIMEOUT_SECONDS: int = Field(default=90, ge=30, le=120)
     KNOWLEDGE_PDF_OCR_ENABLED: bool = False
     KNOWLEDGE_PDF_OCR_MAX_PAGES: int = Field(default=20, ge=1, le=50)
     KNOWLEDGE_PDF_OCR_PAGE_TIMEOUT_SECONDS: int = Field(default=15, ge=5, le=45)
@@ -258,6 +339,9 @@ class Settings(BaseSettings):
 
     # RAG query rewriting
     RAG_QUERY_REWRITE_ENABLED: bool = False
+    # Experimental JA->EN query translation; OFF until real model/provider
+    # evaluation shows improvement with intact tenant isolation and citations.
+    RAG_JAPANESE_TO_ENGLISH_RETRIEVAL_ENABLED: bool = False
     QUERY_REWRITER_PROVIDER: str = "llm"
     QUERY_REWRITER_MAX_CHARS: int = 500
     QUERY_REWRITER_MAX_OUTPUT_TOKENS: int = 256
@@ -276,6 +360,9 @@ class Settings(BaseSettings):
     # Private Neon branch-scoped S3-compatible storage (opt-in; not routed
     # to browser uploads until durable finalization and deletion are tested).
     PRIVATE_OBJECT_STORAGE_ENABLED: bool = False
+    ARTIFACT_REMOTE_STORAGE_ENABLED: bool = False
+    ARTIFACT_METADATA_HMAC_KEY: str = ""
+    ARTIFACT_STORAGE_CANARY_ON_STARTUP: bool = False
     # Keep browser direct-upload API off until staging security acceptance.
     CLOUD_UPLOAD_PUBLIC_ENABLED: bool = False
     # Small authenticated browser-proxy uploads; no S3 browser CORS needed.
@@ -288,6 +375,9 @@ class Settings(BaseSettings):
 
     # Do not persist new user files to ephemeral production disks.
     LOCAL_UPLOAD_DURABLE_STORAGE_VERIFIED: bool = False
+    # Explicit, disposable artifact-only test mode on free/ephemeral hosts.
+    # Does NOT enable document uploads or claim the filesystem is durable.
+    EPHEMERAL_ARTIFACT_TEST_MODE_ENABLED: bool = False
 
     # Document uploads
     UPLOAD_DIR: Path = Path(
@@ -563,6 +653,23 @@ class Settings(BaseSettings):
                 "cannot be empty"
             )
 
+        if (
+            self.WEB_RESEARCH_CLOUDFLARE_FALLBACK_ENABLED
+            and not self.CLOUDFLARE_LLM_FALLBACK_ENABLED
+        ):
+            raise ValueError("Web Research Cloudflare fallback requires Cloudflare to be configured")
+
+        if self.CLOUDFLARE_LLM_FALLBACK_ENABLED:
+            if (
+                self.LLM_PROVIDER != "groq"
+                or self.LLM_MODEL != "openai/gpt-oss-20b"
+                or not re.fullmatch(r"[0-9a-fA-F]{32}", self.CLOUDFLARE_ACCOUNT_ID)
+                or not self.CLOUDFLARE_AI_API_TOKEN.strip()
+            ):
+                raise ValueError(
+                    "Cloudflare fallback requires Groq GPT-OSS 20B, a valid account ID and API token"
+                )
+
         if not self.LLM_MODEL.strip():
             raise ValueError(
                 "LLM_MODEL cannot be empty"
@@ -789,6 +896,12 @@ class Settings(BaseSettings):
 
     @model_validator(mode="after")
     def validate_cloud_upload_gate(self) -> Self:
+        if self.ARTIFACT_REMOTE_STORAGE_ENABLED and not self.PRIVATE_OBJECT_STORAGE_ENABLED:
+            raise ValueError("Remote artifacts require private object storage")
+        if self.ARTIFACT_REMOTE_STORAGE_ENABLED and len(self.ARTIFACT_METADATA_HMAC_KEY.strip()) < 32:
+            raise ValueError("Remote artifacts require a stable metadata signing key")
+        if self.ARTIFACT_REMOTE_STORAGE_ENABLED and self.EPHEMERAL_ARTIFACT_TEST_MODE_ENABLED:
+            raise ValueError("Remote artifacts and ephemeral artifact test mode are mutually exclusive")
         if (self.CLOUD_UPLOAD_PUBLIC_ENABLED or self.CLOUD_UPLOAD_PROXY_ENABLED) and not self.PRIVATE_OBJECT_STORAGE_ENABLED:
             raise ValueError("Cloud upload requires private object storage")
         return self
@@ -820,6 +933,17 @@ class Settings(BaseSettings):
         except ValueError as exc:
             raise ValueError("Neon private storage does not use custom ports") from exc
         return self
+
+    @field_validator("ADMIN_OWNER_EMAIL")
+    @classmethod
+    def validate_admin_owner_email(cls, value: str) -> str:
+        from pydantic import EmailStr, TypeAdapter
+
+        email = value.strip().lower()
+        if not email:
+            return ""
+        # No wildcard/list/username or unverified identities are accepted.
+        return str(TypeAdapter(EmailStr).validate_python(email)).lower()
 
     @field_validator("ADMIN_USER_IDS")
     @classmethod

@@ -82,8 +82,7 @@ def create_voice_session_endpoint(
     ),
     db: Session = Depends(get_db),
 ) -> VoiceSessionResponse:
-    # The returned participant JWT grants entry to a private RTC room.
-    # Keep it out of HTTP caches (including shared reverse proxies).
+    # A participant JWT is a private bearer capability, never cacheable.
     response.headers["Cache-Control"] = "private, no-store"
     response.headers["Pragma"] = "no-cache"
     try:

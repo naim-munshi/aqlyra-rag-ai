@@ -1,5 +1,7 @@
+import asyncio
 import json
 import ipaddress
+import logging
 from urllib.parse import urlsplit
 from datetime import timedelta
 from dataclasses import dataclass
@@ -22,11 +24,17 @@ from app.services.document_service import (
     get_user_document,
 )
 
+logger = logging.getLogger(__name__)
+
 
 class VoiceConfigurationError(
     RuntimeError
 ):
     pass
+
+
+class VoiceDispatchUnavailableError(VoiceConfigurationError):
+    """Do not expose LiveKit transport or credential errors to a browser."""
 
 
 class VoiceConversationNotFoundError(
@@ -257,6 +265,116 @@ def _validate_documents(
             )
 
 
+async def _read_only_livekit_auth_probe() -> None:
+    """Verify this Render instance's real credentials without creating rooms."""
+    lkapi = api.LiveKitAPI(
+        url=settings.LIVEKIT_URL,
+        api_key=settings.LIVEKIT_API_KEY,
+        api_secret=settings.LIVEKIT_API_SECRET,
+    )
+    try:
+        await asyncio.wait_for(
+            lkapi.room.list_rooms(api.ListRoomsRequest()),
+            timeout=7.0,
+        )
+    finally:
+        await lkapi.aclose()
+
+
+def probe_livekit_credentials_once() -> bool:
+    """Startup-only diagnostics; never log tokens, key values, or room lists."""
+    try:
+        asyncio.run(_read_only_livekit_auth_probe())
+    except Exception as exc:
+        status = getattr(exc, "status", None)
+        status = status if isinstance(status, int) and 100 <= status <= 599 else 0
+        logger.warning(
+            "voice_provider_auth_probe result=FAIL status=%s error_type=%s",
+            status,
+            type(exc).__name__,
+        )
+        return False
+    logger.info("voice_provider_auth_probe result=PASS")
+    return True
+
+
+async def _create_explicit_voice_dispatch(
+    *, room_name: str, metadata: str,
+) -> None:
+    # Explicit server-side dispatch avoids silent token-only room-config
+    # failures; the one-time room UUID prevents cross-session reuse.
+    lkapi = api.LiveKitAPI(
+        url=settings.LIVEKIT_URL,
+        api_key=settings.LIVEKIT_API_KEY,
+        api_secret=settings.LIVEKIT_API_SECRET,
+    )
+    phase = "room_create"
+    try:
+        # Room auto-create can be disabled in LiveKit Cloud. Dispatching an
+        # absent room then returns not_found without starting any agent job.
+        # Always create this one-use opaque room before dispatching its agent.
+        await asyncio.wait_for(
+            lkapi.room.create_room(
+                api.CreateRoomRequest(name=room_name, empty_timeout=180)
+            ),
+            timeout=8.0,
+        )
+        phase = "agent_dispatch"
+        await asyncio.wait_for(
+            lkapi.agent_dispatch.create_dispatch(
+                api.CreateAgentDispatchRequest(
+                    agent_name=settings.VOICE_AGENT_NAME,
+                    room=room_name,
+                    metadata=metadata,
+                )
+            ),
+            timeout=8.0,
+        )
+    except Exception as exc:
+        # Never log provider error messages or metadata: they can contain
+        # private project identifiers, room details or auth tokens.
+        status = getattr(exc, "status", None)
+        status = status if isinstance(status, int) and 100 <= status <= 599 else 0
+        code = getattr(exc, "code", None)
+        known_codes = {
+            "not_found", "unauthenticated", "permission_denied",
+            "failed_precondition", "invalid_argument", "unavailable",
+            "internal", "resource_exhausted", "already_exists",
+            "unknown", "deadline_exceeded",
+        }
+        code = code if isinstance(code, str) and code in known_codes else "unknown"
+        logger.warning(
+            "voice_dispatch_provider_failure phase=%s status=%s code=%s",
+            phase, status, code,
+        )
+        raise
+    finally:
+        await lkapi.aclose()
+
+
+def _dispatch_voice_agent(
+    *, room_name: str, metadata: str,
+) -> None:
+    # FastAPI runs the sync endpoint in a worker thread. Never execute
+    # network requests on the application's event loop.
+    try:
+        asyncio.run(
+            _create_explicit_voice_dispatch(
+                room_name=room_name, metadata=metadata,
+            )
+        )
+    except Exception as exc:
+        # Error type only: provider exceptions may contain private tokens.
+        logger.warning(
+            "voice_dispatch_request_failed error_type=%s",
+            type(exc).__name__,
+        )
+        raise VoiceDispatchUnavailableError(
+            "Voice agent could not be started. Please retry later."
+        ) from None
+    logger.info("voice_dispatch_request_accepted")
+
+
 def create_voice_session(
     *,
     db: Session,
@@ -291,6 +409,7 @@ def create_voice_session(
 
     context = {
         "user_id": str(user.id),
+        "auth_epoch": int(user.auth_epoch),
         "conversation_id": (
             str(conversation.id)
         ),
@@ -331,21 +450,12 @@ def create_voice_session(
                 can_update_own_metadata=False,
             )
         )
-        .with_room_config(
-            api.RoomConfiguration(
-                agents=[
-                    api.RoomAgentDispatch(
-                        agent_name=(
-                            settings
-                            .VOICE_AGENT_NAME
-                        ),
-                        metadata=metadata,
-                    )
-                ]
-            )
-        )
         .to_jwt()
     )
+
+    # The API dispatches exactly once before sending a participant token.
+    # Do not also add RoomConfiguration.agents to the token (duplicate jobs).
+    _dispatch_voice_agent(room_name=room_name, metadata=metadata)
 
     return VoiceSessionResult(
         server_url=settings.LIVEKIT_URL,

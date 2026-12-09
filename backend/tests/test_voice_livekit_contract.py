@@ -30,6 +30,30 @@ def _configure(monkeypatch):
     monkeypatch.setattr(settings, "VOICE_TTS_VOICE", "test-tts-voice")
     monkeypatch.setattr(settings, "VOICE_AGENT_NAME", "aqlyra-voice")
     monkeypatch.setattr(settings, "VOICE_AGENT_READY", True)
+    # Offline contract tests must never dispatch a real billable job.
+    monkeypatch.setattr(voice, "_dispatch_voice_agent", lambda **_: None)
+
+
+def test_voice_turn_handling_policy_is_dependency_free_and_allows_vad_barge_in():
+    from app.voice.turn_handling import voice_turn_handling_options
+
+    options = voice_turn_handling_options()
+    assert options == {
+        "turn_detection": "vad",
+        "interruption": {
+            "enabled": True,
+            "mode": "vad",
+            "min_duration": 0.3,
+            "min_words": 1,
+            "false_interruption_timeout": 1.5,
+            "resume_false_interruption": True,
+        },
+        "preemptive_generation": {
+            "enabled": False,
+        },
+    }
+    # This regression test intentionally imports no livekit.agents module;
+    # that runtime package is installed only in the separate voice worker.
 
 
 def _jwt_claims(token: str) -> dict:
@@ -81,7 +105,7 @@ def test_voice_room_token_is_user_scoped_and_dispatches_named_worker(monkeypatch
     _configure(monkeypatch)
     owner_id = uuid4()
     conversation_id = uuid4()
-    user = SimpleNamespace(id=owner_id, username="voice-owner")
+    user = SimpleNamespace(id=owner_id, username="voice-owner", auth_epoch=7)
     conversation = SimpleNamespace(id=conversation_id, mode="knowledge")
     documents = (str(uuid4()), str(uuid4()))
     observed = {}
@@ -98,6 +122,10 @@ def test_voice_room_token_is_user_scoped_and_dispatches_named_worker(monkeypatch
     monkeypatch.setattr(voice, "_resolve_conversation", resolve)
     monkeypatch.setattr(voice, "_validate_documents", validate)
 
+    dispatched = {}
+    monkeypatch.setattr(
+        voice, "_dispatch_voice_agent", lambda **kwargs: dispatched.update(kwargs)
+    )
     result = voice.create_voice_session(
         db=object(), user=user, mode="knowledge",
         conversation_id=str(conversation_id), title="Voice session",
@@ -133,20 +161,22 @@ def test_voice_room_token_is_user_scoped_and_dispatches_named_worker(monkeypatch
 
     metadata = {
         "user_id": str(owner_id),
+        "auth_epoch": 7,
         "conversation_id": str(conversation_id),
         "mode": "knowledge",
         "document_ids": list(documents),
     }
     assert metadata == {
         "user_id": str(owner_id),
+        "auth_epoch": 7,
         "conversation_id": str(conversation_id),
         "mode": "knowledge",
         "document_ids": list(documents),
     }
-    dispatches = claims["roomConfig"]["agents"]
-    assert len(dispatches) == 1
-    assert dispatches[0]["agentName"] == "aqlyra-voice"
-    assert json.loads(dispatches[0]["metadata"]) == metadata
+    # Server-side explicit dispatch must not be duplicated by JWT room config.
+    assert claims.get("roomConfig") in (None, {})
+    assert dispatched["room_name"] == result.room_name
+    assert json.loads(dispatched["metadata"]) == metadata
     assert "voice-test-secret-do-not-use" not in result.participant_token
 
 
@@ -215,3 +245,161 @@ def test_livekit_readiness_diagnostics_valid_configuration(monkeypatch):
     monkeypatch.setattr(settings, "LIVEKIT_URL", "wss://aqlyra-whhfocpe.livekit.cloud/")
     assert voice.missing_voice_configuration_keys() == ()
     assert voice.voice_is_ready()
+
+
+def test_explicit_voice_dispatch_targets_configured_worker_once(monkeypatch):
+    import asyncio
+
+    _configure(monkeypatch)
+    seen = {"dispatches": 0, "closed": 0, "room_creations": 0, "order": []}
+
+    class FakeRoom:
+        async def create_room(self, request):
+            seen["room_creations"] += 1
+            seen["order"].append("room_create")
+            seen["room_name"] = request.name
+            seen["empty_timeout"] = request.empty_timeout
+
+    class FakeDispatch:
+        async def create_dispatch(self, request):
+            seen["dispatches"] += 1
+            seen["order"].append("agent_dispatch")
+            seen["agent_name"] = request.agent_name
+            seen["room"] = request.room
+            seen["metadata"] = request.metadata
+
+    class FakeLiveKitAPI:
+        def __init__(self, *, url, api_key, api_secret):
+            seen["url"] = url
+            seen["key"] = api_key
+            seen["secret"] = api_secret
+            self.room = FakeRoom()
+            self.agent_dispatch = FakeDispatch()
+
+        async def aclose(self):
+            seen["closed"] += 1
+
+    monkeypatch.setattr(voice.api, "LiveKitAPI", FakeLiveKitAPI)
+    asyncio.run(
+        voice._create_explicit_voice_dispatch(
+            room_name="aqlyra-voice-private-room",
+            metadata='{"mode":"normal"}',
+        )
+    )
+    assert seen["dispatches"] == 1
+    assert seen["room_creations"] == 1
+    assert seen["order"] == ["room_create", "agent_dispatch"]
+    assert seen["room_name"] == "aqlyra-voice-private-room"
+    assert seen["empty_timeout"] == 180
+    assert seen["closed"] == 1
+    assert seen["agent_name"] == "aqlyra-voice"
+    assert seen["room"] == "aqlyra-voice-private-room"
+    assert json.loads(seen["metadata"]) == {"mode": "normal"}
+    assert seen["url"] == "wss://voice.test.invalid"
+    assert seen["key"] == "voice-test-key"
+    assert seen["secret"] == "voice-test-secret-do-not-use"
+
+
+def test_explicit_dispatch_fails_closed_without_secret_in_logs(monkeypatch, caplog):
+    # Preserve the real guard before the offline fixture stubs dispatch.
+    original_guard = voice._dispatch_voice_agent
+    _configure(monkeypatch)
+    private_error = "provider-error-including-private-secret"
+    async def fail_dispatch(*, room_name, metadata):
+        raise RuntimeError(private_error)
+
+    monkeypatch.setattr(voice, "_create_explicit_voice_dispatch", fail_dispatch)
+    # Bypass the standard contract mock, exercising real dispatch guard.
+    with pytest.raises(
+        voice.VoiceDispatchUnavailableError,
+        match="Voice agent could not be started",
+    ):
+        original_guard(
+            room_name="aqlyra-voice-room",
+            metadata='{"secret":"should-never-be-logged"}',
+        )
+    assert private_error not in caplog.text
+    assert "should-never-be-logged" not in caplog.text
+    assert "error_type=RuntimeError" in caplog.text
+
+
+def test_room_create_provider_error_is_safe_and_does_not_dispatch(monkeypatch, caplog):
+    import asyncio
+
+    _configure(monkeypatch)
+    seen = {"dispatches": 0, "closed": 0}
+
+    class FakeRoom:
+        async def create_room(self, request):
+            raise voice.api.ServerError(
+                "not_found", "provider-secret-and-room-private",
+                status=404, metadata={"secret": "never-log-this"},
+            )
+
+    class FakeDispatch:
+        async def create_dispatch(self, request):
+            seen["dispatches"] += 1
+
+    class FakeLiveKitAPI:
+        def __init__(self, **kwargs):
+            self.room = FakeRoom()
+            self.agent_dispatch = FakeDispatch()
+
+        async def aclose(self):
+            seen["closed"] += 1
+
+    monkeypatch.setattr(voice.api, "LiveKitAPI", FakeLiveKitAPI)
+    with pytest.raises(voice.api.ServerError):
+        asyncio.run(
+            voice._create_explicit_voice_dispatch(
+                room_name="aqlyra-voice-private-room",
+                metadata='{"document_ids":["private"]}',
+            )
+        )
+    assert seen == {"dispatches": 0, "closed": 1}
+    assert "phase=room_create status=404 code=not_found" in caplog.text
+    assert "provider-secret-and-room-private" not in caplog.text
+    assert "never-log-this" not in caplog.text
+    assert "document_ids" not in caplog.text
+
+
+def test_livekit_auth_probe_uses_read_only_list_rooms(monkeypatch):
+    _configure(monkeypatch)
+    observed = {"listed": 0, "closed": 0}
+
+    class FakeRoom:
+        async def list_rooms(self, request):
+            observed["listed"] += 1
+            observed["request_type"] = type(request).__name__
+
+    class FakeLiveKitAPI:
+        def __init__(self, **kwargs):
+            self.room = FakeRoom()
+
+        async def aclose(self):
+            observed["closed"] += 1
+
+    monkeypatch.setattr(voice.api, "LiveKitAPI", FakeLiveKitAPI)
+    assert voice.probe_livekit_credentials_once() is True
+    assert observed == {
+        "listed": 1,
+        "request_type": "ListRoomsRequest",
+        "closed": 1,
+    }
+
+
+def test_livekit_auth_probe_401_never_logs_private_exception(monkeypatch, caplog):
+    _configure(monkeypatch)
+    secret_message = "private-token-do-not-print"
+
+    class AuthFailure(Exception):
+        status = 401
+
+    async def deny():
+        raise AuthFailure(secret_message)
+
+    monkeypatch.setattr(voice, "_read_only_livekit_auth_probe", deny)
+    assert voice.probe_livekit_credentials_once() is False
+    assert "voice_provider_auth_probe result=FAIL status=401" in caplog.text
+    assert "error_type=AuthFailure" in caplog.text
+    assert secret_message not in caplog.text

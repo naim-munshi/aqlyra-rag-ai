@@ -1,5 +1,5 @@
 import re
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import Any
 
 from sqlalchemy import (
@@ -12,9 +12,11 @@ from sqlalchemy import (
 )
 from sqlalchemy.orm import Session
 
+from app.config.settings import settings
 from app.models.document import Document
 from app.models.document_chunk import DocumentChunk
 from app.retrieval import RetrievalQuery
+from app.services.retrieval_exclusions import permitted_retrieval_document
 
 
 _TEXT_SEARCH_CONFIG = literal_column(
@@ -22,6 +24,19 @@ _TEXT_SEARCH_CONFIG = literal_column(
 )
 
 _MAX_QUERY_TERMS = 32
+
+# The lexical path must work even when the 384D semantic worker is rate
+# limited. Common English question framing can otherwise dominate OR-based
+# FTS rankings for short document questions ("What are ... support hours?").
+# Limit this list to function words; never omit topical terms, names, dates,
+# Japanese/Bengali characters or a query containing only these terms.
+_ENGLISH_QUESTION_FILLER = frozenset({
+    "a", "an", "are", "am", "be", "been", "can", "could", "did",
+    "do", "does", "for", "from", "how", "i", "in", "is", "it",
+    "its", "me", "my", "of", "on", "our", "please", "the",
+    "their", "to", "was", "were", "what", "when", "where",
+    "which", "who", "why", "will", "would", "you", "your",
+})
 
 _STRIP_CHARACTERS = (
     ".,;:!?()[]{}<>"
@@ -58,29 +73,42 @@ class LexicalRetrievalHit:
 def _extract_query_terms(
     text: str,
 ) -> tuple[str, ...]:
+    """Retain informative words before constructing PostgreSQL FTS.
+
+    With the semantic provider unavailable, OR-ing all words in a question
+    such as "What are Pilot Orion's support hours?" causes weak documents
+    matching "what", "are" or "'s" to outrank the correct source.
+    """
     terms: list[str] = []
     seen: set[str] = set()
 
     for raw_term in text.split():
-        term = raw_term.strip(
-            _STRIP_CHARACTERS
-        )
-
+        term = raw_term.strip(_STRIP_CHARACTERS)
         if not term:
             continue
 
+        # English possessives should match the document's proper noun
+        # "Orion", not a PostgreSQL expression that also requires "s".
+        if term.casefold().endswith(("\u0027s", "\u2019s")) and len(term) > 2:
+            term = term[:-2]
         normalized = term.casefold()
 
-        if normalized in seen:
+        if not normalized or normalized in seen:
             continue
-
         seen.add(normalized)
         terms.append(term)
 
         if len(terms) >= _MAX_QUERY_TERMS:
             break
 
-    return tuple(terms)
+    informative = [
+        term for term in terms
+        if term.casefold() not in _ENGLISH_QUESTION_FILLER
+    ]
+
+    # Preserve previous behavior for a query containing only stopwords
+    # rather than turning it into a silent empty result.
+    return tuple(informative or terms)
 
 
 def _build_lexical_query(
@@ -120,20 +148,43 @@ def _unicode_search_terms(text: str) -> tuple[str, ...]:
     """Small bound for CJK and Bangla where PostgreSQL 'simple' FTS
     cannot reliably tokenize document/question text into the same words.
     """
-    values: list[str] = []
+    # The old first-16-grams strategy starved later phrases in long JP/BN
+    # questions. Sample from each bounded script span before taking a second
+    # gram from the same span, preserving informative terms after punctuation.
+    # These terms only rank existing tenant-scoped DB rows; they do not
+    # translate, synthesize evidence or make any additional model calls.
+    groups: list[list[str]] = []
     for match in _UNSEGMENTED_SCRIPT.finditer(text):
-        candidate = match.group(0)
+        candidate = match.group(0)[:64]
         if "\u0980" <= candidate[0] <= "\u09ff":
-            values.append(candidate[:36])
+            terms = [candidate[:36]]
             if len(candidate) > 5:
-                values.append(candidate[:5])
+                terms.append(candidate[:5])
         elif len(candidate) <= 3:
-            values.append(candidate)
+            terms = [candidate]
         else:
-            values.extend(candidate[i : i + 3] for i in range(len(candidate) - 2))
-        if len(values) >= 16:
+            terms = [
+                candidate[i : i + 3]
+                for i in range(len(candidate) - 2)
+            ]
+        groups.append(terms)
+        if len(groups) >= 16:
             break
-    return tuple(dict.fromkeys(values[:16]))
+
+    values: list[str] = []
+    seen: set[str] = set()
+    for index in range(max((len(group) for group in groups), default=0)):
+        for group in groups:
+            if index >= len(group):
+                continue
+            term = group[index]
+            if term in seen:
+                continue
+            seen.add(term)
+            values.append(term)
+            if len(values) >= 16:
+                return tuple(values)
+    return tuple(values)
 
 
 def _fallback_unicode_chunks(db: Session, query: RetrievalQuery) -> list[LexicalRetrievalHit]:
@@ -159,6 +210,7 @@ def _fallback_unicode_chunks(db: Session, query: RetrievalQuery) -> list[Lexical
         .where(
             Document.user_id == query.user_id,
             Document.status == "ready",
+            permitted_retrieval_document(),
             or_(*conditions),
         )
     )
@@ -195,6 +247,77 @@ def _fallback_unicode_chunks(db: Session, query: RetrievalQuery) -> list[Lexical
         )
         for chunk, document, score in rows
     ]
+
+
+
+def _fuse_multilingual_lexical_hits(
+    *,
+    fts_hits: list[LexicalRetrievalHit],
+    unicode_hits: list[LexicalRetrievalHit],
+    top_k: int,
+) -> list[LexicalRetrievalHit]:
+    """Fuse two real lexical rankings without mixing incomparable raw scores.
+
+    The Unicode channel is weighted slightly higher only for script-bearing
+    queries. FTS score and Unicode n-gram counts remain their original
+    measured values; metadata reports the RRF ordering score separately.
+    No vectors, citations, user content, or synthetic matches are created.
+    """
+    if not fts_hits:
+        return unicode_hits[:top_k]
+    if not unicode_hits:
+        return fts_hits[:top_k]
+
+    fts_rank = {
+        hit.chunk_id: index
+        for index, hit in enumerate(fts_hits, start=1)
+    }
+    unicode_rank = {
+        hit.chunk_id: index
+        for index, hit in enumerate(unicode_hits, start=1)
+    }
+    hits_by_id = {
+        hit.chunk_id: hit
+        for hit in unicode_hits
+    }
+    # Preserve the exact FTS lexical_score if both channels matched.
+    hits_by_id.update({
+        hit.chunk_id: hit
+        for hit in fts_hits
+    })
+
+    ranked: list[tuple[float, int, str, LexicalRetrievalHit]] = []
+    for chunk_id, hit in hits_by_id.items():
+        lexical_position = fts_rank.get(chunk_id)
+        unicode_position = unicode_rank.get(chunk_id)
+        score = (
+            (1.0 / (60 + lexical_position) if lexical_position else 0.0)
+            + (1.15 / (60 + unicode_position) if unicode_position else 0.0)
+        )
+        best_rank = min(
+            rank
+            for rank in (lexical_position, unicode_position)
+            if rank is not None
+        )
+        channels = []
+        if lexical_position is not None:
+            channels.append("fts")
+        if unicode_position is not None:
+            channels.append("unicode_substring")
+        metadata = dict(hit.metadata)
+        metadata.update({
+            "lexical_channels": channels,
+            "multilingual_rrf_score": score,
+        })
+        ranked.append((
+            -score,
+            best_rank,
+            str(chunk_id),
+            replace(hit, metadata=metadata),
+        ))
+
+    ranked.sort(key=lambda entry: entry[:3])
+    return [entry[3] for entry in ranked[:top_k]]
 
 
 def search_lexical_chunks(
@@ -245,6 +368,7 @@ def search_lexical_chunks(
             == query.user_id,
             Document.status
             == "ready",
+            permitted_retrieval_document(),
             search_vector.op("@@")(
                 lexical_query
             ),
@@ -311,6 +435,21 @@ def search_lexical_chunks(
                     chunk.chunk_metadata or {}
                 ),
             )
+        )
+
+    if (
+        hits
+        and settings.KNOWLEDGE_MULTILINGUAL_UNICODE_FUSION_ENABLED
+        and _unicode_search_terms(query.text)
+    ):
+        # FTS can match an incidental English term while missing the
+        # relevant Japanese/Bengali phrase. Keep both tenant-scoped
+        # candidate lists rather than suppressing Unicode retrieval.
+        unicode_hits = _fallback_unicode_chunks(db=db, query=query)
+        return _fuse_multilingual_lexical_hits(
+            fts_hits=hits,
+            unicode_hits=unicode_hits,
+            top_k=query.top_k,
         )
 
     return hits
