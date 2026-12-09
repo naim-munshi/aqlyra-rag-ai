@@ -411,3 +411,20 @@ def test_remote_owner_inventory_fails_closed_on_s3_error(private_store, monkeypa
 def test_remote_owner_inventory_rejects_invalid_owner(private_store):
     with pytest.raises(remote.RemoteArtifactError, match="Invalid artifact identifier"):
         remote.audit_owner_inventory(user_id="../../foreign")
+
+def test_remote_and_ephemeral_modes_cannot_be_enabled_together():
+    from app.config.settings import Settings
+    base = settings.model_dump()
+    base.update(
+        PRIVATE_OBJECT_STORAGE_ENABLED=True,
+        ARTIFACT_REMOTE_STORAGE_ENABLED=True,
+        EPHEMERAL_ARTIFACT_TEST_MODE_ENABLED=True,
+        ARTIFACT_METADATA_HMAC_KEY="ci-artifact-independent-metadata-key-2026",
+        OBJECT_STORAGE_BUCKET="private-documents",
+        AWS_ENDPOINT_URL_S3="https://br-private.storage.c-1.ap-southeast-1.aws.neon.tech",
+        AWS_ACCESS_KEY_ID="test-only-id",
+        AWS_SECRET_ACCESS_KEY="test-only-secret",
+        AWS_REGION="ap-southeast-1",
+    )
+    with pytest.raises(ValueError, match="mutually exclusive"):
+        Settings(**base)

@@ -185,6 +185,7 @@ class Settings(BaseSettings):
     GUEST_GROQ_MODEL: str = ""
     # Private-context inference requires explicit operator approval; off by default.
     CLOUDFLARE_LLM_FALLBACK_ENABLED: bool = False
+    CLOUDFLARE_SYNTHETIC_PROBE_ON_STARTUP: bool = False
     CLOUDFLARE_ACCOUNT_ID: str = ""
     CLOUDFLARE_AI_API_TOKEN: str = ""
     CONVERSE_VISION_MODEL: str = (
