@@ -97,6 +97,7 @@ def clear_test_uploads() -> None:
 
 @pytest.fixture(
     scope="session",
+    autouse=True,
 )
 def prepare_test_database() -> Generator[
     None,
@@ -136,9 +137,7 @@ def prepare_test_database() -> Generator[
 
 
 @pytest.fixture
-def db_session(
-    prepare_test_database: None,
-) -> Generator[
+def db_session() -> Generator[
     Session,
     None,
     None,
@@ -189,41 +188,3 @@ def client(
 
     finally:
         app.dependency_overrides.clear()
-
-
-def pytest_collection_modifyitems(items: list[pytest.Item]) -> None:
-    """Classify collected tests by their direct database/API boundary.
-
-    Tests using the shared PostgreSQL session or FastAPI TestClient are
-    integration tests. Tests that exercise isolated functions/services with
-    fakes and no database fixture are unit tests. A module that directly
-    opens the configured test SessionLocal is also integration-scoped.
-    """
-    for item in items:
-        fixture_names = set(item.fixturenames)
-        module_globals = vars(item.module)
-        uses_database_boundary = bool(
-            {"client", "db_session"} & fixture_names
-        ) or any(
-            name in module_globals
-            for name in ("SessionLocal", "TestingSessionLocal", "test_engine", "TestClient", "AsyncClient", "ASGITransport")
-        )
-        if uses_database_boundary:
-            item.add_marker(pytest.mark.integration)
-        else:
-            item.add_marker(pytest.mark.unit)
-
-
-@pytest.fixture(autouse=True)
-def _prepare_database_for_integration_tests(
-    request: pytest.FixtureRequest,
-) -> None:
-    """Prepare the disposable PostgreSQL schema for every DB/API test.
-
-    Some integration tests create a module-level TestClient and therefore do
-    not request the shared client fixture. Marker-based opt-in keeps
-    database setup out of isolated unit tests while covering those direct
-    API integration tests as well.
-    """
-    if request.node.get_closest_marker("integration") is not None:
-        request.getfixturevalue("prepare_test_database")

@@ -16,7 +16,7 @@ jobs:
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 75
     env:
-      BACKEND_ENV_FILE: ./backend/.env.example
+      BACKEND_ENV_FILE: ./backend/.env.e2e
       APP_DOMAIN: http://localhost
       CADDY_EMAIL: ci@example.invalid
       DOCKER_BUILDKIT: "1"
@@ -24,6 +24,12 @@ jobs:
     steps:
       - name: Check out source
         uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+
+      - name: Prepare isolated E2E-only backend settings
+        run: |
+          set -Eeuo pipefail
+          cp backend/.env.example backend/.env.e2e
+          sed -i 's/EMAIL_VERIFICATION_REQUIRED=true/EMAIL_VERIFICATION_REQUIRED=false/' backend/.env.e2e
 
       - name: Confirm native ARM64 runner
         run: |
@@ -126,7 +132,6 @@ jobs:
           echo "PASS: cross-origin mutation rejected"
 
       - name: Seed disposable verified E2E identities
-        if: ${{ github.event.pull_request.number == 228 || (github.ref == 'refs/heads/main' && hashFiles('backend/alembic/versions/a1f8c6d2e904_create_refresh_sessions.py') != '' && hashFiles('frontend/tests/persistent-login-session.test.mjs') != '') }}
         env:
           E2E_RUN_ID: ${{ github.run_id }}
         run: |
@@ -166,7 +171,6 @@ jobs:
           PY
 
       - name: Exercise frontend-to-backend auth, refresh rotation and tenant isolation
-        if: ${{ github.event.pull_request.number == 228 || (github.ref == 'refs/heads/main' && hashFiles('backend/alembic/versions/a1f8c6d2e904_create_refresh_sessions.py') != '' && hashFiles('frontend/tests/persistent-login-session.test.mjs') != '') }}
         env:
           E2E_RUN_ID: ${{ github.run_id }}
         run: |
@@ -177,6 +181,11 @@ jobs:
           export AQ_E2E_PASSWORD_A="Aqlyra-E2E-${E2E_RUN_ID}-a!"
           export AQ_E2E_PASSWORD_B="Aqlyra-E2E-${E2E_RUN_ID}-b!"
           python3 scripts/ops/staging_e2e.py --base-url http://localhost
+
+      - name: Exercise Study Abroad, document processing and grounded RAG tenant isolation
+        run: |
+          set -Eeuo pipefail
+          python3 scripts/ops/ephemeral_fullstack_e2e.py --base-url http://127.0.0.1:8000
 
       - name: Run bounded HTTP performance probe
         run: |

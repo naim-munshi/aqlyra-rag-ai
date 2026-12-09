@@ -8,9 +8,9 @@ from __future__ import annotations
 
 import logging
 import threading
-from datetime import timedelta
+from datetime import datetime, timedelta
 
-from sqlalchemy import select, update
+from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from app.config.settings import settings
@@ -19,8 +19,20 @@ from app.database.connection import SessionLocal
 from app.models.document import Document
 from app.models.cloud_upload_intent import CloudUploadIntent
 from app.services.cloud_process_io import cloud_processing_source
-from app.services.document_processing_service import process_document
+from app.services.document_processing_service import (
+    mark_processing_claim_failed, process_document,
+)
 from app.parsers.types import DocumentParsingError
+
+
+_IMAGE_INDEX_FAILURE_REASONS = {
+    "Image OCR exceeds supported pixel limit": "image_ocr_pixel_limit",
+    "Tesseract OCR is not installed or cannot be found": "image_ocr_unavailable",
+    "Tesseract could not process the image": "image_ocr_failed",
+    "Image OCR timed out": "image_ocr_timeout",
+    "The image could not be opened": "image_invalid",
+    "OCR could not extract readable text from the image": "image_ocr_no_readable_text",
+}
 
 
 # Whitelist only constant parser error categories; never write user bytes,
@@ -29,6 +41,8 @@ def safe_index_failure_reason(exc: Exception) -> str:
     if not isinstance(exc, DocumentParsingError):
         return type(exc).__name__
     message = str(exc)
+    if message in _IMAGE_INDEX_FAILURE_REASONS:
+        return _IMAGE_INDEX_FAILURE_REASONS[message]
     if "no searchable text" in message:
         return "pdf_no_searchable_text"
     if "OCR page limit" in message:
@@ -67,7 +81,7 @@ def enqueue_document(
         select(Document).where(
             Document.id == document_id,
             Document.user_id == owner_id,
-        ).with_for_update()
+        ).with_for_update().execution_options(populate_existing=True)
     )
     if document is None:
         return None
@@ -99,13 +113,16 @@ def requeue_verified_legacy_cloud_documents(
     try:
         documents = list(db.scalars(
             select(Document)
-            .join(
-                CloudUploadIntent,
-                (CloudUploadIntent.document_id == Document.id)
-                & (CloudUploadIntent.user_id == Document.user_id),
-            )
             .where(
-                CloudUploadIntent.status == "completed",
+                select(CloudUploadIntent.id).where(
+                    CloudUploadIntent.document_id == Document.id,
+                    CloudUploadIntent.user_id == Document.user_id,
+                    CloudUploadIntent.status == "completed",
+                    CloudUploadIntent.deleted_at.is_(None),
+                    ("cloud://" + CloudUploadIntent.final_object_key) == Document.storage_path,
+                    CloudUploadIntent.expected_size == Document.file_size,
+                    CloudUploadIntent.expected_sha256 == Document.checksum_sha256,
+                ).exists(),
                 Document.status == "uploaded",
                 Document.storage_path.like("cloud://%"),
                 Document.file_extension.in_(tuple(INDEXABLE_EXTENSIONS)),
@@ -127,7 +144,7 @@ def requeue_verified_legacy_cloud_documents(
         raise
 
 
-def claim_next_document(db: Session) -> str | None:
+def _claim_next_document(db: Session) -> tuple[str, datetime] | None:
     """Atomically claim one queued row across any number of app workers."""
     statement = (
         select(Document)
@@ -144,45 +161,62 @@ def claim_next_document(db: Session) -> str | None:
         if document is None:
             db.rollback()
             return None
+        document_id = document.id
+        claim_time = utc_now_naive()
         document.status = "processing"
         document.error_message = None
+        document.updated_at = claim_time
         db.commit()
-        return document.id
+        return document_id, claim_time
     except Exception:
         db.rollback()
         raise
 
 
+def claim_next_document(db: Session) -> str | None:
+    claim = _claim_next_document(db)
+    return claim[0] if claim is not None else None
+
+
 def reclaim_stale_processing(db: Session) -> int:
-    """Recover interrupted jobs only after sufficient time to avoid overlap."""
+    """Recover abandoned rows without waiting on or overlapping live jobs."""
     threshold = utc_now_naive() - _RECLAIM_AFTER
     try:
-        result = db.execute(
-            update(Document)
+        documents = db.scalars(
+            select(Document)
             .where(
                 Document.status == "processing",
                 Document.updated_at < threshold,
                 Document.file_extension.in_(tuple(INDEXABLE_EXTENSIONS)),
             )
-            .values(status="queued")
-        )
-        count = result.rowcount or 0
+            .order_by(Document.updated_at, Document.id)
+            .limit(25)
+            .with_for_update(skip_locked=True)
+        ).all()
+        for document in documents:
+            document.status = "queued"
         db.commit()
-        return count
+        return len(documents)
     except Exception:
         db.rollback()
         raise
 
 
 def run_one_index_job() -> bool:
-    """One short-lived DB session per job; no user files survive on disk."""
+    """Process one durable claim while preventing concurrent reclamation."""
     with SessionLocal() as db:
-        document_id = claim_next_document(db)
-    if document_id is None:
-        return False
-    with SessionLocal() as db:
-        doc = db.get(Document, document_id)
-        if doc is None or doc.status != "processing":
+        claim = _claim_next_document(db)
+        if claim is None:
+            return False
+        document_id, claim_time = claim
+        doc = db.scalar(
+            select(Document).where(
+                Document.id == document_id,
+                Document.status == "processing",
+                Document.updated_at == claim_time,
+            ).with_for_update().execution_options(populate_existing=True)
+        )
+        if doc is None:
             return True
         try:
             if doc.storage_path.startswith("cloud://"):
@@ -197,15 +231,9 @@ def run_one_index_job() -> bool:
                 process_document(db=db, document=doc, claimed_for_worker=True)
             log.info("knowledge_index_complete doc_id=%s", document_id)
         except Exception as exc:
-            # Cloud byte verification may fail BEFORE process_document is
-            # invoked. Mark those failures explicitly; the safe owner
-            # retry endpoint can queue the preserved original again.
-            db.rollback()
-            current = db.get(Document, document_id)
-            if current is not None and current.status == "processing":
-                current.status = "failed"
-                current.error_message = type(exc).__name__[:120]
-                db.commit()
+            # Cloud verification can fail before process_document is called.
+            # Fence failure recording so it cannot overwrite a newer claim.
+            mark_processing_claim_failed(db, document_id, claim_time, exc)
             log.warning(
                 "knowledge_index_failed doc_id=%s error_type=%s reason=%s",
                 document_id, type(exc).__name__, safe_index_failure_reason(exc),

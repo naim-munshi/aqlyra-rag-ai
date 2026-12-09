@@ -29,6 +29,7 @@ from app.services.public_office_guard import (
     officeholder_primary_domains,
     unverified_officeholder_reply,
 )
+from app.llms.cloudflare_fallback import with_cloudflare_fallback
 from app.llms import (
     LLMError,
     LLMProvider,
@@ -707,6 +708,9 @@ def _prepare_normal_chat_generation(
         active_provider = select_provider_for_normal_chat(message=message)
     else:
         active_provider = provider or create_configured_llm_provider()
+
+    if provider is None:
+        active_provider = with_cloudflare_fallback(active_provider)
 
     memories = _retrieve_normal_chat_memories(
         db=db,

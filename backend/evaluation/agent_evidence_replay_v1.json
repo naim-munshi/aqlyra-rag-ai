@@ -1,0 +1,268 @@
+[
+  {
+    "id": "eligibility-and-deadline",
+    "kind": "multipart",
+    "question": "Who is eligible for the grant, and when does it close?",
+    "chunks": {
+      "eligibility": "Only current part-time students are eligible.",
+      "deadline": "Applications close on 15 May.",
+      "digest": "The grant notice links separately to eligibility and deadline rules.",
+      "historical": "Last year's travel stipend closed in April."
+    },
+    "required": [
+      "eligibility",
+      "deadline"
+    ],
+    "ranked_lists": [
+      [
+        [
+          "eligibility",
+          0.94
+        ],
+        [
+          "digest",
+          0.91
+        ],
+        [
+          "historical",
+          0.85
+        ]
+      ],
+      [
+        [
+          "deadline",
+          0.35
+        ],
+        [
+          "digest",
+          0.31
+        ]
+      ]
+    ]
+  },
+  {
+    "id": "returns-and-refunds",
+    "kind": "multipart",
+    "question": "What is the return window and how long does a refund take?",
+    "chunks": {
+      "returns": "Unopened goods may be returned within 14 days.",
+      "refunds": "Refunds normally settle within seven business days.",
+      "shipping": "Standard shipping normally takes five business days.",
+      "contact": "Use the help desk for delivery questions."
+    },
+    "required": [
+      "returns",
+      "refunds"
+    ],
+    "ranked_lists": [
+      [
+        [
+          "returns",
+          0.96
+        ],
+        [
+          "shipping",
+          0.93
+        ],
+        [
+          "contact",
+          0.86
+        ]
+      ],
+      [
+        [
+          "refunds",
+          0.44
+        ],
+        [
+          "contact",
+          0.42
+        ]
+      ]
+    ]
+  },
+  {
+    "id": "policy-change",
+    "kind": "conflict",
+    "question": "Compare the October and November remote-work policies.",
+    "chunks": {
+      "october": "October memo: employees may work remotely two days a week.",
+      "november": "November revision: eligible teams get three days.",
+      "index": "The handbook links to the October and November policies.",
+      "benefits": "The handbook also lists commuter benefits."
+    },
+    "required": [
+      "october",
+      "november"
+    ],
+    "ranked_lists": [
+      [
+        [
+          "october",
+          0.9
+        ],
+        [
+          "index",
+          0.6
+        ],
+        [
+          "benefits",
+          0.5
+        ]
+      ],
+      [
+        [
+          "november",
+          0.87
+        ],
+        [
+          "benefits",
+          0.31
+        ]
+      ]
+    ]
+  },
+  {
+    "id": "conflicting-schedules",
+    "kind": "conflict",
+    "question": "Do the two bulletins give the same departure time?",
+    "chunks": {
+      "dispatch": "Dispatch bulletin lists departure at 09:20.",
+      "station": "Station bulletin lists departure at 09:40.",
+      "overview": "The route has an updated notice from both departments."
+    },
+    "required": [
+      "dispatch",
+      "station"
+    ],
+    "ranked_lists": [
+      [
+        [
+          "dispatch",
+          0.94
+        ],
+        [
+          "overview",
+          0.68
+        ]
+      ],
+      [
+        [
+          "station",
+          0.39
+        ],
+        [
+          "overview",
+          0.35
+        ]
+      ]
+    ]
+  },
+  {
+    "id": "one-list",
+    "kind": "control",
+    "question": "When does the lab close?",
+    "chunks": {
+      "hours": "The lab closes at 18:00 on weekdays.",
+      "desk": "The front desk opens at 09:00."
+    },
+    "required": [
+      "hours"
+    ],
+    "ranked_lists": [
+      [
+        [
+          "hours",
+          0.8
+        ],
+        [
+          "desk",
+          0.5
+        ]
+      ],
+      []
+    ]
+  },
+  {
+    "id": "three-queries",
+    "kind": "multipart",
+    "question": "Which room and day are listed for the oral exam?",
+    "chunks": {
+      "room": "Oral exams take place in room B14.",
+      "day": "Oral exams are on Thursday.",
+      "library": "The library orientation is on Friday.",
+      "summary": "See the academic calendar for exams and events."
+    },
+    "required": [
+      "room",
+      "day"
+    ],
+    "ranked_lists": [
+      [
+        [
+          "room",
+          0.91
+        ],
+        [
+          "library",
+          0.84
+        ]
+      ],
+      [
+        [
+          "day",
+          0.45
+        ],
+        [
+          "summary",
+          0.3
+        ]
+      ],
+      [
+        [
+          "room",
+          0.6
+        ],
+        [
+          "day",
+          0.51
+        ]
+      ]
+    ]
+  },
+  {
+    "id": "no-hits",
+    "kind": "missing",
+    "question": "What is the fee for the replacement card?",
+    "chunks": {},
+    "required": [],
+    "ranked_lists": [
+      [],
+      []
+    ]
+  },
+  {
+    "id": "topical-but-unanswered",
+    "kind": "missing",
+    "question": "Does the weekend pass include international routes?",
+    "chunks": {
+      "weekend": "The weekend pass has a digital ticket option.",
+      "international": "International routes require a passport at check-in."
+    },
+    "required": [],
+    "ranked_lists": [
+      [
+        [
+          "weekend",
+          0.79
+        ]
+      ],
+      [
+        [
+          "international",
+          0.37
+        ]
+      ]
+    ]
+  }
+]

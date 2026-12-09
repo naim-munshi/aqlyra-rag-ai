@@ -18,7 +18,6 @@ from app.services.email_verification_service import (
 def test_parallel_otp_requests_issue_only_one_active_challenge(
     client: TestClient,
     db_session: Session,
-    prepare_test_database: None,
 ):
     registered = client.post("/api/v1/auth/register", json={
         "username": "parallelotp",
