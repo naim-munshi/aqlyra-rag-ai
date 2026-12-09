@@ -8,7 +8,10 @@ from __future__ import annotations
 
 import json
 
-class _MultipartBodyTooLarge(Exception):
+from starlette.formparsers import MultiPartException
+
+
+class _MultipartBodyTooLarge(MultiPartException):
     """Internal signal raised before an oversized body reaches the parser."""
 
 
@@ -58,18 +61,29 @@ class MultipartBodyLimitMiddleware:
 
         received_bytes = 0
         response_started = False
+        overflowed = False
+        rejected = False
 
         async def guarded_receive():
-            nonlocal received_bytes
+            nonlocal received_bytes, overflowed
             message = await receive()
             if message.get("type") == "http.request":
                 received_bytes += len(message.get("body", b""))
                 if received_bytes > self.max_body_bytes:
-                    raise _MultipartBodyTooLarge
+                    overflowed = True
+                    # Starlette closes temporary upload files on MultiPartException.
+                    raise _MultipartBodyTooLarge("Multipart upload body is too large")
             return message
 
         async def guarded_send(message):
-            nonlocal response_started
+            nonlocal response_started, rejected
+            if overflowed and not response_started:
+                # Starlette/FastAPI can convert a parser exception into a 400.
+                # The ingress limit owns this response; emit exactly one 413.
+                if not rejected:
+                    await self._reject(send)
+                    rejected = True
+                return
             if message.get("type") == "http.response.start":
                 response_started = True
             await send(message)
@@ -79,8 +93,10 @@ class MultipartBodyLimitMiddleware:
         except _MultipartBodyTooLarge:
             # FastAPI/Starlette must parse the full form before entering the
             # upload endpoint, so overflow is expected before response start.
-            if not response_started:
+            if not response_started and not rejected:
                 await self._reject(send)
+            elif response_started:
+                raise
 
     async def _reject(self, send) -> None:
         body = json.dumps(
