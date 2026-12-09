@@ -339,6 +339,10 @@ jobs:
             tests/test_agent_harness_api.py \
             -q
 
+      - name: Run Japanese paired retrieval rank gate tests
+        working-directory: backend
+        run: python -m unittest evaluation.test_check_ja_retrieval_gates
+
       - name: Run backend tests
         working-directory: backend
         run: |
