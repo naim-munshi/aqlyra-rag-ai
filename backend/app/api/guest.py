@@ -13,6 +13,7 @@ from starlette.concurrency import run_in_threadpool
 from app.config.settings import settings
 from app.core.rate_limit import enforce_rate_limit
 from app.llms import LLMError, LLMProviderRateLimitError, create_llm_provider
+from app.services.safe_calculation_service import exact_calculation_reply
 
 router = APIRouter(prefix="/guest", include_in_schema=False)
 _IP_LIMIT = 5
@@ -106,9 +107,15 @@ async def _verify_proxy(request: Request, operation: str) -> tuple[bytes, str]:
     return bytes(body), identity.hexdigest()
 
 
-def _generate(question: _Question, identity: str) -> str:
+def _charge_guest_ip(identity: str) -> None:
     enforce_rate_limit(bucket="guest-ip", identity=identity, limit=_IP_LIMIT, window_seconds=_WINDOW_SECONDS)
+
+
+def _generate(question: _Question) -> str:
     enforce_rate_limit(bucket="guest-global", identity="global", limit=_GLOBAL_LIMIT, window_seconds=_WINDOW_SECONDS)
+    computed = exact_calculation_reply(question.message)
+    if computed is not None:
+        return computed
     try:
         provider = create_llm_provider(
             provider_name="groq",
@@ -135,11 +142,14 @@ def _generate(question: _Question, identity: str) -> str:
 @router.post("/chat")
 async def chat(request: Request, response: Response):
     body, identity = await _verify_proxy(request, "chat")
+    # Charge only authenticated proxy traffic, including invalid JSON/history.
+    # The global inference budget remains reserved for validated requests.
+    await run_in_threadpool(_charge_guest_ip, identity)
     try:
         question = _Question.model_validate_json(body)
     except ValidationError:
         raise HTTPException(400, "Invalid guest message") from None
-    answer = await run_in_threadpool(_generate, question, identity)
+    answer = await run_in_threadpool(_generate, question)
     response.headers["Cache-Control"] = "private, no-store"
     return {"answer": answer, "hourly_limit": _IP_LIMIT}
 
