@@ -101,3 +101,27 @@ test("guest composer sends Enter without swallowing multiline or IME input", () 
   assert.match(guest, /inFlight\.current = true/);
   assert.match(guest, /role="status"[^>]*>Aqlyra is replying/);
 });
+
+test("signed-out workspace shows real feature labels but sends all private actions to a login dialog", () => {
+  const nav = read("../src/components/guest/guest-workspace-navigation.tsx");
+  assert.match(nav, /aria-label="Aqlyra workspace"/);
+  assert.match(nav, /aria-current="page"[\s\S]+Converse/);
+  for (const name of ["Knowledge", "Documents", "AI Files", "Study Abroad"]) {
+    assert.ok(nav.includes(`name: "${name}"`), name);
+  }
+  assert.match(nav, /aria-haspopup="dialog"\s+onClick=\{\(\) => onPrivateFeature\(name\)\}/);
+  assert.match(guest, /onPrivateFeature=\{showFeatureLogin\}/);
+  assert.match(guest, /setPrivateFeature\(feature\);\s+loginDialog\.current\?\.showModal\(\)/);
+  assert.doesNotMatch(nav, /fetch\(|useRouter|ConversationHistory|ResponsiveWorkspaceShell/);
+});
+
+test("guest New chat clears local conversation and draft without opening private APIs", () => {
+  assert.match(guest, /function startNewChat\(\)\s*\{\s*if \(inFlight\.current\) return;\s*setTurns\(\[\]\);\s*setMessage\(""\);\s*setError\(""\)/);
+  assert.match(guest, /Log in to use Knowledge and ask questions about your private documents\./);
+});
+
+test("desktop workspace keeps a direct sign-in link at the bottom while the header offers mobile sign-in", () => {
+  const nav = read("../src/components/guest/guest-workspace-navigation.tsx");
+  assert.match(nav, /<\/nav>\s*<div className="hidden md:sticky md:bottom-0 md:mt-auto md:block[^"]*">\s*<Link href="\/login" prefetch=\{false\}[^>]*>[\s\S]*?Sign in\s*<\/Link>/);
+  assert.match(guest, /<header[\s\S]+?<Link href="\/login"[^>]*>Sign in<\/Link>[\s\S]+?<\/header>/);
+});

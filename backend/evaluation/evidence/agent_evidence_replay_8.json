@@ -1,0 +1,214 @@
+{
+  "source_limit": 8,
+  "cases": [
+    {
+      "id": "eligibility-and-deadline",
+      "kind": "multipart",
+      "required": [
+        "eligibility",
+        "deadline"
+      ],
+      "legacy": {
+        "packed": [
+          "eligibility",
+          "digest",
+          "historical",
+          "deadline"
+        ],
+        "complete_required_evidence": true,
+        "empty_context": false
+      },
+      "fusion": {
+        "packed": [
+          "digest",
+          "deadline",
+          "eligibility",
+          "historical"
+        ],
+        "complete_required_evidence": true,
+        "empty_context": false
+      }
+    },
+    {
+      "id": "returns-and-refunds",
+      "kind": "multipart",
+      "required": [
+        "returns",
+        "refunds"
+      ],
+      "legacy": {
+        "packed": [
+          "returns",
+          "shipping",
+          "contact",
+          "refunds"
+        ],
+        "complete_required_evidence": true,
+        "empty_context": false
+      },
+      "fusion": {
+        "packed": [
+          "contact",
+          "refunds",
+          "returns",
+          "shipping"
+        ],
+        "complete_required_evidence": true,
+        "empty_context": false
+      }
+    },
+    {
+      "id": "policy-change",
+      "kind": "conflict",
+      "required": [
+        "october",
+        "november"
+      ],
+      "legacy": {
+        "packed": [
+          "october",
+          "november",
+          "index",
+          "benefits"
+        ],
+        "complete_required_evidence": true,
+        "empty_context": false
+      },
+      "fusion": {
+        "packed": [
+          "benefits",
+          "november",
+          "october",
+          "index"
+        ],
+        "complete_required_evidence": true,
+        "empty_context": false
+      }
+    },
+    {
+      "id": "conflicting-schedules",
+      "kind": "conflict",
+      "required": [
+        "dispatch",
+        "station"
+      ],
+      "legacy": {
+        "packed": [
+          "dispatch",
+          "overview",
+          "station"
+        ],
+        "complete_required_evidence": true,
+        "empty_context": false
+      },
+      "fusion": {
+        "packed": [
+          "overview",
+          "dispatch",
+          "station"
+        ],
+        "complete_required_evidence": true,
+        "empty_context": false
+      }
+    },
+    {
+      "id": "one-list",
+      "kind": "control",
+      "required": [
+        "hours"
+      ],
+      "legacy": {
+        "packed": [
+          "hours",
+          "desk"
+        ],
+        "complete_required_evidence": true,
+        "empty_context": false
+      },
+      "fusion": {
+        "packed": [
+          "hours",
+          "desk"
+        ],
+        "complete_required_evidence": true,
+        "empty_context": false
+      }
+    },
+    {
+      "id": "three-queries",
+      "kind": "multipart",
+      "required": [
+        "room",
+        "day"
+      ],
+      "legacy": {
+        "packed": [
+          "room",
+          "library",
+          "day",
+          "summary"
+        ],
+        "complete_required_evidence": true,
+        "empty_context": false
+      },
+      "fusion": {
+        "packed": [
+          "room",
+          "day",
+          "library",
+          "summary"
+        ],
+        "complete_required_evidence": true,
+        "empty_context": false
+      }
+    },
+    {
+      "id": "no-hits",
+      "kind": "missing",
+      "required": [],
+      "legacy": {
+        "packed": [],
+        "complete_required_evidence": null,
+        "empty_context": true
+      },
+      "fusion": {
+        "packed": [],
+        "complete_required_evidence": null,
+        "empty_context": true
+      }
+    },
+    {
+      "id": "topical-but-unanswered",
+      "kind": "missing",
+      "required": [],
+      "legacy": {
+        "packed": [
+          "weekend",
+          "international"
+        ],
+        "complete_required_evidence": null,
+        "empty_context": false
+      },
+      "fusion": {
+        "packed": [
+          "international",
+          "weekend"
+        ],
+        "complete_required_evidence": null,
+        "empty_context": false
+      }
+    }
+  ],
+  "summary": {
+    "legacy": {
+      "complete_labeled_cases": 6,
+      "labeled_cases": 6,
+      "empty_context_cases": 1
+    },
+    "fusion": {
+      "complete_labeled_cases": 6,
+      "labeled_cases": 6,
+      "empty_context_cases": 1
+    }
+  }
+}
