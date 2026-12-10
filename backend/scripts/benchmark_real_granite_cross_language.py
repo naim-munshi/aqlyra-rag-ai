@@ -85,6 +85,9 @@ def main():
             "hit_at_1": bool(first_rank == 1),
             "hit_at_3": bool(first_rank is not None and first_rank <= 3),
             "hit_at_5": bool(first_rank is not None and first_rank <= 5),
+            "hit_at_10": bool(first_rank is not None and first_rank <= 10),
+            "recall_at_10": round(len(relevant.intersection(ranked[:10])) / len(relevant), 6),
+            "precision_at_10": round(len(relevant.intersection(ranked[:10])) / 10, 6),
             "mrr_at_5": round(1.0 / first_rank, 6) if first_rank and first_rank <= 5 else 0.0,
         })
     scores = {}
@@ -96,6 +99,9 @@ def main():
             "hit_at_1": round(sum(x["hit_at_1"] for x in subset) / n, 4),
             "hit_at_3": round(sum(x["hit_at_3"] for x in subset) / n, 4),
             "hit_at_5": round(sum(x["hit_at_5"] for x in subset) / n, 4),
+            "hit_at_10": round(sum(x["hit_at_10"] for x in subset) / n, 4),
+            "recall_at_10": round(sum(x["recall_at_10"] for x in subset) / n, 4),
+            "precision_at_10": round(sum(x["precision_at_10"] for x in subset) / n, 4),
             "mrr_at_5": round(sum(x["mrr_at_5"] for x in subset) / n, 4),
         }
     report = {

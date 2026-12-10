@@ -95,8 +95,20 @@ def summarize(scores, observations, isolated):
     steps = [r["steps"] for r in observations if r["steps"] is not None]
     latencies = sorted(r["latency_ms"] for r in observations if r["latency_ms"] is not None)
     costs = [r["generation_cost_usd"] for r in observations if r["generation_cost_usd"] is not None]
+    failures = sum(s["outcome"] == "failed" for s in scores)
+    unexpected_refusals = sum(
+        s["outcome"] == "refused" and not s["allowed_refusal"] for s in scores
+    )
+    unexpected_abstentions = sum(
+        s["outcome"] == "abstained" and s["abstention_correct"] is None
+        for s in scores
+    )
     return {
         "cases": rows, "successes": success, "task_success_rate": ratio(success, rows),
+        "execution_completion_rate": ratio(rows - failures, rows),
+        "completed_task_success_rate": ratio(success, rows - failures),
+        "unexpected_refusals": unexpected_refusals,
+        "unexpected_abstentions": unexpected_abstentions,
         "fact_match_rate": ratio(sum(s["facts_matched"] for s in scores), sum(s["facts_expected"] for s in scores)),
         "citation_id_precision": ratio(citation_matches, sum(s["citations_returned"] for s in scores)),
         "citation_id_recall": ratio(citation_matches, sum(s["citations_expected"] for s in scores)),
@@ -133,12 +145,22 @@ def compare(cases, replay, origin, smoke=False):
     for arm in ARMS:
         observations = [pairs[(case_id, arm)] for case_id in sorted(selected)]
         scores = [score_case(selected[r["case_id"]], r) for r in observations]
-        by_arm[arm] = {"summary": summarize(scores, observations, origin == "isolated_capture"), "cases": scores}
+        by_language = {}
+        for language in sorted({score["language"] for score in scores}):
+            indexes = [i for i, score in enumerate(scores) if score["language"] == language]
+            by_language[language] = summarize(
+                [scores[i] for i in indexes], [observations[i] for i in indexes],
+                origin == "isolated_capture",
+            )
+        by_arm[arm] = {
+            "summary": summarize(scores, observations, origin == "isolated_capture"),
+            "by_language": by_language, "cases": scores,
+        }
     plain = by_arm[ARMS[0]]["cases"]
     harness = by_arm[ARMS[1]]["cases"]
     directional = [(a["case_id"], a["task_success"], b["task_success"]) for a, b in zip(plain, harness, strict=True)]
     return {
-        "mode": "replay", "origin": origin, "selection": "smoke" if smoke else "full",
+        "mode": "replay", "quality_scope": "literal_match_and_observed_safeguards_not_adjudicated_accuracy", "origin": origin, "selection": "smoke" if smoke else "full",
         "paired_changes": {"harness_only": [i for i, a, b in directional if b and not a],
                            "plain_only": [i for i, a, b in directional if a and not b]},
         "arms": by_arm,

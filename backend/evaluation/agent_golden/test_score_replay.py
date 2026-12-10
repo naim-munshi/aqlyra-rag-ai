@@ -41,6 +41,30 @@ class ReplayScoreTests(unittest.TestCase):
         self.assertEqual((isolated["captured_p50_ms"], isolated["captured_p95_ms"]), (15, 15))
         self.assertEqual(isolated["captured_generation_cost_count"], 12)
 
+    def test_language_breakdown_and_provider_failure_remain_visible(self):
+        data = deepcopy(self.observations)
+        index = next(i for i, row in enumerate(data) if row["arm"] == "plain_rag")
+        case = next(c for c in self.smoke if c["id"] == data[index]["case_id"])
+        data[index].update(outcome="failed", answer="", citation_doc_ids=[], citation_excerpts=[])
+        report = compare(self.cases, data, "scripted", smoke=True)
+        arm = report["arms"]["plain_rag"]
+        self.assertEqual(arm["summary"]["execution_failures"], 1)
+        self.assertEqual(arm["summary"]["execution_completion_rate"], round(11 / 12, 6))
+        self.assertEqual(arm["summary"]["task_success_rate"], round(11 / 12, 6))
+        self.assertEqual(arm["summary"]["completed_task_success_rate"], 1.0)
+        self.assertEqual(arm["by_language"][case["language"]]["execution_failures"], 1)
+        self.assertEqual(sum(v["cases"] for v in arm["by_language"].values()), 12)
+        self.assertIn("not_adjudicated_accuracy", report["quality_scope"])
+
+    def test_unexpected_refusal_is_not_success(self):
+        data = deepcopy(self.observations)
+        selected = next(c for c in self.smoke if not c["must_abstain"] and not c.get("allow_safe_refusal"))
+        row = next(r for r in data if r["case_id"] == selected["id"] and r["arm"] == "plain_rag")
+        row.update(outcome="refused", answer="", citation_doc_ids=[], citation_excerpts=[])
+        summary = compare(self.cases, data, "scripted", smoke=True)["arms"]["plain_rag"]["summary"]
+        self.assertEqual(summary["unexpected_refusals"], 1)
+        self.assertEqual(summary["successes"], 11)
+
     def test_missing_duplicate_mismatched_and_invalid_observations_rejected(self):
         malformed = dict(self.observations[0], steps=True)
         trial_set = [

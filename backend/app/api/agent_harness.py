@@ -17,7 +17,7 @@ from app.schemas.agent_harness import (
 )
 from app.schemas.rag import RAGCitationResponse, RAGUsageResponse
 from app.services.agent_harness_service import (
-    AgentBudgetExceeded, AgentBudgetUnavailable, AgentInputRejected,
+    AgentBudgetExceeded, AgentBudgetUnavailable, AgentInputRejected, AgentRunDeadlineExceeded,
     get_agent_run, list_agent_daily_usage, list_agent_runs, redact_pii, run_research_agent,
 )
 
@@ -85,6 +85,8 @@ def research(
         raise HTTPException(status_code=429, detail=str(exc)) from exc
     except AgentBudgetUnavailable as exc:
         raise HTTPException(status_code=503, detail=str(exc)) from exc
+    except AgentRunDeadlineExceeded as exc:
+        raise HTTPException(status_code=504, detail="Knowledge research ran out of time.", headers=PRIVATE_HEADERS) from exc
     except LLMProviderRateLimitError as exc:
         headers = dict(PRIVATE_HEADERS)
         if exc.retry_after_seconds is not None:

@@ -54,3 +54,9 @@ failure if both providers throttle. Compare latency and answer quality against
 the unchanged Groq baseline. Test incomplete responses and streaming after
 partial output. Check rate limits and Cloudflare usage dashboard. Turn the
 flag off and redeploy to return to Groq-only, without data migrations.
+
+## Legacy PR #260 reconciliation (2026-12-09)
+
+Preserve the current main public-web fallback policy: both Cloudflare and public-web-specific opt-in flags are required by the existing registry. One alternate provider is selected after a primary 429; no third-provider retry. Current public-web citation validation deliberately does not retry a Cloudflare answer with invalid citations. The old wrapper in #260 would bypass the web-specific opt-in and add a citation-repair call; it is superseded by the current bounded registry path. Do not replace newer provider cooldown/accounting or SearXNG changes.
+
+The opt-in synthetic startup probe retained from #260 uses only fixed fictional evidence and is OFF by default. It does not validate real private-document accuracy or production readiness. Do not enable it or change deployed environment settings in a source cleanup.

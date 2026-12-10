@@ -1,5 +1,7 @@
 # AI Artifact Workspace (feature branch)
 
+> **2026-12-09 integration candidate:** Existing PR #82 reconciles the private remote artifact adapter on current main, retaining the local path and default-off setting. Remote mode does not automatically migrate or dual-read local artifacts. See [rollout and acceptance](ARTIFACT_REMOTE_STORAGE_ROLLOUT.md); no production acceptance is implied.
+
 Aqlyra generates actual downloadable .docx, .xlsx, .pptx, .pdf and .md
 files. This is a separate authenticated service built around the existing
 LLM and citation-validated RAG architecture. It does **not** modify

@@ -2,8 +2,8 @@
 
 NEVER connects to, drops, truncates or restores a production database.
 Runs with a decryption identity held by the operator OFF GitHub/Neon;
-streams decrypted evidence to pg_restore --list or tar hash validation,
-without writing private plaintext to disk.
+streams decrypted evidence through full pg_restore script generation or tar
+hash validation, without a database connection or plaintext output on disk.
 """
 from hashlib import sha256
 import json
@@ -57,23 +57,31 @@ def _pinned_pg18_image():
 
 
 def verify_database(directory, identity):
+    image = _pinned_pg18_image()
     age = _decrypt_pipe(directory / "postgres.dump.age", identity)
+    inspect = None
     try:
         if age.stdout is None:
             raise InvalidBackup("Database decryption pipe unavailable")
         inspect = subprocess.Popen(
-            ["docker", "run", "--rm", "-i", _pinned_pg18_image(),
-             "pg_restore", "--list"],
+            ["docker", "run", "--rm", "--pull=never", "--network=none", "-i",
+             image, "pg_restore", "--format=custom", "--file=-"],
             stdin=age.stdout, stdout=subprocess.DEVNULL,
             stderr=subprocess.DEVNULL,
         )
         age.stdout.close()
-        if inspect.wait() != 0 or age.wait() != 0:
-            raise InvalidBackup("PostgreSQL custom-format archive is invalid")
+        restore_status = inspect.wait()
+        decrypt_status = age.wait()
+        if restore_status != 0 or decrypt_status != 0:
+            raise InvalidBackup("PostgreSQL custom-format archive could not be fully decoded")
     finally:
-        if age.poll() is None:
-            age.kill()
-        age.wait()
+        if age.stdout is not None:
+            age.stdout.close()
+        for process in (inspect, age):
+            if process is not None:
+                if process.poll() is None:
+                    process.kill()
+                process.wait()
 
 
 def verify_objects(directory, identity, report):

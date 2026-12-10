@@ -3,8 +3,8 @@
 This frozen, synthetic fixture is for comparing plain RAG, the fixed research
 workflow, and a future bounded planner under the same evidence and resource
 constraints. It does not replace the existing agent tests or Japanese retrieval
-benchmark. The reference labels are literal source spans selected from the
-fictional corpus, not answers from an evaluated provider.
+benchmark. No model was used to generate the ground-truth labels; each fact
+is a literal source span selected from the fictional corpus.
 
 | Category | Cases |
 | --- | ---: |
@@ -57,6 +57,10 @@ database, credentials, or production inputs. Pin the hashes in evaluation
 reports. If results drive tuning, use newly labeled cases for the next
 holdout. This small authored corpus is not evidence of production accuracy.
 
+## Planner contract (separate synthetic tests)
+
+The existing Harness now preserves the original query first and adds distinct bounded clauses for no-space Japanese punctuation, Bengali danda and multi-part requests. Duplicate detection happens after the 500-character cap. At most three retrievals are still permitted; final requested clauses are prioritized when the cap cannot cover every part. The frozen cases and corpus are unchanged; these planner changes are tested on separate synthetic examples and require paired evidence-quality evaluation before any claim of improvement.
+
 ## Paired replay scoring
 
 This offline scorer does not run either RAG entry point or record real responses.
@@ -102,3 +106,7 @@ for declared isolated captures the original measurements and sample counts
 are reported, not replay wall time. Only pass comparable, measured generation
 costs; reservation-based costs and unknown amounts must be null. A captured
 generation cost is not proof of a budget cap or a total invoice.
+
+### Language and availability diagnostics
+
+The replay report now includes per-language summaries, execution completion, unexpected refusal/abstention and success conditional on completed execution. Overall task success still includes provider failures in its denominator; never present the conditional rate alone. Literal matching and citation-ID matching do not establish claim-level accuracy. Existing frozen corpus, labels and capture input schema are unchanged.

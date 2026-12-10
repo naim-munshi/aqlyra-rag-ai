@@ -7,12 +7,14 @@ import time
 from typing import Annotated, Literal
 
 from fastapi import APIRouter, HTTPException, Request, Response
-from pydantic import BaseModel, ConfigDict, Field, StringConstraints, ValidationError
+from pydantic import BaseModel, ConfigDict, Field, StringConstraints, ValidationError, model_validator
 from starlette.concurrency import run_in_threadpool
 
 from app.config.settings import settings
 from app.core.rate_limit import enforce_rate_limit
 from app.llms import LLMError, LLMProviderRateLimitError, create_llm_provider
+from app.services.safe_calculation_service import exact_calculation_reply
+from app.services.guest_public_facts import guest_public_fact_reply
 
 router = APIRouter(prefix="/guest", include_in_schema=False)
 _IP_LIMIT = 5
@@ -31,7 +33,7 @@ class _Turn(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     role: Literal["user", "assistant"]
-    content: Annotated[str, StringConstraints(max_length=4_000)]
+    content: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=4_000)]
 
 
 class _Question(BaseModel):
@@ -39,6 +41,12 @@ class _Question(BaseModel):
 
     message: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=800)]
     history: list[_Turn] = Field(default_factory=list, max_length=4)
+
+    @model_validator(mode="after")
+    def validate_history(self):
+        if any(previous.role == current.role for previous, current in zip(self.history, self.history[1:])):
+            raise ValueError("Chat history roles must alternate")
+        return self
 
 
 async def _verify_proxy(request: Request, operation: str) -> tuple[bytes, str]:
@@ -71,6 +79,13 @@ async def _verify_proxy(request: Request, operation: str) -> tuple[bytes, str]:
     except ValueError:
         raise HTTPException(401, "Unauthorized guest request") from None
 
+    declared_length = request.headers.get("content-length")
+    if declared_length is not None:
+        if not declared_length.isascii() or not declared_length.isdecimal():
+            raise HTTPException(400, "Invalid request body")
+        if len(declared_length) > 20 or int(declared_length) > _MAX_BODY_BYTES:
+            raise HTTPException(413, "Guest message is too long")
+
     body = bytearray()
     async for chunk in request.stream():
         if len(body) + len(chunk) > _MAX_BODY_BYTES:
@@ -93,9 +108,20 @@ async def _verify_proxy(request: Request, operation: str) -> tuple[bytes, str]:
     return bytes(body), identity.hexdigest()
 
 
-def _generate(question: _Question, identity: str) -> str:
+def _charge_guest_ip(identity: str) -> None:
     enforce_rate_limit(bucket="guest-ip", identity=identity, limit=_IP_LIMIT, window_seconds=_WINDOW_SECONDS)
+
+
+def _generate(question: _Question) -> str:
     enforce_rate_limit(bucket="guest-global", identity="global", limit=_GLOBAL_LIMIT, window_seconds=_WINDOW_SECONDS)
+    computed = exact_calculation_reply(question.message)
+    if computed is not None:
+        return computed
+    public_fact = guest_public_fact_reply(
+        question.message, history=[turn.model_dump() for turn in question.history],
+    )
+    if public_fact is not None:
+        return public_fact
     try:
         provider = create_llm_provider(
             provider_name="groq",
@@ -122,11 +148,14 @@ def _generate(question: _Question, identity: str) -> str:
 @router.post("/chat")
 async def chat(request: Request, response: Response):
     body, identity = await _verify_proxy(request, "chat")
+    # Charge only authenticated proxy traffic, including invalid JSON/history.
+    # The global inference budget remains reserved for validated requests.
+    await run_in_threadpool(_charge_guest_ip, identity)
     try:
         question = _Question.model_validate_json(body)
     except ValidationError:
         raise HTTPException(400, "Invalid guest message") from None
-    answer = await run_in_threadpool(_generate, question, identity)
+    answer = await run_in_threadpool(_generate, question)
     response.headers["Cache-Control"] = "private, no-store"
     return {"answer": answer, "hourly_limit": _IP_LIMIT}
 
