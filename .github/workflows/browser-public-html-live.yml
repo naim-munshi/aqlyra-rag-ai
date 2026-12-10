@@ -2,14 +2,14 @@ name: Browser Public HTML Live Acceptance
 
 on:
   push:
-    branches: ["feat/browser-agent-research-v2-20261101"]
+    branches: [main, "release/**", "feat/browser-agent-research-v2-20261101"]
     paths:
       - "backend/app/services/browser_agent_service.py"
       - "backend/app/services/browser_public_html_service.py"
       - "backend/scripts/browser_public_html_live_canary.py"
       - ".github/workflows/browser-public-html-live.yml"
   pull_request:
-    branches: ["release/**"]
+    branches: [main, "release/**"]
     paths:
       - "backend/app/services/browser_agent_service.py"
       - "backend/app/services/browser_public_html_service.py"

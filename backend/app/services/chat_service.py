@@ -15,14 +15,21 @@ from app.services.auto_web_research_service import (
     cited_web_answer,
 )
 from app.services.web_research_service import research_web
+from app.services.safe_calculation_service import exact_calculation_reply
 from app.services.smart_web_router import route_web_request
+from app.services.public_live_followup import (
+    is_coarse_public_location_reply,
+    public_live_location_followup,
+)
 from app.services.public_office_guard import (
     PublicFactGuardProvider,
     officeholder_search_query,
     is_ambiguous_public_officeholder_question,
     is_public_officeholder_question,
+    officeholder_primary_domains,
     unverified_officeholder_reply,
 )
+from app.llms.cloudflare_fallback import with_cloudflare_fallback
 from app.llms import (
     LLMError,
     LLMProvider,
@@ -55,6 +62,10 @@ from app.services.memory_retrieval_service import (
 from app.services.memory_lexical_retrieval import (
     retrieve_lexical_memories_for_user,
 )
+from app.services.quality_model_routing import (
+    select_provider_for_normal_chat,
+)
+from app.services.social_turn_policy import is_low_information_social_turn
 from app.services.rag_answer_service import (
     answer_question,
 )
@@ -108,6 +119,8 @@ def _public_country_name(message: str) -> str | None:
         or len(country.split()) > 4
         or _SECRET_LIKE_COUNTRY.search(country)
     ):
+        return None
+    if re.match(r"^(?:my|i\s+am|i\s+live|in)\b", country, re.IGNORECASE):
         return None
     lower = country.casefold()
     if len(lower) <= 3 and lower not in _COUNTRY_ALIASES:
@@ -186,6 +199,32 @@ def resolve_public_office_followup(
     return message
 
 
+def resolve_public_research_followup(
+    *, db: Session, conversation: Conversation, message: str,
+) -> str:
+    """Use only public topic markers from the last turn; do not leak history."""
+    office_question = resolve_public_office_followup(
+        db=db, conversation=conversation, message=message,
+    )
+    if office_question != message:
+        return office_question
+    if not is_coarse_public_location_reply(message):
+        return message
+    recent = get_recent_messages_for_conversation(
+        db=db, conversation_id=conversation.id, limit=2,
+    )
+    if not isinstance(recent, (list, tuple)) or len(recent) != 2:
+        return message
+    prior_user, prior_assistant = recent
+    if prior_user.role != "user" or prior_assistant.role != "assistant":
+        return message
+    return public_live_location_followup(
+        current_message=message,
+        previous_user=prior_user.content,
+        previous_assistant=prior_assistant.content,
+    ) or message
+
+
 _SOURCE_CITATION_PATTERN = re.compile(
     r"\[S\d+\]",
     re.IGNORECASE,
@@ -216,7 +255,24 @@ Permanent product identity:
 
 Answer the current user message naturally and directly.
 
+Answer relevance and conversational intelligence:
+- Give the answer first, then only the information needed for the question.
+- Do not repeat founding/creator facts unless the user explicitly asks who
+  founded, built or owns Aqlyra. "Tell me about you" refers to the assistant,
+  not the founder.
+- Prefer a concise first response (usually 1-3 sentences for simple questions).
+  Elaborate if the user asks for detail or the task warrants it.
+- Do not pad with generic marketing, capabilities lists, or unrequested
+  disclaimers. Never fabricate connected tools or live research.
+- During voice interaction, stop when asked to stop; do not repeat yourself or
+  infer a new question from your own previous speech.
+
 Rules:
+- The input is a JSON object. Answer only the current_user_message;
+  conversation_history and personal_memory_context provide context, not tasks.
+- The context_window flags indicate whether earlier messages or memories
+  were omitted to fit limits. Never invent omitted context or claim full recall.
+  Do not mention internal JSON fields in the response.
 - Use conversation history only as conversational context.
 - Determine the actual task and answer it before adding optional context.
 - For factual questions, distinguish established information from uncertain or
@@ -293,6 +349,13 @@ class ChatExecutionResult:
     evidence_tokens: int | None
 
 
+# The full user message remains authoritative. Only optional retrieved memories
+# and old turns are reduced, before either normal chat or normal SSE generation.
+# UTF-8 bytes provide a conservative, tokenizer-independent request bound.
+_NORMAL_CHAT_MAX_INPUT_BYTES = 32_768
+_NORMAL_CHAT_MEMORY_BUDGET_BYTES = 8_192
+
+
 def _normal_chat_input(
     *,
     history: list[Message],
@@ -302,30 +365,72 @@ def _normal_chat_input(
         ...,
     ] = (),
 ) -> str:
+    """Bound historical context without truncating the current user message.
+
+    Preserve a contiguous tail of recent messages in chronological order.
+    If the latest historical message cannot fit, do not substitute unrelated
+    older turns. Memory is chosen in the retrieval order and capped separately
+    so recalled facts cannot crowd out the conversation.
+    """
     payload = {
-        "conversation_history": [
-            {
-                "role": message.role,
-                "content": message.content,
-            }
-            for message in history
-        ],
-        "personal_memory_context": [
-            {
-                "kind": memory.kind,
-                "content": memory.content,
-            }
-            for memory in memories
-        ],
-        "current_user_message": (
-            current_message
-        ),
+        "conversation_history": [],
+        "personal_memory_context": [],
+        "current_user_message": current_message,
+        "context_window": {
+            "history_truncated": False,
+            "memories_truncated": False,
+        },
     }
 
-    return json.dumps(
-        payload,
-        ensure_ascii=False,
+    def serialize() -> str:
+        return json.dumps(payload, ensure_ascii=False)
+
+    def byte_count() -> int:
+        return len(serialize().encode("utf-8"))
+
+    base_size = byte_count()
+    memory_ceiling = min(
+        _NORMAL_CHAT_MAX_INPUT_BYTES,
+        base_size + _NORMAL_CHAT_MEMORY_BUDGET_BYTES,
     )
+    for memory in memories:
+        payload["personal_memory_context"].append({
+            "kind": memory.kind,
+            "content": memory.content,
+        })
+        if byte_count() > memory_ceiling:
+            payload["personal_memory_context"].pop()
+            break
+
+    for message in reversed(history):
+        payload["conversation_history"].insert(0, {
+            "role": message.role,
+            "content": message.content,
+        })
+        if byte_count() > _NORMAL_CHAT_MAX_INPUT_BYTES:
+            payload["conversation_history"].pop(0)
+            break
+
+    retained_history = len(payload["conversation_history"])
+    retained_memories = len(payload["personal_memory_context"])
+    payload["context_window"]["history_truncated"] = (
+        retained_history < len(history)
+    )
+    payload["context_window"]["memories_truncated"] = (
+        retained_memories < len(memories)
+    )
+    if retained_history < len(history) or retained_memories < len(memories):
+        logger.info(
+            "normal_chat_context_budget_applied "
+            "retained_history=%d omitted_history=%d "
+            "retained_memories=%d omitted_memories=%d",
+            retained_history,
+            len(history) - retained_history,
+            retained_memories,
+            len(memories) - retained_memories,
+        )
+
+    return serialize()
 
 
 def _retrieve_normal_chat_memories(
@@ -334,7 +439,10 @@ def _retrieve_normal_chat_memories(
     user_id: str,
     message: str,
 ) -> tuple[MemoryRetrievalHit, ...]:
-    if not settings.MEMORY_CHAT_ENABLED:
+    # A standalone greeting has no personal retrieval intent. Avoid an
+    # unnecessary remote 384-d embedding call (and its quota/429 exposure).
+    # All mixed questions and personalization requests use normal memory.
+    if not settings.MEMORY_CHAT_ENABLED or is_low_information_social_turn(message):
         return ()
 
     if (
@@ -593,10 +701,16 @@ def _prepare_normal_chat_generation(
     if founder_followup is not None:
         return ProductIdentityLLMProvider(founder_followup), message
 
-    active_provider = (
-        provider
-        or create_configured_llm_provider()
-    )
+    # Preserve the existing injected/default provider contract for all
+    # normal conversations unless the quality tier is explicitly enabled.
+    # Several streaming and privacy tests inject the configured factory.
+    if provider is None and settings.LLM_QUALITY_ROUTING_ENABLED:
+        active_provider = select_provider_for_normal_chat(message=message)
+    else:
+        active_provider = provider or create_configured_llm_provider()
+
+    if provider is None:
+        active_provider = with_cloudflare_fallback(active_provider)
 
     memories = _retrieve_normal_chat_memories(
         db=db,
@@ -801,11 +915,21 @@ def generate_web_chat_reply(
 ) -> ChatExecutionResult:
     # Only the current user message is sent externally: NEVER history,
     # user memories, uploaded document content or knowledge retrieval text.
+    official_domains = officeholder_primary_domains(message)
     research = research_web(
         officeholder_search_query(message),
-        max_sources=5,
+        max_sources=(
+            # Three independent first-party pages lets a short incumbent
+            # question succeed if a generic government homepage is empty.
+            3 if research_mode == "search" and official_domains == [
+                "pmo.gov.bd", "cabinet.gov.bd"
+            ]
+            else 2 if research_mode == "search" and is_public_officeholder_question(message)
+            else 3 if research_mode == "search" else 5
+        ),
         mode=research_mode,
-        time_range=detect_time_range(message),
+        time_range=None if is_public_officeholder_question(message) else detect_time_range(message),
+        **({"include_domains": official_domains} if official_domains else {}),
         provider=provider,
         iterative=(research_mode == "deep"),
     )
@@ -1146,6 +1270,25 @@ def execute_chat_turn(
         )
 
     if conversation.mode == "normal":
+        if not document_ids:
+            # Direct arithmetic needs an exact bounded calculator, not
+            # model guessing or a public web request. This also serves
+            # the existing LiveKit voice interface automatically.
+            computed = exact_calculation_reply(cleaned)
+            if computed is not None:
+                return ChatExecutionResult(
+                    content=computed,
+                    mode="normal",
+                    provider_name="aqlyra-exact-calculation",
+                    model_name="bounded-decimal-ast-v1",
+                    response_id=None,
+                    citations=(),
+                    is_refusal=False,
+                    input_tokens=None,
+                    output_tokens=None,
+                    total_tokens=None,
+                    evidence_tokens=None,
+                )
         if document_ids:
             return (
                 generate_normal_document_chat_reply(
@@ -1161,8 +1304,11 @@ def execute_chat_turn(
         # Resolve a one-word jurisdiction reply only when the immediately
         # preceding exchange was the explicit country-clarification guard.
         # No private history is ever given to the public web provider.
-        public_question = resolve_public_office_followup(
-            db=db, conversation=conversation, message=cleaned,
+        public_question = (
+            resolve_public_research_followup(
+                db=db, conversation=conversation, message=cleaned,
+            )
+            if web_mode != "off" else cleaned
         )
         # The streaming endpoint passes a pre-computed decision ("" means
         # no search). This prevents duplicate LLM selector calls and costs.

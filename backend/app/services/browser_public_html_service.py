@@ -63,7 +63,7 @@ def _read_public_snapshot(url: str, host: str, ip: str) -> dict[str, Any]:
         doc = html.fromstring(body)
         title = doc.xpath("//title/text()")
         links: list[dict[str, str]] = []
-        for node in doc.xpath("//a[@href]")[:100]:
+        for node in doc.xpath("//a[@href]")[:120]:
             href = node.get("href") or ""
             try:
                 candidate = urljoin(url, href)
@@ -176,7 +176,7 @@ async def run_read_only_html_browser(
             break
 
         frontier = _merge_link_frontier(
-            frontier, snapshot["links"], next_url, host, visited_urls,
+            frontier, snapshot["links"], next_url, host, visited_urls, task=task,
         )
         choices = _rank_link_frontier([
             option for option in frontier

@@ -1,0 +1,107 @@
+{
+  "model": "onnx-community/opus-mt-ja-en",
+  "revision": "05470cd69b62aa32e3ee64ccfd41279789ee4b1e",
+  "decode": "greedy, max 64 output tokens",
+  "results": [
+    {
+      "query_id": "security-review-month",
+      "english": "What month is the annual security review scheduled?",
+      "ms": 107.86
+    },
+    {
+      "query_id": "security-emergency-code",
+      "english": "What's the emergency authentication reference code?",
+      "ms": 105.84
+    },
+    {
+      "query_id": "incident-retention",
+      "english": "How many years will the indicant records be kept?",
+      "ms": 147.85
+    },
+    {
+      "query_id": "sev1-acknowledgement",
+      "english": "How many minutes does the critical one incidator need to be checked within?",
+      "ms": 269.35
+    },
+    {
+      "query_id": "vector-backup-time",
+      "english": "What time does the night vector backup start?",
+      "ms": 108.97
+    },
+    {
+      "query_id": "retrieval-cache-ttl",
+      "english": "How long does the search cache last?",
+      "ms": 89.7
+    },
+    {
+      "query_id": "orbit-sample-count",
+      "english": "In the ORBlT-73 experiment, what are the sample numbers?",
+      "ms": 237.09
+    },
+    {
+      "query_id": "validation-split",
+      "english": "What percentage of the total data is used for testing?",
+      "ms": 146.36
+    },
+    {
+      "query_id": "p1-escalation",
+      "english": "How many minutes before priority 1 support cases will escalate?",
+      "ms": 172.14
+    },
+    {
+      "query_id": "recovery-signals",
+      "english": "What are the independent identification elements needed to restore the account?",
+      "ms": 159.51
+    },
+    {
+      "query_id": "export-deadline",
+      "english": "How many days will the approved data export be completed?",
+      "ms": 179.31
+    },
+    {
+      "query_id": "audit-log-retention",
+      "english": "How long does the privacy Audit Log last?",
+      "ms": 122.9
+    },
+    {
+      "query_id": "canary-traffic",
+      "english": "What percentage of traffic does the development of the main canary take first?",
+      "ms": 225.35
+    },
+    {
+      "query_id": "rollback-threshold",
+      "english": "What's the error rate on which autorollback is activated?",
+      "ms": 185.01
+    },
+    {
+      "query_id": "invoice-approval",
+      "english": "How many people do you need to approve for a bill that costs over 25,000 dollars?",
+      "ms": 258.98
+    },
+    {
+      "query_id": "monthly-close-lock",
+      "english": "What is the first day of the month's monthly reckoning locked?",
+      "ms": 219.1
+    },
+    {
+      "query_id": "dataset-registry-label",
+      "english": "What's the registered label for the restricted data set?",
+      "ms": 153.49
+    },
+    {
+      "query_id": "telemetry-retention",
+      "english": "How many days after the raw telemetry data is deleted?",
+      "ms": 171.66
+    },
+    {
+      "query_id": "recovery-time-objective",
+      "english": "What minutes' archived recovery time target?",
+      "ms": 122.11
+    },
+    {
+      "query_id": "failover-schedule",
+      "english": "When will the regular phase overtest be conducted?",
+      "ms": 122.61
+    }
+  ]
+}

@@ -14,8 +14,9 @@ import secrets
 import socket
 import threading
 import time
+import unicodedata
 from typing import Any
-from urllib.parse import parse_qsl, unquote, urlencode, urljoin, urlsplit, urlunsplit
+from urllib.parse import unquote, unquote_plus, urljoin, urlsplit, urlunsplit
 
 import jwt
 from jwt import InvalidTokenError as JWTInvalidTokenError
@@ -346,12 +347,12 @@ def _canonical_public_url(url: str, host: str) -> str | None:
     if safe_browser_url(url, host) is None:
         return None
     parsed = urlsplit(url)
-    items = parse_qsl(parsed.query, keep_blank_values=True)
-    query = urlencode([
-        (key, value) for key, value in items
-        if not key.casefold().startswith("utm_")
-        and key.casefold() not in _TRACKING_PARAMETERS
-    ])
+    # Preserve application query bytes and repeated keys.
+    query = "&".join(
+        item for item in parsed.query.split("&")
+        if not unquote_plus(item.split("=", 1)[0]).casefold().startswith("utm_")
+        and unquote_plus(item.split("=", 1)[0]).casefold() not in _TRACKING_PARAMETERS
+    )
     canonical = urlunsplit((
         parsed.scheme, parsed.netloc,
         parsed.path or "/", query, "",
@@ -360,11 +361,17 @@ def _canonical_public_url(url: str, host: str) -> str | None:
 
 
 def _task_terms(task: str) -> tuple[str, ...]:
-    """Bounded multilingual-ish lexical hints, never treated as commands."""
-    words = re.findall(r"[\w]{3,}", task.casefold(), flags=re.UNICODE)
-    return tuple(dict.fromkeys(
-        word for word in words if word not in _RESEARCH_STOPWORDS
-    ))[:16]
+    """Bounded English/Banglish, Japanese and Bengali lexical signals."""
+    normalized = unicodedata.normalize("NFKC", task).casefold()
+    words = re.findall(r"[a-z0-9]{3,}|[\u0980-\u09ff]{2,}", normalized)
+    ignored = _RESEARCH_STOPWORDS | {
+        "koro", "bolo", "kivabe", "amake", "jonno", "করো", "বলুন", "কিভাবে", "জন্য",
+    }
+    terms = [word for word in words if word not in ignored]
+    for run in re.findall(r"[\u3400-\u9fff々]{2,}|[\u30a1-\u30faー]{3,}", normalized):
+        width = 3 if "\u30a1" <= run[0] <= "\u30fa" else 2
+        terms.extend(run[i:i + width] for i in range(len(run) - width + 1))
+    return tuple(dict.fromkeys(terms))[:32]
 
 
 def _rank_link_frontier(
@@ -381,9 +388,9 @@ def _rank_link_frontier(
         return list(links)
 
     def score(link: dict[str, str]) -> int:
-        title = link["title"].casefold()
-        path = unquote(urlsplit(link["url"]).path).casefold()
-        found = urlsplit(link["found_on"]).path.casefold()
+        title = unicodedata.normalize("NFKC", link["title"]).casefold()
+        path = unicodedata.normalize("NFKC", unquote(urlsplit(link["url"]).path)).casefold()
+        found = unicodedata.normalize("NFKC", unquote(urlsplit(link["found_on"]).path)).casefold()
         return sum(
             6 * (term in title)
             + 3 * (term in path)
@@ -399,6 +406,7 @@ def _merge_link_frontier(
     current_url: str,
     approved_host: str,
     visited_urls: set[str],
+    *, task: str = "",
 ) -> list[dict[str, str]]:
     """Keep safe candidate links across pages, preferring newly discovered links.
 
@@ -426,13 +434,15 @@ def _merge_link_frontier(
             "title": str(title)[:140] if isinstance(title, str) and title.strip() else url[:140],
             "found_on": current_url,
         })
-    return (
+    candidates = (
         fresh + [
             item for item in existing
             if item["url"] not in seen
             and item["url"] not in visited_urls
         ]
-    )[:MAX_LINK_FRONTIER]
+    )
+    # Rank before truncation so relevant links beyond the first 60 survive.
+    return _rank_link_frontier(candidates, task)[:MAX_LINK_FRONTIER]
 
 
 async def _run_browser(
@@ -546,7 +556,7 @@ async def _run_browser(
                             }))"""
                         )
                         frontier = _merge_link_frontier(
-                            frontier, raw_links, current, host, visited_urls,
+                            frontier, raw_links, current, host, visited_urls, task=task,
                         )
                         options = _rank_link_frontier(frontier, task)[:MAX_LINKS]
                         if not options:

@@ -10,6 +10,7 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import re
 import sys
 from urllib.error import HTTPError, URLError
 from urllib.parse import quote
@@ -25,6 +26,7 @@ REQUIRED = frozenset({
     "Documentation Consistency",
     "Always-on Merge Gate",
     "Static Security Analysis",
+    "Isolated Semantic Worker Acceptance",
 })
 
 
@@ -60,8 +62,17 @@ def github_api(path: str) -> dict | list:
     return result
 
 
-def verified_main_ruleset(rulesets: list[dict]) -> bool:
-    """Require enforced default-branch reviews, status checks and ref safety."""
+RELEASE_CHECK_CONTEXTS = CHECK_CONTEXTS | frozenset({
+    "PostgreSQL 18 staged tenant RLS acceptance",
+    "Frontend CSRF, XSS and proxy security regression",
+    "Real semantic inference within 512MiB",
+})
+
+
+def _verified_ruleset(
+    rulesets: list[dict], *, exact_include: str, contexts_required: frozenset[str],
+) -> bool:
+    """Accept only an unambiguous exact ref, not approximated wildcard semantics."""
     for ruleset in rulesets:
         if not isinstance(ruleset, dict):
             continue
@@ -70,8 +81,7 @@ def verified_main_ruleset(rulesets: list[dict]) -> bool:
         refs = (ruleset.get("conditions") or {}).get("ref_name") or {}
         includes = set(refs.get("include") or [])
         excludes = set(refs.get("exclude") or [])
-        targets = {"refs/heads/main", "~DEFAULT_BRANCH", "~ALL"}
-        if not includes.intersection(targets) or excludes.intersection(targets):
+        if includes != {exact_include} or excludes:
             continue
         rules = {
             rule.get("type"): rule for rule in (ruleset.get("rules") or [])
@@ -79,38 +89,67 @@ def verified_main_ruleset(rulesets: list[dict]) -> bool:
         }
         if not {"deletion", "non_fast_forward", "pull_request", "required_status_checks"}.issubset(rules):
             continue
-        reviews = (rules["pull_request"].get("parameters") or {}).get(
-            "required_approving_review_count", 0
-        )
+        review_parameters = rules["pull_request"].get("parameters") or {}
+        reviews = review_parameters.get("required_approving_review_count", 0)
         if not isinstance(reviews, int) or reviews < 1:
             continue
-        checks = (rules["required_status_checks"].get("parameters") or {}).get(
-            "required_status_checks", []
-        )
+        if (
+            review_parameters.get("require_last_push_approval") is not True
+            or review_parameters.get("dismiss_stale_reviews_on_push") is not True
+            or review_parameters.get("required_review_thread_resolution") is not True
+        ):
+            continue
+        if ruleset.get("bypass_actors") != []:
+            continue
+        check_parameters = rules["required_status_checks"].get("parameters") or {}
+        if check_parameters.get("strict_required_status_checks_policy") is not True:
+            continue
+        checks = check_parameters.get("required_status_checks", [])
         contexts = {
             item.get("context") for item in checks
             if isinstance(item, dict) and isinstance(item.get("context"), str)
         }
-        if CHECK_CONTEXTS.issubset(contexts):
+        if contexts == contexts_required:
             return True
     return False
 
 
+def verified_main_ruleset(rulesets: list[dict]) -> bool:
+    return _verified_ruleset(
+        rulesets, exact_include="~DEFAULT_BRANCH", contexts_required=CHECK_CONTEXTS,
+    )
+
+
+def verified_release_ruleset(rulesets: list[dict], release_branch: str) -> bool:
+    return _verified_ruleset(
+        rulesets, exact_include="refs/heads/" + release_branch,
+        contexts_required=RELEASE_CHECK_CONTEXTS,
+    )
+
+
 def evaluate(
-    main: dict, release: dict, runs: dict, rulesets: list[dict] | None = None
+    main: dict, release: dict, runs: dict, rulesets: list[dict] | None = None,
+    *, expected_sha: str | None = None, release_branch: str = RELEASE_BRANCH,
 ) -> tuple[bool, list[str], str]:
     errors: list[str] = []
     sha = release.get("commit", {}).get("sha", "")
-    if not isinstance(sha, str) or len(sha) != 40:
+    if not isinstance(sha, str) or not re.fullmatch(r"[0-9a-f]{40}", sha):
         errors.append("Release branch HEAD is unknown")
         sha = ""
+    if expected_sha is not None and sha != expected_sha:
+        errors.append("Release branch HEAD does not match the expected commit")
     if main.get("protected") is not True:
         errors.append("main is NOT branch protected: enforce required reviews and checks")
     if not verified_main_ruleset(rulesets or []):
         errors.append(
-            "No verified active main ruleset enforcing reviews, all required "
-            "job checks, deletion and force-push restrictions"
+            "No verified active default-branch ruleset enforcing one review, "
+            "latest-push approval, stale-review dismissal, resolved conversations, "
+            "zero bypass actors, strict required checks, deletion and force-push restrictions"
         )
+    if release.get("protected") is not True:
+        errors.append("Release branch is NOT branch protected")
+    if not verified_release_ruleset(rulesets or [], release_branch):
+        errors.append("No verified active exact release-branch ruleset")
     if main.get("commit", {}).get("sha") == sha:
         errors.append("Release branch points to main; review the intended candidate")
 
@@ -154,10 +193,17 @@ def main(argv: list[str] | None = None) -> int:
         "--release-branch", default=RELEASE_BRANCH,
         help="Exact GitHub release-candidate branch to verify (default: core release without Study Abroad)",
     )
+    parser.add_argument(
+        "--expected-sha",
+        required=True, help="Full lowercase commit SHA selected for verification",
+    )
     args = parser.parse_args(argv)
+    if args.expected_sha is not None and not re.fullmatch(r"[0-9a-f]{40}", args.expected_sha):
+        parser.error("--expected-sha requires a full lowercase 40-character commit SHA")
+    release_path = "/branches/" + quote(args.release_branch, safe="/")
     try:
         main_data = github_api("/branches/main")
-        release_data = github_api("/branches/" + quote(args.release_branch, safe="/"))
+        release_data = github_api(release_path)
         run_data = github_api(
             "/actions/runs?branch=" + quote(args.release_branch, safe="")
             + "&per_page=100"
@@ -177,18 +223,29 @@ def main(argv: list[str] | None = None) -> int:
             raise ValueError("Invalid ruleset details")
         if not isinstance(main_data, dict) or not isinstance(release_data, dict) or not isinstance(run_data, dict):
             raise ValueError("Invalid GitHub metadata")
-        ok, errors, sha = evaluate(main_data, release_data, run_data, rulesets)
+        ok, errors, sha = evaluate(
+            main_data, release_data, run_data, rulesets, expected_sha=args.expected_sha,
+            release_branch=args.release_branch,
+        )
+        if ok:
+            final_release = github_api(release_path)
+            final_commit = final_release.get("commit") if isinstance(final_release, dict) else None
+            if not isinstance(final_commit, dict) or final_commit.get("sha") != sha:
+                ok = False
+                errors.append("Release branch HEAD changed or became unverifiable during the check")
     except (HTTPError, URLError, OSError, TimeoutError, ValueError, KeyError) as exc:
         ok, errors, sha = False, ["GitHub verification unavailable: " + type(exc).__name__], ""
     report = {
         "repository": REPO,
         "release_branch": args.release_branch,
         "head_sha": sha,
+        "expected_sha": args.expected_sha,
         "automated_gate_passed": ok,
         "production_approved": False,
         "errors": errors,
         "manual_approval_required": [
-            "Owner approval and enforced main branch ruleset",
+            "Owner approval and enforced main and exact release-branch rulesets",
+            "PostgreSQL 18 provider-backed staging acceptance (disposable CI is not Neon acceptance)",
             "Real HTTPS staging with Google, SMTP, LLM and embeddings",
             "DB migrations verified on a restored disposable dataset",
             "Cross-tenant auth/RAG and consent tests with real providers",

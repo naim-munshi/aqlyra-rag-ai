@@ -1,36 +1,34 @@
 # GitHub main branch ruleset - owner setup and verification
 
-Status as checked on 2026-10-27: `main` is not protected and there are no
-active repository rulesets. **This requires a GitHub repository administrator's
-explicit action.** GitHub's connected code integration cannot update Rulesets;
-do not confuse an always-on CI job with enforced branch protection.
+Verified source-merge state (2026-12-09): the active `aqlyra-main-production-gate`
+ruleset targets the default branch, enforces all 11 job checks, deletion and
+non-fast-forward protection, stale-review dismissal, resolved conversations,
+and an empty bypass list. API readback reports zero required approving
+reviews and `require_last_push_approval=false`. These solo-developer source
+merge settings do not meet the independent production-release gate below.
+The connected GitHub code integration exposes read-only Ruleset access; an
+authorized owner must verify and approve any separate ruleset changes.
+Do not confuse an always-on CI job with independent review.
 
-## Owner action - create one enforced ruleset
+## Owner action - tighten the existing ruleset
 
-Open https://github.com/naim-munshi/aqlyra-rag-ai/settings/rules.
-**Fastest:** choose **New ruleset > Import a ruleset** and select
-[the ready-to-import Aqlyra ruleset JSON](aqlyra-main.ruleset.json).
-Review all settings and select **Create**. This imports the 11 job checks,
-requires an independent PR review, and enables force-push/deletion protection.
-If import is unavailable, use **New branch ruleset** and the fields below.
-Do not include an admin bypass; if GitHub rejects any imported field,
-review it explicitly instead of silently downgrading enforcement.
+Open https://github.com/naim-munshi/aqlyra-rag-ai/settings/rules and edit the
+existing active `aqlyra-main-production-gate` ruleset. Do **not** create a
+second overlapping ruleset.
 
-- Ruleset name: `aqlyra-main-production-gate`
-- Enforcement: **Active**, not Evaluate or Disabled.
-- Target: **Default branch (`main`) only**. Do not protect the feature and
-  integration branches by accident.
-- Restrict deletions: on.
-- Block force pushes: on.
-- Require a pull request before merging: on.
-- Required approving reviews: **at least one independent reviewer**.
-  Prefer dismissing stale approvals on new commits.
-- Require status checks to pass: on; require every job below.
-- Expected check source: GitHub Actions, where selectable.
-- Bypass permissions: **none**, unless a documented emergency-only access
-  process is authorized independently.
-- Review the impact of requiring branches to be up-to-date. GitHub may request
-  a fresh CI run when `main` advances.
+Set and save:
+- Enforcement: **Active**; target the default branch (`main`) only.
+- Required approving reviews: **1** (independent of the PR author; verify the saved setting).
+- Require approval of the most recent reviewable push: **on**.
+- Dismiss stale approvals on new commits: **on**.
+- Require all review conversations to be resolved: **on**.
+- Preserve all 11 required GitHub Actions job contexts listed below.
+- Preserve deletion and non-fast-forward restrictions.
+- Bypass permissions: **none**.
+
+Then read the active ruleset back and verify the saved values. If GitHub
+does not permit changing the existing ruleset, stop and use an authorized
+repository administrator; do not work around it by weakening enforcement.
 
 ### All required check names (11)
 
@@ -60,16 +58,18 @@ just to obtain a green badge.
 ## Verify enforcement without changing production
 
 1. Reopen the ruleset; ensure it says **Active** and targets `main`, with
-   the exact 11 required job checks, at least one required review, and both
-   deletion and force-push restrictions.
-2. Inspect the latest core release PR, excluding Study Abroad, and verify required checks are populated
+   the exact 11 required job checks, one required review, latest-push approval,
+   stale-review dismissal, resolved review conversations, an empty bypass list,
+   and both deletion and force-push restrictions.
+2. Inspect the latest release PR, including Study Abroad, and verify required checks are populated
    on its **exact current head SHA**, not on a previous commit.
 3. In the intended release branch checkout, use:
    ```sh
    python3 -m unittest discover -s scripts/ops -p 'test_*.py' -v
-   python3 scripts/ops/release_gate.py --json
+   python3 scripts/ops/release_gate.py --expected-sha "$REVIEWED_COMMIT_SHA" --json
    ```
-   By default the script checks the core release branch. If another
+   Set `REVIEWED_COMMIT_SHA` to the full independently reviewed commit SHA,
+   not a fresh branch lookup. By default the script checks the core release branch. If another
    branch becomes the final candidate, pass
    `--release-branch <exact-branch-name>`; never assume PR #33 is latest.
 4. Expect `production_approved=false` even if the automated release gate
@@ -93,3 +93,13 @@ setup through GitHub Settings or another explicitly authorized admin client.
 
 See [final release acceptance](RELEASE_ACCEPTANCE.md) and
 [staging validation](STAGING.md).
+
+## Exact release-branch ruleset (14 required checks)
+
+Use a separate active ruleset for **one exact reviewed release ref**, `refs/heads/` plus its full branch name, without exclusions or bypass actors. Keep the same independent-review, latest-push, stale-review, conversation-resolution, strict status-check, deletion and non-fast-forward controls. Require the 11 job names above and:
+
+- `PostgreSQL 18 staged tenant RLS acceptance`
+- `Frontend CSRF, XSS and proxy security regression`
+- `Real semantic inference within 512MiB`
+
+All eight required workflows run on every main/release push and PR targeting these branches, including docs-only changes. Confirm the exact checked-out candidate has these workflow definitions before configuring mandatory contexts. A connected repository writer cannot apply these administrator-only rules. Do not change or deploy the currently diverged Render branch to work around a missing check.

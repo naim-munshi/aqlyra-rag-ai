@@ -1,0 +1,131 @@
+name: Live Production Endpoint Smoke
+
+on:
+  push:
+    branches: ["release/**"]
+    paths:
+      - ".github/workflows/semantic-worker-public-ingress.yml"
+      - "backend/app/api/v1/health.py"
+      - "backend/semantic_worker/**"
+      - "backend/app/services/searxng_provider.py"
+      - "frontend/src/app/api/internal/semantic/**"
+  workflow_dispatch:
+
+permissions: {}
+
+jobs:
+  live_endpoint_smoke:
+    name: Public Vercel, Render API, semantic worker and SearXNG probes
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    steps:
+      - name: Probe read-only live endpoints and public auth boundaries
+        shell: bash
+        run: |
+          set -Eeuo pipefail
+          workdir="$RUNNER_TEMP/aqlyra-live-smoke"
+          mkdir -p "$workdir"
+
+          probe_200() {
+            local label="$1"
+            local url="$2"
+            local body="$3"
+            local status
+            status="$(curl --silent --show-error --fail --location \
+              --retry 5 --retry-delay 6 --retry-max-time 90 \
+              --connect-timeout 15 --max-time 120 \
+              --output "$body" --write-out '%{http_code}' "$url")"
+            test "$status" = "200"
+            echo "PASS: $label HTTP $status"
+          }
+
+          check_expected_status() {
+            local label="$1"
+            local expected="$2"
+            local actual="$3"
+            if [[ "$actual" != "$expected" ]]; then
+              echo "::error::$label expected HTTP $expected, got $actual"
+              exit 1
+            fi
+            echo "PASS: $label HTTP $actual"
+          }
+
+          # Public frontend: no credentials and no user data.
+          probe_200 "Vercel homepage" \
+            "https://aqlyra-ai.vercel.app/" "$workdir/frontend.html"
+
+          # Core API liveness and dependency/schema readiness.
+          probe_200 "Core API health" \
+            "https://aqlyra-api-free-launch.onrender.com/api/v1/health" \
+            "$workdir/api-health.json"
+          python3 - "$workdir/api-health.json" <<'PY'
+          import json, sys
+          data = json.load(open(sys.argv[1], encoding="utf-8"))
+          assert data.get("status") == "healthy"
+          assert data.get("service") == "aqlyra-rag-ai"
+          PY
+
+          probe_200 "Core API readiness" \
+            "https://aqlyra-api-free-launch.onrender.com/api/v1/readiness" \
+            "$workdir/api-readiness.json"
+          python3 - "$workdir/api-readiness.json" <<'PY'
+          import json, sys
+          data = json.load(open(sys.argv[1], encoding="utf-8"))
+          checks = data.get("checks", {})
+          assert data.get("status") == "ready"
+          assert checks.get("database") == "ready"
+          assert checks.get("redis") == "ready"
+          print("Readiness: database=ready, redis=ready; storage=" +
+                str(checks.get("storage")) + "; artifact_storage=" +
+                str(checks.get("artifact_storage")))
+          PY
+
+          # Isolated semantic worker readiness and unauthenticated rejection.
+          probe_200 "Semantic worker health" \
+            "https://aqlyra-semantic-worker.onrender.com/health" \
+            "$workdir/semantic-health.json"
+          python3 - "$workdir/semantic-health.json" <<'PY'
+          import json, sys
+          data = json.load(open(sys.argv[1], encoding="utf-8"))
+          assert data.get("status") == "ready"
+          assert data.get("dimension") == 384
+          assert data.get("model") == "bekko-static-multilingual-int8-mrl384-v1"
+          PY
+
+          semantic_status="$(curl --silent --show-error --max-time 90 \
+            --output "$workdir/semantic-unauth.json" --write-out '%{http_code}' \
+            --request POST --header 'Content-Type: application/json' \
+            --data '{"mode":"query","texts":["synthetic unauthenticated smoke probe"]}' \
+            "https://aqlyra-semantic-worker.onrender.com/v1/embed")"
+          check_expected_status "Semantic worker unauthenticated embed" 401 "$semantic_status"
+
+          # SearXNG health is public; search gateway must reject a request
+          # without its service token. No secret is read or transmitted.
+          probe_200 "SearXNG health" \
+            "https://aqlyra-searxng-secure.onrender.com/healthz" \
+            "$workdir/searx-health.json"
+          python3 - "$workdir/searx-health.json" <<'PY'
+          import json, sys
+          data = json.load(open(sys.argv[1], encoding="utf-8"))
+          assert data.get("error") == "ready"
+          PY
+
+          searx_status="$(curl --silent --show-error --max-time 90 \
+            --output "$workdir/searx-unauth.json" --write-out '%{http_code}' \
+            "https://aqlyra-searxng-secure.onrender.com/search?q=aqlyra-live-smoke&format=json")"
+          check_expected_status "SearXNG unauthenticated search" 401 "$searx_status"
+
+          {
+            echo "## Live production endpoint smoke"
+            echo
+            echo "- Vercel homepage: HTTP 200"
+            echo "- Core API health/readiness: HTTP 200"
+            echo "- PostgreSQL readiness: ready"
+            echo "- Redis readiness: ready"
+            echo "- Semantic worker: ready, pinned 384D model"
+            echo "- Semantic unauthenticated embed: HTTP 401"
+            echo "- SearXNG health: HTTP 200"
+            echo "- SearXNG unauthenticated search: HTTP 401"
+            echo
+            echo "Read-only probe only; no authenticated user action, data mutation, deployment or secret access."
+          } >> "$GITHUB_STEP_SUMMARY"

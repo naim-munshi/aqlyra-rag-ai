@@ -1,5 +1,7 @@
 from fastapi.testclient import TestClient
 
+from app.config.settings import settings
+
 
 USER_DATA = {
     "username": "processinguser",
@@ -38,13 +40,17 @@ def create_auth_headers(
 def upload_test_document(
     client: TestClient,
     headers: dict[str, str],
+    *,
+    text: str | None = None,
 ):
-    content = (
-        "# Introduction\n\n"
-        "Aqlyra RAG AI securely processes documents.\n\n"
-        "# Retrieval\n\n"
-        "Relevant evidence is retrieved with citations.\n"
-    ).encode("utf-8")
+    if text is None:
+        text = (
+            "# Introduction\n\n"
+            "Aqlyra RAG AI securely processes documents.\n\n"
+            "# Retrieval\n\n"
+            "Relevant evidence is retrieved with citations.\n"
+        )
+    content = text.encode("utf-8")
 
     return client.post(
         "/api/v1/documents/upload",
@@ -57,6 +63,42 @@ def upload_test_document(
             ),
         },
     )
+
+
+def test_revised_upload_is_auto_queued_and_preserves_previous_version(
+    client: TestClient,
+    monkeypatch,
+) -> None:
+    monkeypatch.setattr(
+        settings,
+        "KNOWLEDGE_AUTO_INDEX_ENABLED",
+        True,
+    )
+    headers = create_auth_headers(client)
+
+    first = upload_test_document(client=client, headers=headers)
+    assert first.status_code == 201
+    first_id = first.json()["id"]
+
+    revised = upload_test_document(
+        client=client,
+        headers=headers,
+        text=(
+            "# Revised Knowledge\n\n"
+            "The revised policy now sets the retention period to 90 days.\n"
+        ),
+    )
+    assert revised.status_code == 201
+    revised_payload = revised.json()
+
+    assert revised_payload["id"] != first_id
+    assert revised_payload["status"] == "queued"
+
+    listing = client.get("/api/v1/documents", headers=headers)
+    assert listing.status_code == 200
+    listed_ids = {item["id"] for item in listing.json()["items"]}
+    assert first_id in listed_ids
+    assert revised_payload["id"] in listed_ids
 
 
 def test_document_can_be_processed(
@@ -159,3 +201,46 @@ def test_ready_document_cannot_be_processed_again(
 
     assert first_process_response.status_code == 200
     assert second_process_response.status_code == 409
+
+
+
+def test_missing_uploaded_original_returns_safe_conflict(
+    client: TestClient, monkeypatch,
+) -> None:
+    """Missing ephemeral originals are a user-fixable 409, not an HTTP 500.
+
+    Simulate the stored file disappearing without deleting any real upload.
+    The endpoint must not expose internal filesystem paths in its response.
+    """
+    import app.services.document_processing_service as processing
+    from app.services.document_processing_service import StoredDocumentNotFoundError
+
+    headers = create_auth_headers(client)
+    uploaded = upload_test_document(client, headers)
+    assert uploaded.status_code == 201
+    document_id = uploaded.json()["id"]
+
+    def lost_original(_path):
+        raise StoredDocumentNotFoundError(
+            "private/internal/uploads/path/missing-document.pdf"
+        )
+
+    monkeypatch.setattr(processing, "_resolve_stored_document_path", lost_original)
+    response = client.post(
+        f"/api/v1/documents/{document_id}/process",
+        headers=headers,
+    )
+    assert response.status_code == 409, response.text
+    assert response.json()["detail"] == (
+        "Original document file is unavailable. Please upload it again."
+    )
+    assert "private/internal" not in response.text
+
+    # Processing records the error; it must never mark a missing file ready.
+    documents = client.get("/api/v1/documents", headers=headers)
+    assert documents.status_code == 200
+    record = next(
+        item for item in documents.json()["items"]
+        if item["id"] == document_id
+    )
+    assert record["status"] == "failed"

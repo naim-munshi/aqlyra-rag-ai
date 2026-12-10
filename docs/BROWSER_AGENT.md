@@ -134,3 +134,7 @@ requires independent SSRF/egress acceptance; no rollout is implied by CI.
 production HTML-only gates. Review the draft PR and CI first; do not
 merge to protected `main`, flip production flags or redeploy Render until
 real-site acceptance and rollback checks are complete.
+
+## Multilingual navigation hardening
+
+The bounded frontier ranks the entire discovery batch before truncation, using English/Banglish terms, Japanese character n-grams, and Bengali tokens. Functional URL query bytes and repeated keys are preserved while tracking keys and fragments are removed. Offline synthetic tests cover a relevant link beyond the first 60 results. This is a navigation-quality improvement, not measured real-model answer accuracy. Limits, DNS pinning, same-host boundary, user approval and default-off production flags are unchanged.

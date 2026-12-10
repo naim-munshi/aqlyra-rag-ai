@@ -186,3 +186,22 @@ def test_article_extraction_prioritizes_content_and_excludes_navigation(monkeypa
     assert "Unrelated header" not in result["text"]
     assert "Account Settings Dashboard" not in result["text"]
     assert result["title"] == "Knowledge Base"
+
+
+@pytest.mark.parametrize("task,label", [
+    ("最新の大学入学要件を調べて", "大学入学要件"),
+    ("ভর্তি যোগ্যতা এবং নথি দেখাও", "ভর্তি যোগ্যতা"),
+    ("admission requirements ber koro", "Admission requirements"),
+])
+def test_multilingual_rank_before_frontier_truncation(task, label):
+    raw = [{"href": f"/menu/{i}", "text": "Other navigation"} for i in range(85)]
+    raw.append({"href": "/target", "text": label})
+    result = agent._merge_link_frontier([], raw, START, HOST, {START}, task=task)
+    assert result[0]["url"] == "https://docs.example.org/target"
+    assert len(result) == agent.MAX_LINK_FRONTIER
+
+
+def test_canonical_preserves_functional_query_bytes_and_repeated_keys():
+    assert agent._canonical_public_url(
+        "https://docs.example.org/guide?q=a%20b&q=a+b&flag&utm_source=x#nav", HOST,
+    ) == "https://docs.example.org/guide?q=a%20b&q=a+b&flag"
