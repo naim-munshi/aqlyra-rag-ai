@@ -40,7 +40,7 @@ The release script verifies that (1) `main` reports protected,
 independent approval, approval of the latest reviewable push, stale-review
 dismissal, resolved review conversations, no bypass actors, all 11 exact job
 check contexts with strict head checks, and non-fast-forward/deletion
-restrictions, (3) the exact release branch reports protected and has an active exact-ref ruleset with the same safeguards plus frontend security and semantic worker checks, and (4) the latest attempts of all eight required workflows
+restrictions, (3) the exact release branch reports protected and has an active exact-ref ruleset with the same safeguards plus PostgreSQL 18 staged tenant RLS acceptance, frontend security and semantic worker checks, and (4) the latest attempts of all eight required workflows
 passed against the **exact** current release branch HEAD. It does
 not deploy or approve production, and always reports
 `production_approved=false`.
@@ -127,4 +127,4 @@ database/upload volumes or silently roll back migrations.
 
 ## December 9 reconciliation
 
-#298 consolidates exact-SHA pinning, the release-rule verification portion of #213 and the semantic-worker release gate from #82. Require an exact, exclusion-free release ruleset instead of approximating GitHub glob matching. PostgreSQL 18 acceptance remains a separate required staging check until an independently validated matrix is available; the current source CI job is PostgreSQL 16. The gate never changes rulesets or authorizes deployment. The other #213 storage implementation and release-workflow coverage must be reviewed separately; this does not justify closing #213.
+#298 consolidates exact-SHA pinning, the release-rule verification portion of #213 and the semantic-worker release gate from #82. Require an exact, exclusion-free release ruleset instead of approximating GitHub glob matching. PostgreSQL 18 disposable acceptance was added by #207 and is required for release protection; real Neon staging acceptance remains separate. The gate never changes rulesets or authorizes deployment. The other #213 storage implementation and release-workflow coverage must be reviewed separately; this does not justify closing #213.
