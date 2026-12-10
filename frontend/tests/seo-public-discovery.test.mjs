@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import test from "node:test";
 
 const source = (path) => readFileSync(
@@ -25,7 +25,8 @@ test("robots supplies the canonical sitemap and does not hide noindex pages", ()
   assert.ok(robots.includes('allow: "/"'));
   assert.ok(!robots.includes('disallow: "/"'));
   assert.ok(!robots.includes('disallow: "/login"'));
-  assert.ok(!robots.includes('disallow: "/study-abroad"'));
+  assert.ok(!/disallow:\s*["']\/study-abroad(?:\/|["'])/i.test(robots));
+  assert.match(robots, /do not blanket-disallow \/login or \/study-abroad/i);
 });
 
 test("private workspaces default to noindex while only public pages opt in", () => {
@@ -55,7 +56,8 @@ test("Aqlyra public product page is real indexable content, no login or fake out
   assert.ok(about.includes("JSON.stringify(structuredData).replace"));
   assert.ok(!about.includes('href="/demo"'));
   assert.ok(about.includes('href="/register"'));
-  assert.ok(about.includes("not admission or visa decisions"));
+  assert.ok(about.includes("Study Abroad planning"));
+  assert.ok(about.includes("planning assistance, not admission or visa decisions"));
   const login = source("src/app/login/page.tsx");
   assert.ok(login.includes('href="/about"'));
   const home = source("src/app/page.tsx");
@@ -200,4 +202,42 @@ test("Aqlyra AI identity is unambiguous and matches visible public copy", () => 
   assert.match(homepage, /document RAG workspace with private knowledge retrieval/);
   assert.doesNotMatch(homepage, /alternateName: \["Aqlyra",/);
   assert.doesNotMatch(about, /alternateName: \["Aqlyra",/);
+});
+
+test("Study Abroad pages and same-origin API proxy remain available and private", () => {
+  const studyPagePath = new URL("../src/app/study-abroad/page.tsx", import.meta.url);
+  const proxyPath = new URL("../src/app/api/study-abroad/[...path]/route.ts", import.meta.url);
+  assert.ok(existsSync(studyPagePath));
+  assert.ok(existsSync(proxyPath));
+
+  const studyPage = source("src/app/study-abroad/page.tsx");
+  assert.match(studyPage, /getAccessToken/);
+  assert.match(studyPage, /redirect\("\/login"\)/);
+  assert.match(studyPage, /<StudyAbroadWorkspace \/>/);
+
+  const proxy = source("src/app/api/study-abroad/[...path]/route.ts");
+  assert.match(proxy, /hasTrustedRequestOrigin/);
+  assert.match(proxy, /private, no-store/);
+  assert.match(proxy, /getAccessToken/);
+
+  assert.ok(source("src/components/marketing/public-home.tsx").includes("Study Abroad research"));
+  assert.ok(source("src/app/about/page.tsx").includes("Study Abroad planning"));
+});
+
+
+test("Aqlyra founder identity is visible and consistently connected to a Person entity", () => {
+  const about = source("src/app/about/page.tsx");
+  const home = source("src/components/marketing/public-home.tsx");
+  for (const page of [about, home]) {
+    assert.match(page, /"@type": "Person"/);
+    assert.ok(page.includes("https://aqlyra-ai.vercel.app/about#founder"));
+    assert.match(page, /name: "Md Naim"/);
+    assert.ok(page.includes("https://github.com/naim-munshi"));
+    assert.ok(page.includes("https://www.linkedin.com/in/md-naim-166111214/"));
+    assert.match(page, /founder and developer of Aqlyra AI/i);
+  }
+  assert.match(about, /Who founded Aqlyra AI\?/);
+  assert.match(about, /Aqlyra AI was founded and is developed by/);
+  assert.match(home, /Aqlyra AI is founded and developed by Md Naim/);
+  assert.match(home, /creator: \{ "@id": "https:\/\/aqlyra-ai\.vercel\.app\/about#founder" \}/);
 });

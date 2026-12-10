@@ -31,7 +31,7 @@ router = APIRouter()
 
 # Production may run either the pre-agent schema or the current additive
 # agent-harness head during a rolling deployment.
-SUPPORTED_PRODUCTION_SCHEMA_HEADS = {"c6d4a91e2f70"}
+SUPPORTED_PRODUCTION_SCHEMA_HEADS = {"a1f8c6d2e904", "f6a9b2c4d8e1", "c6d4a91e2f70"}
 
 
 def _validated_render_revision() -> dict[str, str]:
@@ -87,13 +87,16 @@ def readiness():
                 text("SELECT version_num FROM public.alembic_version")
             ).scalar_one_or_none()
             # Login, email verification and Google login all persist a refresh
-            # session. Older Core/Study Fit revisions are not ready for this
+            # session. Older pre-refresh revisions are not ready for this
             # API even when their other tables and columns are present.
             if version not in SUPPORTED_PRODUCTION_SCHEMA_HEADS:
                 raise RuntimeError("Aqlyra database revision is not current")
+
+            # Study Abroad remains an active feature. Keep readiness aligned
+            # with its owner-scoped tables and program-fit migration columns.
             if version in ("d4ec2f9b7860", "0bd6703bf8a4", "a1f8c6d2e904", "f6a9b2c4d8e1", "c6d4a91e2f70"):
-                check_stage = "schema_full_additive"
-                full_tables_ready = db.execute(
+                check_stage = "schema_study_abroad"
+                study_tables_ready = db.execute(
                     text(
                         "SELECT "
                         "to_regclass('public.study_cases') IS NOT NULL "
@@ -102,12 +105,12 @@ def readiness():
                         "AND to_regclass('public.study_universities') IS NOT NULL"
                     )
                 ).scalar_one()
-                if not full_tables_ready:
-                    raise RuntimeError("Aqlyra additive schema tables are unavailable")
+                if not study_tables_ready:
+                    raise RuntimeError("Aqlyra Study Abroad schema is unavailable")
 
             if version in ("0bd6703bf8a4", "a1f8c6d2e904", "f6a9b2c4d8e1", "c6d4a91e2f70"):
                 check_stage = "schema_study_fit"
-                fit_columns_ready = db.execute(
+                study_fit_columns_ready = db.execute(
                     text(
                         "SELECT "
                         "EXISTS (SELECT 1 FROM information_schema.columns "
@@ -120,9 +123,8 @@ def readiness():
                         "AND column_name = 'requirements')"
                     )
                 ).scalar_one()
-                if not fit_columns_ready:
-                    raise RuntimeError("Aqlyra study fit schema is unavailable")
-
+                if not study_fit_columns_ready:
+                    raise RuntimeError("Aqlyra Study Abroad fit schema is unavailable")
             if version in ("f6a9b2c4d8e1", "c6d4a91e2f70"):
                 check_stage = "schema_agent_harness"
                 agent_harness_tables_ready = db.execute(
@@ -187,6 +189,22 @@ def readiness():
             ).scalar_one()
             if not core_schema_ready:
                 raise RuntimeError("Aqlyra core schema/pgvector is unavailable")
+
+        if settings.TENANT_RLS_ENABLED:
+            check_stage = "tenant_rls_policy"
+            # Exact table set, role and absence of extra permissive policies.
+            active = db.execute(text(
+                "SELECT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'aqlyra_tenant_runtime' "
+                "AND NOT rolbypassrls AND NOT rolsuper AND NOT rolcanlogin) "
+                "AND (SELECT count(*) FROM pg_policies WHERE schemaname = 'public' "
+                "AND policyname = 'aqlyra_tenant_scope' AND tablename IN ('users', 'documents', 'conversations', 'projects', 'memories', 'cloud_upload_intents', 'study_cases', 'document_units', 'document_chunks', 'embedding_records', 'memory_embeddings', 'messages', 'conversation_documents', 'message_attachments', 'study_case_documents', 'study_research_reports', 'study_universities', 'agent_runs', 'agent_steps', 'agent_daily_usage')) = 20 "
+                "AND (SELECT count(*) FROM pg_policies WHERE schemaname = 'public' "
+                "AND tablename IN ('users', 'documents', 'conversations', 'projects', 'memories', 'cloud_upload_intents', 'study_cases', 'document_units', 'document_chunks', 'embedding_records', 'memory_embeddings', 'messages', 'conversation_documents', 'message_attachments', 'study_case_documents', 'study_research_reports', 'study_universities', 'agent_runs', 'agent_steps', 'agent_daily_usage')) = 20 "
+                "AND (SELECT count(*) FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace "
+                "WHERE n.nspname = 'public' AND c.relrowsecurity AND c.relname IN ('users', 'documents', 'conversations', 'projects', 'memories', 'cloud_upload_intents', 'study_cases', 'document_units', 'document_chunks', 'embedding_records', 'memory_embeddings', 'messages', 'conversation_documents', 'message_attachments', 'study_case_documents', 'study_research_reports', 'study_universities', 'agent_runs', 'agent_steps', 'agent_daily_usage')) = 20"
+            )).scalar_one()
+            if not active:
+                raise RuntimeError("Staged tenant RLS prerequisites are not installed")
 
         # A writable ephemeral Render disk is NOT proof of file durability.
         # Do not report private uploads as ready when production refuses them.
@@ -263,11 +281,9 @@ def readiness():
             "storage": upload_storage_status,
             # "configured" is not real-provider acceptance or a successful
             # cloud object write: it only describes the selected code path.
-            # Core deliberately has no remote artifact/cloud-upload settings.
+            # Configuration does not establish real-provider or restore acceptance.
             "artifact_storage": (
-                "private_remote_configured_unverified"
-                if settings.ARTIFACT_REMOTE_STORAGE_ENABLED
-                and settings.PRIVATE_OBJECT_STORAGE_ENABLED
+                "private_remote_configured" if settings.ARTIFACT_REMOTE_STORAGE_ENABLED
                 else "ready" if local_writes_permitted()
                 else "ephemeral_test_only" if artifact_writes_permitted()
                 else "writes_disabled"

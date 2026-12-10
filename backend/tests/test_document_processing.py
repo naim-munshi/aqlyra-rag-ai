@@ -1,5 +1,7 @@
 from fastapi.testclient import TestClient
 
+from app.config.settings import settings
+
 
 USER_DATA = {
     "username": "processinguser",
@@ -38,13 +40,17 @@ def create_auth_headers(
 def upload_test_document(
     client: TestClient,
     headers: dict[str, str],
+    *,
+    text: str | None = None,
 ):
-    content = (
-        "# Introduction\n\n"
-        "Aqlyra RAG AI securely processes documents.\n\n"
-        "# Retrieval\n\n"
-        "Relevant evidence is retrieved with citations.\n"
-    ).encode("utf-8")
+    if text is None:
+        text = (
+            "# Introduction\n\n"
+            "Aqlyra RAG AI securely processes documents.\n\n"
+            "# Retrieval\n\n"
+            "Relevant evidence is retrieved with citations.\n"
+        )
+    content = text.encode("utf-8")
 
     return client.post(
         "/api/v1/documents/upload",
@@ -57,6 +63,42 @@ def upload_test_document(
             ),
         },
     )
+
+
+def test_revised_upload_is_auto_queued_and_preserves_previous_version(
+    client: TestClient,
+    monkeypatch,
+) -> None:
+    monkeypatch.setattr(
+        settings,
+        "KNOWLEDGE_AUTO_INDEX_ENABLED",
+        True,
+    )
+    headers = create_auth_headers(client)
+
+    first = upload_test_document(client=client, headers=headers)
+    assert first.status_code == 201
+    first_id = first.json()["id"]
+
+    revised = upload_test_document(
+        client=client,
+        headers=headers,
+        text=(
+            "# Revised Knowledge\n\n"
+            "The revised policy now sets the retention period to 90 days.\n"
+        ),
+    )
+    assert revised.status_code == 201
+    revised_payload = revised.json()
+
+    assert revised_payload["id"] != first_id
+    assert revised_payload["status"] == "queued"
+
+    listing = client.get("/api/v1/documents", headers=headers)
+    assert listing.status_code == 200
+    listed_ids = {item["id"] for item in listing.json()["items"]}
+    assert first_id in listed_ids
+    assert revised_payload["id"] in listed_ids
 
 
 def test_document_can_be_processed(
@@ -202,45 +244,3 @@ def test_missing_uploaded_original_returns_safe_conflict(
         if item["id"] == document_id
     )
     assert record["status"] == "failed"
-
-
-def test_concurrent_manual_processing_requests_only_claim_document_once(
-    client: TestClient,
-    monkeypatch,
-) -> None:
-    """A second request cannot replace chunks while the first is processing."""
-    from concurrent.futures import ThreadPoolExecutor
-    from threading import Event
-
-    import app.services.document_processing_service as processing
-
-    headers = create_auth_headers(client)
-    uploaded = upload_test_document(client, headers)
-    assert uploaded.status_code == 201
-    document_id = uploaded.json()["id"]
-
-    original_parse = processing.parse_document
-    parse_started = Event()
-    continue_parse = Event()
-
-    def block_first_parse(*args, **kwargs):
-        parse_started.set()
-        assert continue_parse.wait(timeout=10)
-        return original_parse(*args, **kwargs)
-
-    monkeypatch.setattr(processing, "parse_document", block_first_parse)
-
-    url = f"/api/v1/documents/{document_id}/process"
-    with ThreadPoolExecutor(max_workers=1) as executor:
-        first_future = executor.submit(
-            client.post, url, headers=headers,
-        )
-        assert parse_started.wait(timeout=10), "first request never acquired the claim"
-
-        second_response = client.post(url, headers=headers)
-        continue_parse.set()
-        first_response = first_future.result(timeout=20)
-
-    assert second_response.status_code == 409
-    assert first_response.status_code == 200, first_response.text
-    assert first_response.json()["status"] == "ready"

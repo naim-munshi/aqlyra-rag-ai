@@ -2,13 +2,9 @@ name: Documentation Consistency
 
 on:
   push:
-    branches: [main, "release/**"]
-    paths:
-      - "**/*.md"
-      - "scripts/ops/check_markdown_docs.py"
-      - ".github/workflows/documentation.yml"
+    branches: [main]
   pull_request:
-    branches: [main, "release/**"]
+    branches: [main]
   workflow_dispatch:
 
 permissions:

@@ -9,6 +9,13 @@ const WARMUP_HEADERS = {
   "Retry-After": "10",
 };
 
+// Publish only platform commit identifiers. Health remains backward compatible:
+// an old backend with no revision is ready if its dependency contract is ready,
+// but the separate release synchronization gate must reject missing metadata.
+function validGitSha(value: unknown): value is string {
+ return typeof value === "string" && /^[0-9a-f]{40}$/.test(value);
+}
+
 export async function GET() {
   const configuredBaseUrl =
     process.env.BACKEND_API_URL?.trim();
@@ -45,6 +52,7 @@ export async function GET() {
       {
         method: "GET",
         cache: "no-store",
+        redirect: "error",
         signal: controller.signal,
       },
     );
@@ -66,7 +74,9 @@ export async function GET() {
         requestId;
     }
 
-    if (!response.ok) {
+    // A platform warm-up page or a JSON error can still return HTTP 200.
+    const payload = response.ok ? await response.json().catch(() => null) : null;
+    if (response.status !== 200 || payload?.status !== "ready") {
       return Response.json(
         {
           status: "unavailable",
@@ -78,9 +88,13 @@ export async function GET() {
       );
     }
 
+    const frontendSha = process.env.VERCEL_GIT_COMMIT_SHA;
+    const backendSha = payload.deployment_git_sha;
     return Response.json(
       {
         status: "ready",
+        ...(validGitSha(frontendSha) ? { frontend_git_sha: frontendSha } : {}),
+        ...(validGitSha(backendSha) ? { backend_git_sha: backendSha } : {}),
       },
       {
         status: 200,

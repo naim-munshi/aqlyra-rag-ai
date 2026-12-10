@@ -7,7 +7,7 @@ from app.config.settings import settings
 from app.core.rate_limit import limit_rag_request
 from app.database.connection import get_db
 from app.embeddings import EmbeddingError
-from app.llms import LLMProviderRequestError
+from app.llms import LLMProviderRateLimitError, LLMProviderRequestError
 from app.models.agent_trace import AgentRun, AgentStep
 from app.models.user import User
 from app.schemas.agent_harness import (
@@ -17,7 +17,7 @@ from app.schemas.agent_harness import (
 )
 from app.schemas.rag import RAGCitationResponse, RAGUsageResponse
 from app.services.agent_harness_service import (
-    AgentBudgetExceeded, AgentBudgetUnavailable, AgentInputRejected,
+    AgentBudgetExceeded, AgentBudgetUnavailable, AgentInputRejected, AgentRunDeadlineExceeded,
     get_agent_run, list_agent_daily_usage, list_agent_runs, redact_pii, run_research_agent,
 )
 
@@ -85,6 +85,17 @@ def research(
         raise HTTPException(status_code=429, detail=str(exc)) from exc
     except AgentBudgetUnavailable as exc:
         raise HTTPException(status_code=503, detail=str(exc)) from exc
+    except AgentRunDeadlineExceeded as exc:
+        raise HTTPException(status_code=504, detail="Knowledge research ran out of time.", headers=PRIVATE_HEADERS) from exc
+    except LLMProviderRateLimitError as exc:
+        headers = dict(PRIVATE_HEADERS)
+        if exc.retry_after_seconds is not None:
+            headers["Retry-After"] = str(exc.retry_after_seconds)
+        raise HTTPException(
+            status_code=429,
+            detail="AI provider rate limit reached. Try again after the cooldown.",
+            headers=headers,
+        ) from exc
     except (EmbeddingError, LLMProviderRequestError) as exc:
         raise HTTPException(status_code=503, detail="Knowledge research provider is unavailable.") from exc
     except Exception as exc:

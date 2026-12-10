@@ -22,16 +22,47 @@ depends_on = None
 
 
 _TABLE = "refresh_sessions"
-_EXPECTED_COLUMNS = {
-    "session_id",
-    "generation",
-    "user_id",
-    "jti_hash",
-    "issued_at",
-    "expires_at",
-    "consumed_at",
-    "revoked_at",
+_EXPECTED_COLUMN_CONTRACT = {
+    "session_id": (sa.String(length=36), False),
+    "generation": (sa.Integer(), False),
+    "user_id": (sa.String(), False),
+    "jti_hash": (sa.String(length=64), False),
+    "issued_at": (sa.DateTime(timezone=False), False),
+    "expires_at": (sa.DateTime(timezone=False), False),
+    "consumed_at": (sa.DateTime(timezone=False), True),
+    "revoked_at": (sa.DateTime(timezone=False), True),
 }
+
+
+def _validate_column_contract(bind, inspector) -> None:
+    columns = {
+        column["name"]: column
+        for column in inspector.get_columns(_TABLE)
+    }
+    missing = set(_EXPECTED_COLUMN_CONTRACT) - set(columns)
+    if missing:
+        raise RuntimeError(
+            "Existing refresh_sessions table is incomplete; "
+            f"missing columns: {', '.join(sorted(missing))}"
+        )
+
+    for name, (expected_type, expected_nullable) in _EXPECTED_COLUMN_CONTRACT.items():
+        column = columns[name]
+        expected_sql_type = str(
+            expected_type.compile(dialect=bind.dialect)
+        ).upper()
+        actual_sql_type = str(
+            column["type"].compile(dialect=bind.dialect)
+        ).upper()
+        if (
+            actual_sql_type != expected_sql_type
+            or bool(column["nullable"]) != expected_nullable
+            or column.get("default") is not None
+        ):
+            raise RuntimeError(
+                f"Existing refresh_sessions column {name} is incompatible "
+                f"(type={actual_sql_type}, nullable={column['nullable']})"
+            )
 
 
 def _create_table() -> None:
@@ -60,14 +91,7 @@ def upgrade() -> None:
     if not inspector.has_table(_TABLE):
         _create_table()
         inspector = sa.inspect(bind)
-    else:
-        columns = {column["name"] for column in inspector.get_columns(_TABLE)}
-        missing = _EXPECTED_COLUMNS - columns
-        if missing:
-            raise RuntimeError(
-                "Existing refresh_sessions table is incomplete; "
-                f"missing columns: {', '.join(sorted(missing))}"
-            )
+    _validate_column_contract(bind, inspector)
 
     primary_key = inspector.get_pk_constraint(_TABLE).get("constrained_columns") or []
     if primary_key != ["session_id", "generation"]:
@@ -85,6 +109,7 @@ def upgrade() -> None:
         item.get("constrained_columns") == ["user_id"]
         and item.get("referred_table") == "users"
         and item.get("referred_columns") == ["id"]
+        and (item.get("options") or {}).get("ondelete") == "CASCADE"
         for item in foreign_keys
     ):
         raise RuntimeError("Existing refresh_sessions user ownership FK is missing")

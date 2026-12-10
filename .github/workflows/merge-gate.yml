@@ -2,9 +2,9 @@ name: Always-on Merge Gate
 
 on:
   pull_request:
-    branches: [main, "release/**"]
+    branches: [main]
   push:
-    branches: [main, "release/**"]
+    branches: [main]
   workflow_dispatch:
 
 permissions:

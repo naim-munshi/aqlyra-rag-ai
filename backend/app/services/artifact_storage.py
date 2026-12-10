@@ -72,7 +72,7 @@ def _artifact_lock(folder: Path):
 
 
 def _remote_call(action: str, **kwargs):
-    """An explicit opt-in, never a fallback to a less durable or public store."""
+    """Explicit opt-in: a remote failure never falls back to local storage."""
     from app.services import artifact_remote_storage as remote
     try:
         return getattr(remote, action)(**kwargs)

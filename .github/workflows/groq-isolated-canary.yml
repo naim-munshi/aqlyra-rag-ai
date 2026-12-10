@@ -9,13 +9,6 @@ on:
       - "scripts/ops/groq_staging_canary.py"
       - "scripts/ops/test_groq_staging_canary.py"
       - ".github/workflows/groq-isolated-canary.yml"
-  push:
-    branches:
-      - release/core-without-study-abroad-20261027
-    paths:
-      - "scripts/ops/groq_staging_canary.py"
-      - "scripts/ops/test_groq_staging_canary.py"
-      - ".github/workflows/groq-isolated-canary.yml"
   workflow_dispatch:
 
 permissions:

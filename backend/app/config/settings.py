@@ -87,6 +87,8 @@ class Settings(BaseSettings):
 
     # Database
     DATABASE_URL: str
+    # Staging experiment only. Production requires separate runtime/auth/worker roles.
+    TENANT_RLS_ENABLED: bool = False
     DATABASE_POOL_SIZE: int = Field(default=5, ge=1, le=32)
     DATABASE_MAX_OVERFLOW: int = Field(default=10, ge=0, le=32)
     DATABASE_POOL_TIMEOUT_SECONDS: float = Field(default=30, gt=0, le=60)
@@ -178,6 +180,16 @@ class Settings(BaseSettings):
     # Provider credentials
     OPENAI_API_KEY: str = ""
     GROQ_API_KEY: str = ""
+    # Guest inference is isolated from the authenticated provider's key.
+    GUEST_CHAT_ENABLED: bool = False
+    GUEST_PROXY_SECRET: str = ""
+    GUEST_GROQ_API_KEY: str = ""
+    GUEST_GROQ_MODEL: str = ""
+    # Private-context inference requires explicit operator approval; off by default.
+    CLOUDFLARE_LLM_FALLBACK_ENABLED: bool = False
+    CLOUDFLARE_SYNTHETIC_PROBE_ON_STARTUP: bool = False
+    CLOUDFLARE_ACCOUNT_ID: str = ""
+    CLOUDFLARE_AI_API_TOKEN: str = ""
     CONVERSE_VISION_MODEL: str = (
         "qwen/qwen3.8-27b"
     )
@@ -200,7 +212,9 @@ class Settings(BaseSettings):
     # Knowledge research-agent harness stays off until per-model prices and
     # a daily spend limit are explicitly configured in the deployment.
     AGENT_HARNESS_ENABLED: bool = False
-    # Empty means deny all users; never silently widen a production canary.
+    AGENT_STRICT_GENERATION_BUDGET_ENABLED: bool = False
+    AGENT_MULTI_QUERY_FUSION_ENABLED: bool = False
+    # Empty by default: only explicitly approved canary users may run or inspect Agent Harness traces.
     AGENT_HARNESS_ALLOWED_USER_IDS: str = ""
     AGENT_DAILY_BUDGET_USD: float = Field(default=0.25, gt=0, le=100)
     AGENT_INPUT_PRICE_PER_1M_USD: float | None = Field(default=None, ge=0, le=1000)
@@ -209,11 +223,13 @@ class Settings(BaseSettings):
     AGENT_MAX_OUTPUT_TOKENS: int = Field(default=2_000, ge=100, le=20_000)
     AGENT_MAX_STEPS: int = Field(default=7, ge=5, le=7)
     AGENT_MAX_RETRIEVALS: int = Field(default=3, ge=1, le=3)
+    AGENT_RUN_DEADLINE_SECONDS: float | None = Field(default=None, gt=0, le=300)
     # Public research is never allowed to exhaust chat latency through
     # automatic provider retries. Override explicitly only after staging.
     WEB_RESEARCH_LLM_MAX_RETRIES: int = Field(default=0, ge=0, le=2)
     WEB_RESEARCH_LLM_TIMEOUT_SECONDS: float = Field(default=20.0, ge=3, le=60)
     # Optional bounded second model only for public web synthesis on 429.
+    WEB_RESEARCH_CLOUDFLARE_FALLBACK_ENABLED: bool = False
     WEB_RESEARCH_GROQ_FALLBACK_ENABLED: bool = False
     WEB_RESEARCH_GROQ_FALLBACK_MODEL: str = "openai/gpt-oss-20b"
     # Temporary one-shot operator-only E2E check; OFF after validation.
@@ -307,6 +323,9 @@ class Settings(BaseSettings):
     # Default OFF until production read-only coverage and CI acceptance.
     KNOWLEDGE_SKIP_DENSE_WHEN_UNINDEXED_ENABLED: bool = False
     KNOWLEDGE_INDEX_POLL_SECONDS: int = Field(default=8, ge=2, le=120)
+    # Default off until low-CPU deployment has passed synthetic OCR recovery.
+    KNOWLEDGE_IMAGE_OCR_RECOVERY_ENABLED: bool = False
+    KNOWLEDGE_IMAGE_OCR_RECOVERY_TIMEOUT_SECONDS: int = Field(default=90, ge=30, le=120)
     KNOWLEDGE_PDF_OCR_ENABLED: bool = False
     KNOWLEDGE_PDF_OCR_MAX_PAGES: int = Field(default=20, ge=1, le=50)
     KNOWLEDGE_PDF_OCR_PAGE_TIMEOUT_SECONDS: int = Field(default=15, ge=5, le=45)
@@ -345,6 +364,7 @@ class Settings(BaseSettings):
     PRIVATE_OBJECT_STORAGE_ENABLED: bool = False
     ARTIFACT_REMOTE_STORAGE_ENABLED: bool = False
     ARTIFACT_METADATA_HMAC_KEY: str = ""
+    ARTIFACT_STORAGE_CANARY_ON_STARTUP: bool = False
     # Keep browser direct-upload API off until staging security acceptance.
     CLOUD_UPLOAD_PUBLIC_ENABLED: bool = False
     # Small authenticated browser-proxy uploads; no S3 browser CORS needed.
@@ -607,6 +627,9 @@ class Settings(BaseSettings):
     def validate_provider_configuration(
         self,
     ) -> Self:
+        if self.TENANT_RLS_ENABLED and self.APP_ENV.strip().lower() == "production":
+            raise ValueError("Tenant RLS is staged only; production activation is blocked")
+
         # Only disposable local SMTP sinks may use plain SMTP.
         # Production always requires an encrypted SMTP transport.
         if (
@@ -634,6 +657,23 @@ class Settings(BaseSettings):
                 "EMBEDDING_MODEL "
                 "cannot be empty"
             )
+
+        if (
+            self.WEB_RESEARCH_CLOUDFLARE_FALLBACK_ENABLED
+            and not self.CLOUDFLARE_LLM_FALLBACK_ENABLED
+        ):
+            raise ValueError("Web Research Cloudflare fallback requires Cloudflare to be configured")
+
+        if self.CLOUDFLARE_LLM_FALLBACK_ENABLED:
+            if (
+                self.LLM_PROVIDER != "groq"
+                or self.LLM_MODEL != "openai/gpt-oss-20b"
+                or not re.fullmatch(r"[0-9a-fA-F]{32}", self.CLOUDFLARE_ACCOUNT_ID)
+                or not self.CLOUDFLARE_AI_API_TOKEN.strip()
+            ):
+                raise ValueError(
+                    "Cloudflare fallback requires Groq GPT-OSS 20B, a valid account ID and API token"
+                )
 
         if not self.LLM_MODEL.strip():
             raise ValueError(
@@ -865,6 +905,8 @@ class Settings(BaseSettings):
             raise ValueError("Remote artifacts require private object storage")
         if self.ARTIFACT_REMOTE_STORAGE_ENABLED and len(self.ARTIFACT_METADATA_HMAC_KEY.strip()) < 32:
             raise ValueError("Remote artifacts require a stable metadata signing key")
+        if self.ARTIFACT_REMOTE_STORAGE_ENABLED and self.EPHEMERAL_ARTIFACT_TEST_MODE_ENABLED:
+            raise ValueError("Remote artifacts and ephemeral artifact test mode are mutually exclusive")
         if (self.CLOUD_UPLOAD_PUBLIC_ENABLED or self.CLOUD_UPLOAD_PROXY_ENABLED) and not self.PRIVATE_OBJECT_STORAGE_ENABLED:
             raise ValueError("Cloud upload requires private object storage")
         return self

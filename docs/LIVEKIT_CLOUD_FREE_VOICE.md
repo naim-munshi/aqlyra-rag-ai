@@ -1,6 +1,6 @@
 # Aqlyra Voice — LiveKit Cloud Build ($0) deployment
 
-**Status (2026-11-12): prepared and CI-testable, NOT live-deployed.** The old Railway trial expired and the Railway voice worker has no active deployment. This guide preserves Aqlyra's existing FastAPI / Next.js / Neon / Groq / LiveKit architecture. No user data, databases, or production API secrets are modified by this guide.
+**Status (2026-11-12 snapshot): prepared and CI-testable, NOT live-deployed.** The old Railway trial expired and the Railway voice worker has no active deployment. This guide preserves Aqlyra's existing FastAPI / Next.js / Neon / Groq / LiveKit architecture. It is an operator reference only: do not run `create` or `deploy` until the owner separately authorizes the operation and an isolated, synthetic-data staging target is ready. Never connect this worker to the production Neon database or copy production application/provider secrets into it. The provider quotas below are a dated snapshot; re-check the official plan before any operation.
 
 ## Why this hosting option?
 
@@ -16,16 +16,16 @@ Sources (always re-check before deployment):
 
 ## Account-owner action required
 
-The existing LiveKit Cloud project must be authenticated by its owner. No LiveKit Cloud account/CLI login has been authorized in this assistant session, so no live agent has been created. **Never paste tokens, API secrets, SSH keys, or database URLs into ChatGPT or a GitHub issue.** Only the account owner should select a project and set up secrets.
+Any LiveKit Cloud project must be selected and authenticated by its owner. No LiveKit Cloud account/CLI login has been authorized in this assistant session, so no live agent has been created. For a future canary, use a dedicated project or deployment identity isolated from production and synthetic accounts/documents only. Do not point the worker at the existing production Neon database, production Redis, or real-user storage. **Never paste tokens, API secrets, SSH keys, or database URLs into ChatGPT or a GitHub issue.** Only the account owner should select a project and set up secrets.
 
 1. Sign in to [LiveKit Cloud](https://cloud.livekit.io/) and verify the project uses **Build / $0**.
 2. Install the official [LiveKit CLI](https://docs.livekit.io/reference/developer-tools/livekit-cli/). On macOS with Homebrew, run `brew install livekit-cli`; then verify that the binary is on PATH with `command -v lk` and `lk --help`. The earlier `zsh: command not found: lk` error means the CLI is not installed or is not on PATH.
 3. Run `lk cloud auth`; this opens a browser so the owner can authorize the LiveKit Cloud project.
-4. Run `lk project list` and `lk project set-default "<the EXISTING Aqlyra LiveKit project>"`. Reuse the same project that your production backend's `LIVEKIT_URL` points to. If you choose a new project, first update production backend LiveKit configuration in a controlled separate operation.
+4. Run `lk project list` and select a **staging-only** project. Do not reuse the project referenced by production `LIVEKIT_URL` for this canary. If the provider plan cannot isolate a staging project/agent from production identities and data, stop; do not substitute production credentials.
 
 ## Prepare private runtime settings (never commit)
 
-Create a **private** file outside the repository, for example `~/.config/aqlyra/voice.env`, with values copied securely from the existing valid production environment.
+Create a **private** file outside the repository, for example `~/.config/aqlyra/voice.env`, populated only with staging-specific credentials: a staging `SECRET_KEY`, isolated staging `DATABASE_URL`, staging Redis, and a dedicated low-quota staging model key. Use synthetic test accounts and documents only. `APP_ENV=production` may be retained to exercise production security defaults, but the database/storage/provider endpoints must all be isolated staging resources. Never copy the production database URL or production secrets.
 
 ```dotenv
 APP_ENV=production
@@ -41,7 +41,7 @@ VOICE_TTS_DEFAULT_LANGUAGE=en
 # required by the existing backend (keep identical to the verified environment).
 ```
 
-**Important:** This snippet is a template, not usable credentials. The worker reads the same user conversations from the existing Neon database; connecting it to a different empty database breaks voice persistence and document access. Verify the cloud egress path, database SSL requirements, and service access. Use only the necessary privileges. The LiveKit Cloud secret store injects `LIVEKIT_URL`, `LIVEKIT_API_KEY`, `LIVEKIT_API_SECRET` automatically: **do not set them in voice.env**.
+**Important:** This snippet is a template, not usable credentials. The worker reads conversations and Knowledge data from the database URL supplied to it, so it must point to the isolated staging database containing only synthetic test data. Verify the cloud egress path, database SSL requirements, and service access; use a dedicated least-privilege database role and staging storage. The LiveKit Cloud secret store injects `LIVEKIT_URL`, `LIVEKIT_API_KEY`, `LIVEKIT_API_SECRET` automatically: **do not set them in voice.env**.
 
 ```bash
 chmod 600 ~/.config/aqlyra/voice.env
@@ -68,16 +68,16 @@ bash scripts/ops/deploy-livekit-cloud-free-voice.sh status
 lk agent logs
 ```
 
-The agent ID and LiveKit project reference are saved **locally** in `~/.config/aqlyra/livekit-voice.toml` (not in GitHub). The script does not ingest or upload `voice.env` as Docker build context; the LiveKit CLI sends it to the provider's encrypted runtime secrets store. On the free Build plan, create only the normal production agent: **non-production deployments are not included**.
+The agent ID and LiveKit project reference are saved **locally** in `~/.config/aqlyra/livekit-voice.toml` (not in GitHub). The script does not ingest or upload `voice.env` as Docker build context; the LiveKit CLI sends it to the provider's encrypted runtime secrets store. The provider may label the sole free deployment as a production agent; that label does not authorize access to Aqlyra production data. Deploy only an isolated canary with synthetic staging data and only after explicit owner approval. If the free plan cannot provide the required environment/data isolation, do not deploy.
 
-## Production acceptance checklist
+## Staging acceptance checklist (not a production go-live authorization)
 
-1. `lk agent status` shows a deployed agent whose dispatch name is `aqlyra-voice`, and its LiveKit project matches the FastAPI backend's project.
+1. `lk agent status` shows a deployed canary whose dispatch name is `aqlyra-voice`, and its LiveKit project matches the **staging** FastAPI environment.
 2. An authenticated voice session joins a room. **Do not mistake an established WebRTC room for a connected AI agent.**
 3. Validate speech transcription, reply, and TTS playback with a real browser microphone in Bangla, Japanese, English, and code-switching.
 4. Verify speaking over the assistant interrupts correctly; document what is supported and what is still limited.
-5. Test document-grounded voice without leaking private content across accounts; verify conversation persistence in the original database.
-6. Test cold-start behavior and a second simultaneous real user; check LiveKit metrics, session limits, and Groq rate-limit errors.
+5. Test document-grounded voice using synthetic staging documents and two staging accounts; verify conversation persistence only in the isolated staging database.
+6. Test cold-start behavior and a second synthetic staging account; check LiveKit metrics, session limits, and staging-provider rate-limit errors.
 7. Monitor the Free Build inference/session quota in the LiveKit dashboard. After the monthly cap is exhausted, surface a clear unavailable notice; do not auto-upgrade.
 
 ## Why not Render, Koyeb, or Oracle right now?

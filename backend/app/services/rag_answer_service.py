@@ -7,6 +7,7 @@ from app.rag.answer_types import INSUFFICIENT_EVIDENCE_SENTINEL
 from sqlalchemy.orm import Session
 
 from app.config.settings import settings
+from app.llms.cloudflare_fallback import with_cloudflare_fallback
 from app.llms import (
     LLMProvider,
     create_configured_llm_provider,
@@ -317,7 +318,7 @@ def answer_question(
 
     active_provider = (
         provider
-        or create_configured_llm_provider()
+        or with_cloudflare_fallback(create_configured_llm_provider())
     )
 
     retrieval_started = time.perf_counter()
@@ -336,8 +337,9 @@ def answer_question(
             query_rewriter=query_rewriter,
         )
     else:
-        # Agent retrieval is already owner-scoped and bounded. Reuse it so
-        # synthesis does not silently perform a second, unrelated search.
+        # Agent retrieval is already owner-scoped and bounded. Reuse those
+        # hits so the final synthesis does not silently perform a second,
+        # unrelated search or bypass the agent's tool trace.
         hits = list(precomputed_hits)
 
     retrieval_ms = (time.perf_counter() - retrieval_started) * 1000

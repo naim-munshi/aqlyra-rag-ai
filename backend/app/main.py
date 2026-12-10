@@ -76,6 +76,14 @@ async def root():
 
 @app.on_event("startup")
 def start_knowledge_index_worker() -> None:
+    if settings.CLOUDFLARE_SYNTHETIC_PROBE_ON_STARTUP:
+        from threading import Thread
+        from app.services.cloudflare_live_probe import run_cloudflare_live_probe
+        Thread(
+            target=run_cloudflare_live_probe,
+            name="aqlyra-cloudflare-synthetic-probe",
+            daemon=True,
+        ).start()
     # One-shot synthetic Neon S3 durability probe. The flag is temporary and
     # defaults OFF; the probe writes/reads/deletes only a fresh ops/ object.
     probe_enabled = os.getenv(
@@ -196,6 +204,13 @@ def start_knowledge_index_worker() -> None:
             target=run_browser_html_canary,
             name="aqlyra-browser-html-canary",
             daemon=True,
+        ).start()
+    if settings.ARTIFACT_STORAGE_CANARY_ON_STARTUP:
+        from threading import Thread
+        from app.services.artifact_storage_canary import run_artifact_storage_canary
+        Thread(
+            target=run_artifact_storage_canary,
+            name="aqlyra-artifact-storage-canary", daemon=True,
         ).start()
     if settings.WEB_KEYLESS_CANARY_ON_STARTUP:
         from threading import Thread

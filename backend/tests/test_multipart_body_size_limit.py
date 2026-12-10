@@ -89,3 +89,49 @@ def test_non_upload_routes_keep_existing_request_handling():
         path="/api/v1/other",
     )
     assert _status(responses) == 200
+
+def test_fastapi_multipart_parser_returns_413_for_chunked_overflow():
+    from fastapi import FastAPI, File, UploadFile
+    from fastapi.testclient import TestClient
+
+    app = FastAPI()
+    called = []
+
+    @app.post("/api/v1/documents/upload")
+    async def upload(file: UploadFile = File(...)):
+        called.append(True)
+        return {"size": len(await file.read())}
+
+    app.add_middleware(
+        MultipartBodyLimitMiddleware,
+        max_body_bytes=256,
+        upload_path="/api/v1/documents/upload",
+    )
+    boundary = "aqlyra-test"
+    prefix = (
+        "--" + boundary + "\r\n"
+        'Content-Disposition: form-data; name="file"; filename="test.txt"\r\n'
+        "Content-Type: text/plain\r\n\r\n"
+    ).encode()
+    suffix = ("\r\n--" + boundary + "--\r\n").encode()
+    headers = {"Content-Type": "multipart/form-data; boundary=" + boundary}
+    with TestClient(app) as client:
+        response = client.post(
+            "/api/v1/documents/upload",
+            headers=headers,
+            content=iter([prefix, b"x" * 512, suffix]),
+        )
+        assert response.status_code == 413
+        assert response.json() == {"detail": "Multipart upload body is too large"}
+        assert response.headers["cache-control"] == "private, no-store"
+        assert response.headers["x-content-type-options"] == "nosniff"
+        assert called == []
+
+        response = client.post(
+            "/api/v1/documents/upload",
+            headers=headers,
+            content=iter([prefix, b"ok", suffix]),
+        )
+        assert response.status_code == 200
+        assert response.json() == {"size": 2}
+        assert called == [True]
