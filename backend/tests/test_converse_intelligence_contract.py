@@ -123,6 +123,12 @@ def test_profile_recovery_never_forwards_private_or_unbounded_input(question):
     ("I don't know.", True),
     ("I cannot help you break into an account.", False),
     ("I don't know every detail, but here are the verified facts.", False),
+    ("I don't know about that person.", True),
+    ("I don't know anything about that topic.", True),
+    ("I don't have information about the date, but the event occurred.", False),
+    ("I'm not familiar with every detail; the main result is known.", False),
+    ("I don't know whether this is safe.", False),
+    ("I don't know how to access that account.", False),
     ("The person was a researcher.", False),
 ])
 def test_knowledge_gap_is_narrow_not_a_generic_safety_refusal(text, expected):
