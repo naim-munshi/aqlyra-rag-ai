@@ -544,6 +544,30 @@ def _research_web_tavily(
                     len(search_raw_pages),
                 )
                 extracted = {"results": []}
+        if japan_current and max_sources >= 2 and not re.search(r"[\u3040-\u30ff\u3400-\u9fff\u0980-\u09ff]", question):
+            from app.services.official_fact_fast_path import (
+                _extract_current_japan, japan_english_profile_url,
+            )
+            raw = extracted.get("results")
+            primary_text = next((
+                item.get("raw_content") for item in raw
+                if isinstance(item, dict) and item.get("url") == pinned_official_url
+                and isinstance(item.get("raw_content"), str)
+            ), "") if isinstance(raw, list) else ""
+            incumbent = _extract_current_japan(primary_text[:16_000])
+            if incumbent:
+                english_url = japan_english_profile_url(incumbent[0])
+                try:
+                    english = _tavily_json(
+                        client=active_client, endpoint=TAVILY_EXTRACT, api_key=key,
+                        data={"urls": [english_url], "extract_depth": "basic", "include_images": False},
+                    )
+                except WebResearchUnavailable:
+                    english = {}
+                if isinstance(english.get("results"), list):
+                    candidates.append({"url": english_url, "title": "Japan PM Office — Cabinet profile", "published_date": None})
+                    pinned_official_urls.add(english_url)
+                    raw.extend(english["results"])
     finally:
         if managed:
             active_client.close()
@@ -639,6 +663,30 @@ def _research_web_tavily(
         )
         if fast is not None:
             fast_text, primary = fast
+            if japan_current:
+                from app.services.official_fact_fast_path import (
+                    _extract_current_japan, japan_english_profile_url,
+                    extract_japan_english_profile,
+                )
+                incumbent = _extract_current_japan(official_pages.get(primary.url, ""))
+                if incumbent:
+                    english_url = japan_english_profile_url(incumbent[0])
+                    name = extract_japan_english_profile(official_pages.get(english_url, ""), incumbent[0])
+                    english_source = next((s for s in sources if s.url == english_url and s.url in page_content), None)
+                    if name and english_source:
+                        # Both the live tenure and the romanized name are cited.
+                        # Government English pages render surname first.
+                        words = name.split()
+                        display = " ".join(words[1:] + [words[0].title()])
+                        return WebResearchResponse(
+                            question=question,
+                            answer=f"The current Prime Minister of Japan is {display} ({incumbent[1]}). [W1] [W2]",
+                            sources=[primary.model_copy(update={"citation": "[W1]"}),
+                                     english_source.model_copy(update={"citation": "[W2]"})],
+                            provider_name="aqlyra-official-fact",
+                            model_name="strict-first-party-parser-v1",
+                            searched_at=datetime.now(timezone.utc),
+                        )
             # A second extracted government page can be [W2] during
             # research, but a one-source fast response must be numbered [W1].
             # Keep citation IDs and the clickable source list consistent.

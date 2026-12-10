@@ -75,14 +75,20 @@ def test_screenshot_query_uses_directory_extraction_without_model_or_search(monk
     def transport(request):
         calls.append(str(request.url))
         assert str(request.url).endswith("/extract")
-        assert json.loads(request.content)["urls"] == [JAPAN_CURRENT_DIRECTORY]
+        urls = json.loads(request.content)["urls"]
+        if urls == [JAPAN_CURRENT_DIRECTORY]:
+            return httpx.Response(200, json={"results": [
+                {"url": JAPAN_CURRENT_DIRECTORY, "raw_content": CURRENT}]})
+        assert urls == ["https://japan.kantei.go.jp/123/meibo/index.html"]
         return httpx.Response(200, json={"results": [
-            {"url": JAPAN_CURRENT_DIRECTORY, "raw_content": CURRENT}]})
+            {"url": urls[0], "raw_content": "# Cabinet\n## Profile of the Prime Minister\nThe 123rd Prime Minister\n## YAMADA Hanako\nProfile"}]})
     with httpx.Client(transport=httpx.MockTransport(transport)) as client:
         result = research_web(officeholder_search_query("Japan pm name"), client=client)
-    assert len(calls) == 1
+    assert len(calls) == 2
     assert result.provider_name == "aqlyra-official-fact"
-    assert "山田 花子" in result.answer
+    assert "Hanako Yamada (山田 花子)" in result.answer
+    assert "[W1] [W2]" in result.answer
+    assert len(result.sources) == 2
     assert result.sources[0].url == JAPAN_CURRENT_DIRECTORY
 
 
@@ -97,3 +103,9 @@ def test_missing_current_tenure_cannot_fall_back_to_llm(monkeypatch):
     with httpx.Client(transport=httpx.MockTransport(transport)) as client:
         with pytest.raises(WebResearchEvidenceError):
             research_web("Japan pm name", client=client)
+
+
+def test_english_profile_wrong_cabinet_is_not_used():
+    from app.services.official_fact_fast_path import extract_japan_english_profile
+    page = "# Cabinet\nThe 122nd Prime Minister\n## SATO Taro\nProfile"
+    assert extract_japan_english_profile(page, 123) is None

@@ -219,7 +219,7 @@ _US_PRESIDENT = re.compile(
 # Only current executive identity questions; Japan has no president.
 _JAPAN_PM = re.compile(
     r"\b(?:japan(?:ese)?(?:'s)?|jp)\s+(?:(?:current|present)\s+)?(?:pm|prime\s+minister)\b"
-    r"|\b(?:pm|prime\s+minister)\s+(?:of\s+|in\s+)?(?:japan|jp)\b"
+    r"|\b(?:pm|prime\s+minister)\s+(?:(?:name|nam)\s+)?(?:of\s+|in\s+)?(?:japan|jp)\b"
     r"|日本(?:の)?(?:現在の|今の)?(?:首相|総理大臣)"
     r"|জাপান(?:ের)?\s*(?:বর্তমান\s*)?প্রধানমন্ত্রী",
     re.IGNORECASE,
@@ -327,6 +327,15 @@ def officeholder_search_query(question: str) -> str:
     # A primary-source query is more precise than a generic officeholder query,
     # especially when the user misspells "president".
     official = officeholder_primary_domains(question)
+    if official == ["kantei.go.jp"]:
+        # Keep the canonical query recognizable after chat routing and
+        # preserve the question's language without transmitting history.
+        lang = _language(question)
+        if lang == "ja":
+            return "日本の現在の首相は誰？ official government source"
+        if lang == "bn":
+            return "জাপানের বর্তমান প্রধানমন্ত্রী কে? official government source"
+        return "Who is the current prime minister of Japan? official government source"
     if official == ["whitehouse.gov"]:
         return (
             "Who is the current president of the United States "

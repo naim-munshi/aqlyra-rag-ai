@@ -132,14 +132,43 @@ def _extract_current_japan(page_text: str) -> tuple[int, str, str] | None:
         section = section[:next_section.start()]
     section = section[:1800]
     entries = list(_JP_ENTRY.finditer(section))
-    if not entries:
+    if len(entries) != 1:
         return None
     entry = entries[0]
-    entry_tail = section[entry.end():entries[1].start() if len(entries) > 1 else len(section)]
+    entry_tail = section[entry.end():]
     if not _JP_TENURE.search(entry_tail):
         return None
     name = " ".join(entry.group(2).split())
-    return int(entry.group(1)), name, ("現職\n" + entry.group(0).strip() + "\n" + entry_tail[:350].strip())
+    tenure = _JP_TENURE.search(entry_tail)
+    assert tenure is not None
+    return int(entry.group(1)), name, ("現職\n" + entry.group(0).strip() + "\n" + tenure.group(0))
+
+
+
+def japan_english_profile_url(number: int) -> str:
+    """A validated current cabinet number, never a model-supplied URL."""
+    if not 1 <= number <= 9999:
+        raise ValueError("Invalid cabinet number")
+    return f"https://japan.kantei.go.jp/{number}/meibo/index.html"
+
+
+def extract_japan_english_profile(page: str, number: int) -> str | None:
+    """Require a matching ordinal and a named current-PM profile heading."""
+    ordinal = re.search(
+        rf"(?m)^\s*(?:#{{1,6}}\s*)?The {number}(?:st|nd|rd|th) Prime Minister\s*$",
+        page,
+    )
+    if not ordinal:
+        return None
+    window = page[max(0, ordinal.start()-200):ordinal.end()+200]
+    names = re.findall(
+        r"(?m)^[ \t]*(?:#{1,6}[ \t]+)?"
+        r"([A-Z][A-Z.'-]{1,30}(?:[ \t]+[A-Z][A-Za-z.'-]{1,30}){1,4})[ \t]*$",
+        window,
+    )
+    names = [name for name in names if name.split()[0].isupper()
+             and not all(word.isupper() for word in name.split())]
+    return names[0] if len(set(names)) == 1 else None
 
 
 def _japan_answer(question: str, sources: list[WebResearchSource], extracted_urls: set[str],
