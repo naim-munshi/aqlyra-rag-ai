@@ -29,3 +29,7 @@ isolated environment with the dedicated guest model and key, makes two calls per
 selected case without retry, and creates a private output directory. Review
 `review.json` before opening `unblind.json`. Provider errors are marked
 separately and are not answer quality scores.
+
+## Cross-domain Converse regression (authenticated and public behavior)
+
+The Japan incident is treated as one example of a general routing and answer-reliability defect. Auto now prioritizes explicit no-web instructions, keeps ordinary writing/translation tasks offline, removes hardcoded calendar years as generic freshness signals, recognizes common shorthand for volatile public data, and returns a truthful localized conversational response when verification fails rather than a generic UI error. Explicit Web On/Deep keeps typed error behavior. The shared authenticated prompt and evidence synthesis policy now emphasize direct answers, partial supported answers and precise source attribution. The synthetic cross-domain regression in `backend/tests/test_converse_intelligence_contract.py` repeats every routing case three times and exercises provider failure, privacy, and mode overrides. This does not measure factual accuracy, semantic reasoning or actual provider quality; original guest same-model A/B and authenticated real-model repeated acceptance remain required. No flag, quota, credential or model setting changed.

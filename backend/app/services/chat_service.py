@@ -14,7 +14,9 @@ from app.services.auto_web_research_service import (
     detect_time_range,
     cited_web_answer,
 )
-from app.services.web_research_service import research_web
+from app.services.web_research_service import (
+    research_web, WebResearchUnavailable, WebResearchEvidenceError,
+)
 from app.services.safe_calculation_service import exact_calculation_reply
 from app.services.smart_web_router import route_web_request
 from app.services.public_live_followup import (
@@ -257,6 +259,12 @@ Answer the current user message naturally and directly.
 
 Answer relevance and conversational intelligence:
 - Give the answer first, then only the information needed for the question.
+- A basic factual question is not a research report. For stable facts, answer
+  directly without an unnecessary source disclaimer. For a simple definition,
+  provide the definition before examples. For a request to write or translate,
+  deliver the requested text rather than explaining how to do it.
+- If only one part of a multi-part question is uncertain, answer the supported
+  parts and identify only the missing part; do not refuse the whole request.
 - Do not repeat founding/creator facts unless the user explicitly asks who
   founded, built or owns Aqlyra. "Tell me about you" refers to the assistant,
   not the founder.
@@ -1251,6 +1259,27 @@ def generate_knowledge_chat_reply(
     )
 
 
+def _auto_web_unavailable_reply(question: str) -> ChatExecutionResult:
+    """Truthful conversational degradation, never a fabricated live answer.
+
+    Auto is a convenience, not a guarantee of successful research. A
+    failed lookup must not produce invented current facts or source links.
+    Explicit Web On/Deep retains its existing typed failure contract.
+    """
+    if re.search(r"[\u0980-\u09ff]", question):
+        content = "এখন নির্ভরযোগ্য ওয়েব তথ্য যাচাই করতে পারছি না। তাই বর্তমান তথ্য অনুমান করে বলছি না। আবার চেষ্টা করতে পারো।"
+    elif re.search(r"[\u3040-\u30ff\u3400-\u9fff]", question):
+        content = "現在、信頼できるウェブ情報を確認できません。未確認の最新情報は推測せず、再試行してください。"
+    else:
+        content = "I couldn't verify the live information right now. I won't guess or invent a source. You can try again."
+    return ChatExecutionResult(
+        content=content, mode="normal",
+        provider_name="aqlyra-web-unavailable", model_name="local-safe-response-v1",
+        response_id=None, citations=(), is_refusal=True,
+        input_tokens=None, output_tokens=None, total_tokens=None, evidence_tokens=None,
+    )
+
+
 def execute_chat_turn(
     *,
     db: Session,
@@ -1322,11 +1351,17 @@ def execute_chat_turn(
                 raise ChatValidationError(
                     "Web research questions must be at most 600 characters"
                 )
-            return generate_web_chat_reply(
-                message=public_question,
-                research_mode=research_mode,
-                provider=provider,
-            )
+            try:
+                return generate_web_chat_reply(
+                    message=public_question,
+                    research_mode=research_mode,
+                    provider=provider,
+                )
+            except (WebResearchUnavailable, WebResearchEvidenceError):
+                if web_mode != "auto":
+                    raise
+                logger.warning("converse_auto_web_degraded mode=%s", research_mode)
+                return _auto_web_unavailable_reply(public_question)
 
         return generate_normal_chat_reply(
             db=db,

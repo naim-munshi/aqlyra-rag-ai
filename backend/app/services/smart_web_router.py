@@ -22,6 +22,7 @@ from app.services.auto_web_research_service import (
     _QUESTION,
     _PUBLIC_LOOKUP_REQUEST,
     choose_web_mode,
+    is_offline_task,
 )
 
 TOOL_SELECTOR_INSTRUCTIONS = """
@@ -75,6 +76,9 @@ _DIRECT_PUBLIC_LIVE_LOOKUP = re.compile(
     r"|^[a-z][a-z ]{1,35}\s+(?:weather|forecast)\??$"
     r"|\b(?:news|headlines)\s+(?:about|in|from|for)\s+[a-z]"
     r"|\b(?:latest|breaking|today'?s)\s+(?:news|headlines)\b"
+    r"|^(?:[A-Z]{3}\s*(?:to|/)\s*[A-Z]{3})(?:\s+(?:rate|exchange rate))?\??$"
+    r"|^(?:[a-z][a-z0-9 .-]{1,45})\s+(?:stock price|share price|exchange rate|live score|flight status)\??$"
+    r"|(?:為替レート|株価|運航状況)\s*(?:を教えて|は？|は\?)?$"
     r"|(?:東京|大阪|京都|日本).{0,10}(?:天気|天候|気温)"
     r"|(?:天気|天候|気温).{0,10}(?:東京|大阪|京都|日本)"
     r"|(?:জাপান|টোকিও|বাংলাদেশ).{0,18}(?:আবহাওয়া|আবহাওয়া)",
@@ -100,6 +104,11 @@ def route_web_request(
     high-confidence rules first, then a structured AI classification for
     selected PUBLIC questions only. Any planner fault falls back to chat.
     """
+    # A negative instruction must win before *any* live-fact fast path.
+    if mode == "off" or _NO_WEB.search(question):
+        return None
+    if mode == "auto" and is_offline_task(question):
+        return None
     # If no jurisdiction was named, ask instead of making any guess.
     # This also applies to forced Web On/Deep.
     if is_ambiguous_public_officeholder_question(question):
