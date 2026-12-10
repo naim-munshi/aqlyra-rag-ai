@@ -87,14 +87,19 @@ def test_signed_tenant_assertion_denies_forgery_and_role_escape():
                 "SELECT set_config('aqlyra.tenant_user_id',:id,true)"
             ), {"id": two})
             assert visible() == [one]
-            for bad in (
-                valid.replace(one, two), assertion(key=b"x" * 32),
-                assertion(transaction_id=str(int(xid) + 1)),
-                assertion(backend_pid=pid + 1), assertion(expires_at=now - 1),
-                assertion(expires_at=now + 121), valid + ".extra",
+            # Keep the expired and overlong tokens outside the allowed
+            # clock window even when statements cross a one-second boundary.
+            for label, bad in (
+                ("forged subject", valid.replace(one, two)),
+                ("wrong key", assertion(key=b"x" * 32)),
+                ("wrong transaction", assertion(transaction_id=str(int(xid) + 1))),
+                ("wrong backend", assertion(backend_pid=pid + 1)),
+                ("expired", assertion(expires_at=now - 60)),
+                ("overlong lifetime", assertion(expires_at=now + 600)),
+                ("malformed", valid + ".extra"),
             ):
                 install(bad)
-                assert visible() == [], "invalid assertion must fail closed"
+                assert visible() == [], f"invalid assertion must fail closed: {label}"
 
             install(valid)
             with connection.begin_nested() as savepoint:
