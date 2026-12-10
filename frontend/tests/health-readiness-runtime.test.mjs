@@ -61,3 +61,12 @@ test('malformed revisions never leak into health response', async () => {
   }), { BACKEND_API_URL: 'https://backend.invalid/api/v1/', VERCEL_GIT_COMMIT_SHA: 'private-env-value' });
   assert.deepEqual(await (await get()).json(), { status: 'ready' });
 });
+
+test('legacy upstream missing revision stays ready, but exposes no invented backend SHA', async () => {
+  const front = 'a'.repeat(40);
+  const get = route(async () => Response.json({ status: 'ready' }),
+    { BACKEND_API_URL: 'https://backend.invalid/api/v1/', VERCEL_GIT_COMMIT_SHA: front });
+  const response = await get();
+  assert.equal(response.status, 200);
+  assert.deepEqual(await response.json(), { status: 'ready', frontend_git_sha: front });
+});
