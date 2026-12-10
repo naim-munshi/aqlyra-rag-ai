@@ -544,6 +544,22 @@ def _research_web_tavily(
                     len(search_raw_pages),
                 )
                 extracted = {"results": []}
+        if japan_current:
+            from app.services.official_fact_fast_path import _extract_current_japan
+            initial_pages = extracted.get("results")
+            initial_text = next((
+                item["raw_content"] for item in initial_pages
+                if isinstance(item, dict) and item.get("url") == pinned_official_url
+                and isinstance(item.get("raw_content"), str)
+            ), "") if isinstance(initial_pages, list) else ""
+            if not _extract_current_japan(initial_text[:16_000]):
+                # One bounded fallback to the SAME official URL; never
+                # substitute an old third-party snippet or an LLM guess.
+                extracted = _tavily_json(
+                    client=active_client, endpoint=TAVILY_EXTRACT, api_key=key,
+                    data={"urls": [pinned_official_url], "extract_depth": "basic",
+                          "include_images": False},
+                )
         if japan_current and max_sources >= 2 and not re.search(r"[\u3040-\u30ff\u3400-\u9fff\u0980-\u09ff]", question):
             from app.services.official_fact_fast_path import (
                 _extract_current_japan, japan_english_profile_url,
@@ -666,7 +682,7 @@ def _research_web_tavily(
             if japan_current:
                 from app.services.official_fact_fast_path import (
                     _extract_current_japan, japan_english_profile_url,
-                    extract_japan_english_profile,
+                    extract_japan_english_profile, japan_current_term_start,
                 )
                 incumbent = _extract_current_japan(official_pages.get(primary.url, ""))
                 if incumbent:
@@ -678,9 +694,14 @@ def _research_web_tavily(
                         # Government English pages render surname first.
                         words = name.split()
                         display = " ".join(words[1:] + [words[0].title()])
+                        answer = f"The current Prime Minister of Japan is {display} ({incumbent[1]})."
+                        if profile_question:
+                            term_start = japan_current_term_start(incumbent[2])
+                            if term_start:
+                                answer += f" The current term began on {term_start} (Cabinet No. {incumbent[0]})."
                         return WebResearchResponse(
                             question=question,
-                            answer=f"The current Prime Minister of Japan is {display} ({incumbent[1]}). [W1] [W2]",
+                            answer=answer + " [W1] [W2]",
                             sources=[primary.model_copy(update={"citation": "[W1]"}),
                                      english_source.model_copy(update={"citation": "[W2]"})],
                             provider_name="aqlyra-official-fact",

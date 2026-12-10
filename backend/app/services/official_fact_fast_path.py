@@ -8,10 +8,13 @@ evidence-grounded synthesis rather than this one-line shortcut.
 from __future__ import annotations
 
 import re
+from datetime import date
 from urllib.parse import unquote, urlsplit
 
 from app.schemas.web_research import WebResearchSource
-from app.services.public_office_guard import JAPAN_CURRENT_DIRECTORY, officeholder_authoritative_url
+from app.services.public_office_guard import (
+    JAPAN_CURRENT_DIRECTORY, is_japan_pm_profile_question, officeholder_authoritative_url,
+)
 
 
 _US_ADMINISTRATION_HEADING = re.compile(
@@ -145,6 +148,25 @@ def _extract_current_japan(page_text: str) -> tuple[int, str, str] | None:
 
 
 
+def japan_current_term_start(evidence: str) -> str | None:
+    """Return a verified current term start, not the first-ever appointment."""
+    match = re.search(
+        r"(令和|平成|昭和)\s*([0-9０-９]+|元)年\s*([0-9０-９]+)月\s*"
+        r"([0-9０-９]+)日\s*[～〜~]\s*現在", evidence,
+    )
+    if not match:
+        return None
+    era, year, month, day = match.groups()
+    try:
+        start = date({"令和": 2018, "平成": 1988, "昭和": 1925}[era]
+                     + (1 if year == "元" else int(year)), int(month), int(day))
+    except ValueError:
+        return None
+    if start > date.today():
+        return None
+    return start.isoformat()
+
+
 def japan_english_profile_url(number: int) -> str:
     """A validated current cabinet number, never a model-supplied URL."""
     if not 1 <= number <= 9999:
@@ -179,13 +201,17 @@ def _japan_answer(question: str, sources: list[WebResearchSource], extracted_url
         extracted = _extract_current_japan(pages.get(source.url, ""))
         if extracted is None:
             return None
-        _, name, evidence = extracted
+        number, name, evidence = extracted
         if re.search(r"[\u3040-\u30ff\u3400-\u9fff]", question):
             answer = f"現在の日本の内閣総理大臣は{name}です。"
         elif re.search(r"[\u0980-\u09ff]", question):
             answer = f"জাপানের বর্তমান প্রধানমন্ত্রী {name}।"
         else:
             answer = f"The current Prime Minister of Japan is {name}."
+            if is_japan_pm_profile_question(question):
+                term_start = japan_current_term_start(evidence)
+                if term_start:
+                    answer += f" The current term began on {term_start} (Cabinet No. {number})."
         # Cite the actual current-tenure passage. The one-source fast lane
         # cannot cite a second source; do not present romanization without it.
         # Japanese spelling is an accurate fallback for any question language.

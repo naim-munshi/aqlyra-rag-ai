@@ -92,6 +92,8 @@ def is_public_officeholder_question(question: str) -> bool:
     # "tell me about bd" as a country name.
     if is_bangladesh_pm_profile_question(question):
         return False
+    if is_japan_pm_profile_question(question):
+        return True
     if _BD_PM_SHORT.fullmatch(romanized):
         return True
     if _ROMANIZED_PUBLIC_NAME.fullmatch(romanized) or _ROMANIZED_COUNTRY_FIRST.fullmatch(romanized):
@@ -224,6 +226,18 @@ _JAPAN_PM = re.compile(
     r"|জাপান(?:ের)?\s*(?:বর্তমান\s*)?প্রধানমন্ত্রী",
     re.IGNORECASE,
 )
+_JP_PM_PROFILE = re.compile(
+    r"^(?:tell|give)\s+me\s+(?:briefly\s+)?(?:about|information\s+about)\s+"
+    r"(?:the\s+)?(?:(?:current|present)\s+)?"
+    r"(?:japan(?:'s)?|japanese)\s+(?:pm|prime\s+minister)$",
+    re.IGNORECASE,
+)
+
+
+def is_japan_pm_profile_question(question: str) -> bool:
+    return bool(_JP_PM_PROFILE.fullmatch(_TERMINAL_PUNCTUATION.sub("", _normalized(question))))
+
+
 JAPAN_CURRENT_DIRECTORY = "https://www.kantei.go.jp/jp/rekidainaikaku/index.html"
 
 
@@ -330,6 +344,8 @@ def officeholder_search_query(question: str) -> str:
     if official == ["kantei.go.jp"]:
         # Keep the canonical query recognizable after chat routing and
         # preserve the question's language without transmitting history.
+        if is_japan_pm_profile_question(question):
+            return "Tell me about Japan PM"
         lang = _language(question)
         if lang == "ja":
             return "日本の現在の首相は誰？ official government source"

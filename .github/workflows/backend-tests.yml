@@ -482,4 +482,4 @@ jobs:
           version="$(psql --host localhost --username postgres --dbname aqlyra_rag_ai_test --tuples-only --no-align --command 'SHOW server_version_num')"
           test "$version" -ge 180000
           test "$version" -lt 190000
-          python -m pytest tests/test_staged_tenant_rls.py tests/test_tenant_rls_runtime_scope.py -q
+          python -m pytest tests/test_staged_tenant_rls.py tests/test_tenant_rls_runtime_scope.py tests/test_tenant_isolation_catalog_audit.py tests/test_trusted_tenant_identity.py -q

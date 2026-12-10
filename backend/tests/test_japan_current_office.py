@@ -36,6 +36,7 @@ CURRENT = """# 歴代内閣
 
 @pytest.mark.parametrize("question", [
     "Japan pm name", "Who is the current prime minister of Japan?",
+    "tell me about Japan pm",
     "日本の首相は誰？", "জাপানের প্রধানমন্ত্রী কে?",
 ])
 def test_japan_primary_scope(question):
@@ -109,3 +110,38 @@ def test_english_profile_wrong_cabinet_is_not_used():
     from app.services.official_fact_fast_path import extract_japan_english_profile
     page = "# Cabinet\nThe 122nd Prime Minister\n## SATO Taro\nProfile"
     assert extract_japan_english_profile(page, 123) is None
+
+
+def test_repeated_profile_query_keeps_verified_answer_after_empty_extract(monkeypatch):
+    from app.services.public_office_guard import is_japan_pm_profile_question
+    from app.services.official_fact_fast_path import japan_current_term_start
+    monkeypatch.setattr(settings, "WEB_RESEARCH_ENABLED", True)
+    monkeypatch.setattr(settings, "TAVILY_API_KEY", "synthetic-test-key")
+    monkeypatch.setattr(settings, "WEB_SEARCH_PROVIDER", "auto")
+    monkeypatch.setattr(settings, "LLM_PROVIDER", "deterministic")
+    question = "tell me about Japan pm"
+    canonical = officeholder_search_query(question)
+    assert is_japan_pm_profile_question(canonical)
+    assert japan_current_term_start("令和7年2月18日～現在") == "2025-02-18"
+    fixture = CURRENT.replace("令和8年12月1日～現在", "令和7年2月18日～現在")
+    answers = []
+    for fail_first in (False, True, False):
+        calls = []
+        def transport(request):
+            urls = json.loads(request.content)["urls"]
+            calls.append(urls)
+            if urls == [JAPAN_CURRENT_DIRECTORY]:
+                if fail_first and len(calls) == 1:
+                    return httpx.Response(200, json={"results": []})
+                return httpx.Response(200, json={"results": [
+                    {"url": urls[0], "raw_content": fixture}]})
+            return httpx.Response(200, json={"results": [
+                {"url": urls[0], "raw_content": "# Cabinet\nThe 123rd Prime Minister\n## YAMADA Hanako\nProfile"}]})
+        with httpx.Client(transport=httpx.MockTransport(transport)) as client:
+            result = research_web(canonical, client=client)
+        assert len(calls) == (3 if fail_first else 2)
+        assert result.provider_name == "aqlyra-official-fact"
+        assert "Hanako Yamada" in result.answer
+        assert "2025-02-18" in result.answer
+        answers.append(result.answer)
+    assert len(set(answers)) == 1
