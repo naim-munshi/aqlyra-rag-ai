@@ -18,8 +18,9 @@ class ReleaseSecurityWorkflowCoverageTests(unittest.TestCase):
                     match = re.search(rf"(?ms)^  {event}:\n(.*?)(?=^  [a-z_]+:|\Z)", events)
                     self.assertIsNotNone(match)
                     block = match.group(1)
-                    self.assertIn("main", block)
-                    self.assertIn("release/**", block)
+                    # Match branch tokens, not substrings of unrelated refs.
+                    self.assertRegex(block, r"(?m)(?:^\s*-\s*|\[|,\s*)[\"\']?main[\"\']?(?:\s*(?:,|\]|$))")
+                    self.assertRegex(block, r"(?m)(?:^\s*-\s*|\[|,\s*)[\"\']?release/\*\*[\"\']?(?:\s*(?:,|\]|$))")
                     self.assertNotIn("paths:", block)
                     self.assertNotIn("paths-ignore:", block)
                     self.assertNotIn("branches-ignore:", block)

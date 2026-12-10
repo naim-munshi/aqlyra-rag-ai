@@ -443,3 +443,17 @@ def test_invalid_artifact_ids_fail_before_storage(monkeypatch):
             handler("not-a-uuid", SimpleNamespace(id="unused"))
         assert failure.value.status_code == 404
     assert api._public_artifact({"id": "test", "owner_id": "internal", "storage_backend": "internal", "metadata_signature": "internal"}) == {"id": "test"}
+
+
+def test_artifact_validation_errors_do_not_expose_internal_paths(monkeypatch):
+    from fastapi import HTTPException
+    from app.api import artifacts as api
+    monkeypatch.setattr(api, "_require_durable_artifact_storage", lambda: None)
+    def invalid(**kwargs):
+        raise ValueError("internal storage diagnostic")
+    monkeypatch.setattr(api, "create_artifact", invalid)
+    with pytest.raises(HTTPException) as failure:
+        api._persist(user_id="synthetic", title="test", format="md", content="test",
+                     provider="test", sources=[], citations=0)
+    assert failure.value.status_code == 422
+    assert failure.value.detail == "Artifact content is invalid"

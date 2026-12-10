@@ -88,7 +88,7 @@ def _persist(
             raise HTTPException(status_code=503, detail="Private artifact storage unavailable") from exc
         raise HTTPException(status_code=422, detail="Artifact content or storage is invalid") from exc
     except ValueError as exc:
-        raise HTTPException(status_code=422, detail=str(exc)) from exc
+        raise HTTPException(status_code=422, detail="Artifact content is invalid") from exc
 
 
 @router.post("/generate", status_code=status.HTTP_201_CREATED,
