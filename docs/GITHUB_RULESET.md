@@ -93,3 +93,13 @@ setup through GitHub Settings or another explicitly authorized admin client.
 
 See [final release acceptance](RELEASE_ACCEPTANCE.md) and
 [staging validation](STAGING.md).
+
+## Exact release-branch ruleset (14 required checks)
+
+Use a separate active ruleset for **one exact reviewed release ref**, `refs/heads/` plus its full branch name, without exclusions or bypass actors. Keep the same independent-review, latest-push, stale-review, conversation-resolution, strict status-check, deletion and non-fast-forward controls. Require the 11 job names above and:
+
+- `PostgreSQL 18 staged tenant RLS acceptance`
+- `Frontend CSRF, XSS and proxy security regression`
+- `Real semantic inference within 512MiB`
+
+All eight required workflows run on every main/release push and PR targeting these branches, including docs-only changes. Confirm the exact checked-out candidate has these workflow definitions before configuring mandatory contexts. A connected repository writer cannot apply these administrator-only rules. Do not change or deploy the currently diverged Render branch to work around a missing check.

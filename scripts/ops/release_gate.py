@@ -63,6 +63,7 @@ def github_api(path: str) -> dict | list:
 
 
 RELEASE_CHECK_CONTEXTS = CHECK_CONTEXTS | frozenset({
+    "PostgreSQL 18 staged tenant RLS acceptance",
     "Frontend CSRF, XSS and proxy security regression",
     "Real semantic inference within 512MiB",
 })
@@ -244,7 +245,7 @@ def main(argv: list[str] | None = None) -> int:
         "errors": errors,
         "manual_approval_required": [
             "Owner approval and enforced main and exact release-branch rulesets",
-            "Independent PostgreSQL 18 compatibility acceptance (not a current main CI job)",
+            "PostgreSQL 18 provider-backed staging acceptance (disposable CI is not Neon acceptance)",
             "Real HTTPS staging with Google, SMTP, LLM and embeddings",
             "DB migrations verified on a restored disposable dataset",
             "Cross-tenant auth/RAG and consent tests with real providers",

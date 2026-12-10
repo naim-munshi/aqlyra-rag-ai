@@ -295,6 +295,7 @@ class ReleaseGateTests(unittest.TestCase):
                 run["conclusion"] = "failure"
         self.assertFalse(gate.evaluate(self.main, self.release, self.runs, self.rulesets)[0])
         self.assertIn("Real semantic inference within 512MiB", gate.RELEASE_CHECK_CONTEXTS)
+        self.assertIn("PostgreSQL 18 staged tenant RLS acceptance", gate.RELEASE_CHECK_CONTEXTS)
         checks = self.rulesets[1]["rules"][3]["parameters"]["required_status_checks"]
         checks.pop()
         self.assertFalse(gate.verified_release_ruleset(self.rulesets, gate.RELEASE_BRANCH))
