@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from typing import Literal
+from uuid import UUID
 
 from fastapi import APIRouter, Depends, HTTPException, Response, status
 from fastapi.responses import FileResponse
@@ -33,6 +34,18 @@ router = APIRouter(prefix="/artifacts", tags=["AI Artifacts"])
 ArtifactFormat = Literal["docx", "xlsx", "pptx", "pdf", "md"]
 
 
+def _canonical_artifact_id(value: str) -> str:
+    try:
+        return str(UUID(str(value)))
+    except (ValueError, AttributeError, TypeError) as exc:
+        raise HTTPException(status_code=404, detail="Artifact not found") from exc
+
+
+def _public_artifact(item: dict) -> dict:
+    return {key: value for key, value in item.items()
+            if key not in {"owner_id", "storage_backend", "metadata_signature"}}
+
+
 class GenerateArtifactRequest(BaseModel):
     prompt: str = Field(min_length=5, max_length=4000)
     format: ArtifactFormat
@@ -62,19 +75,20 @@ def _persist(
 ) -> dict:
     _require_durable_artifact_storage()
     try:
-        return create_artifact(
+        item = create_artifact(
             user_id=user_id, title=title.strip(), kind=format,
             content=content.strip(), provider_name=provider,
             source_document_ids=sources, citation_count=citations,
         )
+        return _public_artifact(item)
     except ArtifactQuotaError as exc:
         raise HTTPException(status_code=409, detail=str(exc)) from exc
     except ArtifactStorageError as exc:
         if settings.ARTIFACT_REMOTE_STORAGE_ENABLED:
             raise HTTPException(status_code=503, detail="Private artifact storage unavailable") from exc
-        raise HTTPException(status_code=422, detail=str(exc)) from exc
+        raise HTTPException(status_code=422, detail="Artifact content or storage is invalid") from exc
     except ValueError as exc:
-        raise HTTPException(status_code=422, detail=str(exc)) from exc
+        raise HTTPException(status_code=422, detail="Artifact content is invalid") from exc
 
 
 @router.post("/generate", status_code=status.HTTP_201_CREATED,
@@ -227,13 +241,14 @@ def list_generated(current_user: User = Depends(get_current_user)) -> dict:
         items = list_artifacts(user_id=str(current_user.id))
     except ArtifactStorageError as exc:
         raise HTTPException(status_code=503, detail="Artifact storage unavailable") from exc
-    return {"items": items, "total": len(items)}
+    return {"items": [_public_artifact(item) for item in items], "total": len(items)}
 
 
 @router.get("/{artifact_id}")
 def get_generated(
     artifact_id: str, current_user: User = Depends(get_current_user),
 ) -> dict:
+    artifact_id = _canonical_artifact_id(artifact_id)
     try:
         item = read_artifact(user_id=str(current_user.id), artifact_id=artifact_id)
     except ArtifactStorageError as exc:
@@ -242,13 +257,14 @@ def get_generated(
         item = None
     if item is None:
         raise HTTPException(status_code=404, detail="Artifact not found")
-    return item
+    return _public_artifact(item)
 
 
 @router.get("/{artifact_id}/download", response_class=FileResponse)
 def download(
     artifact_id: str, current_user: User = Depends(get_current_user),
 ) -> Response:
+    artifact_id = _canonical_artifact_id(artifact_id)
     try:
         result = artifact_download(user_id=str(current_user.id), artifact_id=artifact_id)
     except ArtifactStorageError as exc:
@@ -285,6 +301,7 @@ def download(
 def remove(
     artifact_id: str, current_user: User = Depends(get_current_user),
 ) -> Response:
+    artifact_id = _canonical_artifact_id(artifact_id)
     try:
         deleted = delete_artifact(
             user_id=str(current_user.id), artifact_id=artifact_id,

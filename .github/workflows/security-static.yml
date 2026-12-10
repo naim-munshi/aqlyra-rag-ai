@@ -5,11 +5,6 @@ on:
     branches: [main, "release/**", "fix/center-empty-chat-composer-20261102"]
   push:
     branches: [main, "release/**", "fix/center-empty-chat-composer-20261102"]
-    paths:
-      - "backend/app/**"
-      - "frontend/src/**"
-      - "frontend/tests/**"
-      - ".github/workflows/security-static.yml"
   workflow_dispatch:
 
 permissions:
