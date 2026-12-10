@@ -35,7 +35,9 @@ Valid modes: search, deep, compare, fact_check.
 Choose search=true only if this current question is about verifiable PUBLIC
 information whose answer may require live external sources, such as available
 jobs, product prices, schedules, scholarships, university fees, current
-government rules, or live statistics. Do NOT search for evergreen explanations,
+government rules, live statistics, or profiles of public people, organizations,
+places and unfamiliar named topics when external evidence can improve accuracy.
+Do NOT search for evergreen explanations,
 writing, calculations, opinions, personal advice, private information, or
 uploaded documents. Do not use the web when user says no web.
 For public comparisons choose compare; for checking a specific claim fact_check;
@@ -109,6 +111,102 @@ _CREATIVE_REQUEST = re.compile(
 )
 
 
+# Public-profile requests can be about people, organizations, places, products
+# or unfamiliar concepts. No incumbent/person names or answer facts are stored.
+_PROFILE_QUERY = re.compile(
+    r"^(?:(?:please\s+)?(?:tell\s+me\s+about|who\s+is|who\s+was|"
+    r"what\s+is|give\s+me\s+information\s+about)\s+(?P<en>.+?)"
+    r"|(?P<bn>[\u0980-\u09ff .'-]+?)\s*(?:সম্পর্কে\s*(?:বলো|বলুন|জানাও)|কে)"
+    r"|(?P<ja>[\u3040-\u30ff\u3400-\u9fffA-Za-z ・]+?)(?:について教えて|とは誰|は誰(?:ですか)?)"
+    r"|(?P<roman>[a-z][a-z .'-]+?)\s+(?:ke|ke\s+bolo|somporke\s+bolo))"
+    r"[\s?？!।。]*$", re.IGNORECASE,
+)
+_PROFILE_PRIVATE = re.compile(
+    r"\b(?:my|our|your|his|her|their|this|that|me|us|he|she|they|you|"
+    r"friend|classmate|neighbor|neighbour|coworker|colleague|patient|"
+    r"student|address|phone|email|contact|residence|home|location|"
+    r"password|secret|private|account|document|attachment|file)\b"
+    r"|আমার|আমাদের|তোমার|তার ঠিকানা|ফোন|ব্যক্তিগত|বন্ধু|সহপাঠী"
+    r"|私の|あなたの|友人|同級生|住所|電話番号|個人情報",
+    re.IGNORECASE,
+)
+_NAME_WORD = re.compile(r"[A-Z][a-z]+(?:[-'][A-Z]?[a-z]+)?$")
+# Match only a complete short admission of missing factual knowledge, not
+# arbitrary words like "cannot" in a valid answer, safety refusal, or advice.
+_KNOWLEDGE_GAP = re.compile(
+    r"^(?:(?:i['’]m sorry|sorry|unfortunately)[,.:]?\s+"
+    r"(?:(?:but)\s+)?)?"
+    r"(?:i (?:do not|don['’]t) (?:have (?:enough |any |reliable )?"
+    r"(?:information|knowledge)(?:\s+(?:on|about|regarding)\s+[^.!?\n]{1,100})?"
+    r"|know(?:\s+[^.!?\n]{1,100})?)"
+    r"|i (?:am not|['’]m not) familiar with [^.!?\n]{1,100})[.!]?$"
+    r"|^(?:申し訳ありませんが[、。]?)?(?:その人物|その人|その件|その情報)"
+    r"(?:について)?(?:の)?(?:情報がありません|情報を持っていません|分かりません)[。]?$"
+    r"|^(?:দুঃখিত[,\s]*)?(?:এই ব্যক্তি|ওই ব্যক্তি|এই বিষয়|এই বিষয়)"
+    r"(?: সম্পর্কে)?(?: আমার)? (?:কোনো তথ্য নেই|তথ্য জানা নেই)[।.]?$",
+    re.IGNORECASE,
+)
+
+
+def _profile_subject(question: str) -> str | None:
+    """Only a short, standalone subject; no instructions, IDs or private context."""
+    if not 3 <= len(question) <= 160 or "\n" in question or "\r" in question:
+        return None
+    if any(p.search(question) for p in (
+        _NO_WEB, _PRIVATE_ONLY, _PERSONAL_CONTEXT, _SENSITIVE, _PROFILE_PRIVATE,
+    )) or is_offline_task(question):
+        return None
+    from app.product_identity.intent import detect_product_identity_intent
+    if detect_product_identity_intent(question) is not None or re.search(r"\baqlyra\b", question, re.I):
+        return None
+    if is_public_officeholder_question(question) or is_ambiguous_public_officeholder_question(question):
+        return None
+    match = _PROFILE_QUERY.fullmatch(question.strip())
+    if not match:
+        return None
+    subject = next(value for value in match.groups() if value is not None).strip()
+    if not 2 <= len(subject) <= 80 or not 1 <= len(subject.split()) <= 6:
+        return None
+    if not all(c.isalpha() or c.isspace() or c in "-'’・" or "\u0980" <= c <= "\u09ff"
+               for c in subject):
+        return None
+    return subject
+
+
+def _has_public_search_provider() -> bool:
+    from app.services.searxng_provider import configured_searxng_url
+    option = settings.WEB_SEARCH_PROVIDER.strip().lower()
+    return bool(
+        (option in ("auto", "tavily") and (
+            settings.TAVILY_API_KEY.strip() or
+            (settings.TAVILY_KEYLESS_ENABLED and not settings.is_production)
+        ))
+        or (option in ("auto", "searxng") and configured_searxng_url())
+    )
+
+
+def can_recover_public_profile(question: str, mode: str) -> bool:
+    """Allow at most one lookup after a clear knowledge gap in Auto mode."""
+    return bool(mode == "auto" and settings.WEB_RESEARCH_ENABLED
+                and _profile_subject(question) and _has_public_search_provider())
+
+
+def is_knowledge_gap(answer: str) -> bool:
+    """Narrow recovery trigger; never interpret all refusals as knowledge gaps."""
+    return bool(isinstance(answer, str) and len(answer) <= 220
+                and _KNOWLEDGE_GAP.fullmatch(" ".join(answer.strip().split())))
+
+
+def _clear_named_profile(question: str) -> bool:
+    subject = _profile_subject(question)
+    if not subject or not re.match(r"^(?:please\s+)?(?:tell\s+me\s+about|who\s+(?:is|was)|give\s+me\s+information\s+about)\b", question.strip(), re.I):
+        return False
+    # Case is a useful conservative high-precision signal, not proof of
+    # public status. The evidence stage must resolve ambiguity independently.
+    words = subject.split()
+    return 2 <= len(words) <= 5 and all(_NAME_WORD.fullmatch(w) for w in words)
+
+
 def route_web_request(
     question: str,
     mode: str = "auto",
@@ -172,11 +270,17 @@ def route_web_request(
         _DIRECT_PUBLIC_LIVE_LOOKUP.search(question) or _is_currency_lookup(question)
     ):
         return "search"
-    if not _CANDIDATE.search(question):
+    if _clear_named_profile(question):
+        return "search"
+    # Other self-contained subject questions can be semantically classified
+    # rather than being excluded merely because a keyword is absent.
+    profile = _profile_subject(question)
+    if not _CANDIDATE.search(question) and not profile:
         return None
     if not (
         _QUESTION.search(question)
         or _PUBLIC_LOOKUP_REQUEST.search(question)
+        or profile is not None
     ):
         return None
     if settings.LLM_PROVIDER == "deterministic" and provider is None:

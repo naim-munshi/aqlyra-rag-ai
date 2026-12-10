@@ -18,7 +18,9 @@ from app.services.web_research_service import (
     research_web, WebResearchUnavailable, WebResearchEvidenceError,
 )
 from app.services.safe_calculation_service import exact_calculation_reply
-from app.services.smart_web_router import route_web_request
+from app.services.smart_web_router import (
+    route_web_request, can_recover_public_profile, is_knowledge_gap,
+)
 from app.services.public_live_followup import (
     is_coarse_public_location_reply,
     public_live_location_followup,
@@ -263,6 +265,9 @@ Answer relevance and conversational intelligence:
   directly without an unnecessary source disclaimer. For a simple definition,
   provide the definition before examples. For a request to write or translate,
   deliver the requested text rather than explaining how to do it.
+- For an unfamiliar named person, organization or topic, do not invent a
+  biography. If you genuinely have no reliable knowledge, say so briefly.
+  The application may then obtain public evidence when permitted.
 - If only one part of a multi-part question is uncertain, answer the supported
   parts and identify only the missing part; do not refuse the whole request.
 - Do not repeat founding/creator facts unless the user explicitly asks who
@@ -1363,12 +1368,23 @@ def execute_chat_turn(
                 logger.warning("converse_auto_web_degraded mode=%s", research_mode)
                 return _auto_web_unavailable_reply(public_question)
 
-        return generate_normal_chat_reply(
+        result = generate_normal_chat_reply(
             db=db,
             conversation=conversation,
             message=public_question,
             provider=provider,
         )
+        # Never forward model output, chat history or memories to the web.
+        # One bounded recovery attempt only, for a standalone public subject.
+        if (can_recover_public_profile(public_question, web_mode)
+                and is_knowledge_gap(result.content)):
+            try:
+                return generate_web_chat_reply(
+                    message=public_question, research_mode="search", provider=provider,
+                )
+            except (WebResearchUnavailable, WebResearchEvidenceError):
+                return _auto_web_unavailable_reply(public_question)
+        return result
 
     if conversation.mode == "knowledge":
         return generate_knowledge_chat_reply(

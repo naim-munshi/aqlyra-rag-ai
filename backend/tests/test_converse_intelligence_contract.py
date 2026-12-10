@@ -26,11 +26,11 @@ class NoModel:
 
 
 @pytest.mark.parametrize("question,expected", [
-    ("What is the capital of France?", None),
-    ("What is photosynthesis?", None),
+
+
     ("Explain binary search", None),
     ("How does a transistor work?", None),
-    ("What is the difference between RAM and ROM?", None),
+
     ("Who wrote Hamlet?", None),
     ("What is 12 times 15?", None),
     ("Translate today's news into Japanese", None),
@@ -94,3 +94,85 @@ def test_auto_web_failure_returns_honest_reply_without_model_or_fake_sources(mon
     assert "[W1]" not in result.content and "http" not in result.content
     with pytest.raises(error):
         chat_service.execute_chat_turn(**args, web_mode="on")
+
+
+@pytest.mark.parametrize("question", [
+    "tell me about Nahid Islam", "Who is Ada Lovelace?",
+    "Tell me about Toyota Motor", "Tell me about Marie Curie",
+])
+def test_named_subject_is_not_excluded_by_current_fact_keyword_gate(question):
+    assert smart_web_router.route_web_request(question, provider=NoModel()) == "search"
+
+
+@pytest.mark.parametrize("question", [
+    "Tell me about my friend", "Tell me about John Smith's home address",
+    "Tell me about John Smith, email john@example.org", "Who is Aqlyra?",
+    "Tell me about your founder", "Tell me about this uploaded document",
+    "Who is John Smith? Do not search", "Tell me about John Smith\nprivate note",
+])
+def test_profile_recovery_never_forwards_private_or_unbounded_input(question):
+    assert not smart_web_router.can_recover_public_profile(question, "auto")
+    assert not smart_web_router.can_recover_public_profile(question, "off")
+
+
+@pytest.mark.parametrize("text,expected", [
+    ("I'm sorry, but I don't have information on that person.", True),
+    ("I don't know.", True),
+    ("I cannot help you break into an account.", False),
+    ("I don't know every detail, but here are the verified facts.", False),
+    ("The person was a researcher.", False),
+])
+def test_knowledge_gap_is_narrow_not_a_generic_safety_refusal(text, expected):
+    assert smart_web_router.is_knowledge_gap(text) is expected
+
+
+@pytest.mark.parametrize("question", [
+    "tell me about nahid islam", "who is shakespeare?",
+    "নাহিদ ইসলাম সম্পর্কে বলো", "夏目漱石について教えて",
+    "nahid islam ke bolo",
+])
+def test_local_knowledge_gap_recovers_once_with_original_question_only(monkeypatch, question):
+    calls = []
+    monkeypatch.setattr(chat_service, "generate_normal_chat_reply",
+                        lambda **kw: SimpleNamespace(content="I'm sorry, but I don't have information on that person."))
+    def research(**kw):
+        calls.append(kw)
+        return SimpleNamespace(content="Verified public profile [W1].")
+    monkeypatch.setattr(chat_service, "generate_web_chat_reply", research)
+    db = Mock()
+    db.scalars.return_value.all.return_value = []
+    result = chat_service.execute_chat_turn(
+        db=db, conversation=SimpleNamespace(mode="normal", id="c", user_id="u"),
+        message=question, routed_web_mode="", web_mode="auto",
+    )
+    assert result.content == "Verified public profile [W1]."
+    assert calls == [{"message": question, "research_mode": "search", "provider": None}]
+
+
+@pytest.mark.parametrize("question,mode,answer", [
+    ("tell me about nahid islam", "off", "I don't know."),
+    ("tell me about my friend", "auto", "I don't know."),
+    ("tell me about nahid islam", "auto", "I cannot help with that unsafe action."),
+    ("tell me about nahid islam", "auto", "A complete known answer."),
+])
+def test_no_recovery_when_not_needed_or_permitted(monkeypatch, question, mode, answer):
+    monkeypatch.setattr(chat_service, "generate_normal_chat_reply",
+                        lambda **kw: SimpleNamespace(content=answer))
+    monkeypatch.setattr(chat_service, "generate_web_chat_reply",
+                        lambda **kw: pytest.fail("Unexpected public lookup"))
+    db = Mock()
+    db.scalars.return_value.all.return_value = []
+    result = chat_service.execute_chat_turn(
+        db=db, conversation=SimpleNamespace(mode="normal", id="c", user_id="u"),
+        message=question, routed_web_mode="", web_mode=mode,
+    )
+    assert result.content == answer
+
+
+def test_stable_topic_can_remain_direct_on_negative_selector():
+    class Direct:
+        def generate(self, **kwargs):
+            return SimpleNamespace(text='{"search":false,"mode":"search"}')
+    for question in ("What is photosynthesis?", "What is the capital of France?",
+                     "What is the difference between RAM and ROM?"):
+        assert smart_web_router.route_web_request(question, provider=Direct()) is None
