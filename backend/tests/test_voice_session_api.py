@@ -126,6 +126,7 @@ def test_authenticated_user_can_create_voice_session(
     assert payload["mode"] == "normal"
     assert response.headers["cache-control"] == "private, no-store"
     assert response.headers["pragma"] == "no-cache"
+    assert response.headers["expires"] == "0"
 
 
 def test_voice_session_fails_cleanly_without_config(
@@ -159,6 +160,8 @@ def test_voice_session_fails_cleanly_without_config(
     )
 
     assert response.status_code == 503
+    assert response.headers["cache-control"] == "private, no-store"
+    assert response.headers["pragma"] == "no-cache"
 
     assert response.json()["detail"] == (
         "Voice service is not configured"
