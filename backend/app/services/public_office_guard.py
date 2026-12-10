@@ -216,6 +216,17 @@ _US_PRESIDENT = re.compile(
 )
 
 
+# Only current executive identity questions; Japan has no president.
+_JAPAN_PM = re.compile(
+    r"\b(?:japan(?:ese)?(?:'s)?|jp)\s+(?:(?:current|present)\s+)?(?:pm|prime\s+minister)\b"
+    r"|\b(?:pm|prime\s+minister)\s+(?:of\s+|in\s+)?(?:japan|jp)\b"
+    r"|日本(?:の)?(?:現在の|今の)?(?:首相|総理大臣)"
+    r"|জাপান(?:ের)?\s*(?:বর্তমান\s*)?প্রধানমন্ত্রী",
+    re.IGNORECASE,
+)
+JAPAN_CURRENT_DIRECTORY = "https://www.kantei.go.jp/jp/rekidainaikaku/index.html"
+
+
 def officeholder_primary_domains(question: str) -> list[str] | None:
     """Server-owned official source scope; never trust a model-supplied URL."""
     if not (
@@ -224,6 +235,8 @@ def officeholder_primary_domains(question: str) -> list[str] | None:
     ):
         return None
     normalized = _normalized(question)
+    if _JAPAN_PM.search(normalized):
+        return ["kantei.go.jp"]
     if _US_PRESIDENT.search(normalized):
         return ["whitehouse.gov"]
     if _BD_PM_ROLE.search(normalized):
@@ -234,6 +247,8 @@ def officeholder_primary_domains(question: str) -> list[str] | None:
 def officeholder_authoritative_url(question: str) -> str | None:
     """Stable first-party endpoint. The live page must still be extracted."""
     domains = officeholder_primary_domains(question)
+    if domains == ["kantei.go.jp"]:
+        return JAPAN_CURRENT_DIRECTORY
     if domains == ["whitehouse.gov"]:
         return "https://www.whitehouse.gov/administration/"
     if domains == ["pmo.gov.bd", "cabinet.gov.bd"]:
@@ -289,6 +304,8 @@ def officeholder_source_query(question: str) -> str:
             "প্রধানমন্ত্রী ও মন্ত্রিগণ সরকারি তালিকা "
             "cabinet.gov.bd"
         )
+    if officeholder_primary_domains(question) == ["kantei.go.jp"]:
+        return "site:kantei.go.jp 歴代内閣 現職 内閣総理大臣 日本 current prime minister official cabinet"
     if officeholder_primary_domains(question) == ["whitehouse.gov"]:
         return "site:whitehouse.gov/administration/ current president of the United States"
     return question

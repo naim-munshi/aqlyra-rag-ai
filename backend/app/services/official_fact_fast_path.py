@@ -11,7 +11,7 @@ import re
 from urllib.parse import unquote, urlsplit
 
 from app.schemas.web_research import WebResearchSource
-from app.services.public_office_guard import officeholder_authoritative_url
+from app.services.public_office_guard import JAPAN_CURRENT_DIRECTORY, officeholder_authoritative_url
 
 
 _US_ADMINISTRATION_HEADING = re.compile(
@@ -107,6 +107,63 @@ def _extract_current_bd_name(page_text: str) -> str | None:
     return None
 
 
+
+# The stable directory explicitly separates 現職 from archived cabinets.
+# No numbered cabinet URL or incumbent name is embedded in this parser.
+_JP_CURRENT = re.compile(r"(?m)^\s*(?:#{1,6}\s*)?現職\s*$")
+_JP_ENTRY = re.compile(
+    r"(?m)^\s*(?:[-*]\s*)?(?:#{1,6}\s*)?第\s*([0-9０-９]{1,4})\s*代\s*$"
+    r"\s*(?:#{1,6}\s*)?([\u3400-\u9fff々〆ヶぁ-ゖァ-ヺ]{1,12}"
+    r"(?:[ \t\u3000]+[\u3400-\u9fff々〆ヶぁ-ゖァ-ヺ]{1,12}){1,3})\s*$"
+)
+_JP_TENURE = re.compile(
+    r"(?:令和|平成|昭和)\s*[0-9０-９元]+年\s*[0-9０-９]+月\s*[0-9０-９]+日\s*[～〜~]\s*現在"
+)
+
+def _extract_current_japan(page_text: str) -> tuple[int, str, str] | None:
+    page = page_text.replace("\r\n", "\n").replace("\r", "\n")
+    starts = list(_JP_CURRENT.finditer(page))
+    if len(starts) != 1:
+        return None
+    # Refuse a historical entry even if its name is otherwise well formed.
+    section = page[starts[0].end():]
+    next_section = re.search(r"(?m)^\s*#{1,3}\s*(?:令和|平成|昭和|大正|明治)\s*$", section)
+    if next_section:
+        section = section[:next_section.start()]
+    section = section[:1800]
+    entries = list(_JP_ENTRY.finditer(section))
+    if not entries:
+        return None
+    entry = entries[0]
+    entry_tail = section[entry.end():entries[1].start() if len(entries) > 1 else len(section)]
+    if not _JP_TENURE.search(entry_tail):
+        return None
+    name = " ".join(entry.group(2).split())
+    return int(entry.group(1)), name, ("現職\n" + entry.group(0).strip() + "\n" + entry_tail[:350].strip())
+
+
+def _japan_answer(question: str, sources: list[WebResearchSource], extracted_urls: set[str],
+                  pages: dict[str, str]) -> tuple[str, WebResearchSource] | None:
+    for source in sources:
+        if source.url != JAPAN_CURRENT_DIRECTORY or source.url not in extracted_urls:
+            continue
+        extracted = _extract_current_japan(pages.get(source.url, ""))
+        if extracted is None:
+            return None
+        _, name, evidence = extracted
+        if re.search(r"[\u3040-\u30ff\u3400-\u9fff]", question):
+            answer = f"現在の日本の内閣総理大臣は{name}です。"
+        elif re.search(r"[\u0980-\u09ff]", question):
+            answer = f"জাপানের বর্তমান প্রধানমন্ত্রী {name}।"
+        else:
+            answer = f"The current Prime Minister of Japan is {name}."
+        # Cite the actual current-tenure passage. The one-source fast lane
+        # cannot cite a second source; do not present romanization without it.
+        # Japanese spelling is an accurate fallback for any question language.
+        return f"{answer} {source.citation}", source.model_copy(update={"excerpt": evidence[:1500]})
+    return None
+
+
 def verified_officeholder_fast_answer(
     question: str,
     sources: list[WebResearchSource],
@@ -120,6 +177,9 @@ def verified_officeholder_fast_answer(
     if not official_url:
         return None
     pages = official_page_text_by_url or {}
+
+    if official_url == JAPAN_CURRENT_DIRECTORY:
+        return _japan_answer(question, sources, extracted_urls, pages)
 
     if official_url == "https://www.whitehouse.gov/administration/":
         for source in sources:

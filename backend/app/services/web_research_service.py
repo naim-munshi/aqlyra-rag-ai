@@ -298,6 +298,11 @@ def _research_web_tavily(
         raise ValueError("source_url requires URL mode")
     if time_range not in (None, "day", "week", "month", "year"):
         raise ValueError("Invalid time filter")
+    from app.services.public_office_guard import officeholder_primary_domains
+    japan_current = mode == "search" and officeholder_primary_domains(question) == ["kantei.go.jp"]
+    if japan_current:
+        include_domains = ["kantei.go.jp"]
+        time_range = None
     domains = [normalize_research_domain(domain) for domain in (include_domains or [])]
     if len(domains) > 3 or len(set(domains)) != len(domains):
         raise ValueError("At most three distinct trusted domains are allowed")
@@ -332,6 +337,10 @@ def _research_web_tavily(
                 "title": urlsplit(source_url).hostname or "Public page",
                 "published_date": None,
             }]
+        elif japan_current:
+            # A maintained first-party incumbent directory does not need a search ranking.
+            # Read it directly through the existing bounded Tavily extraction transport.
+            candidates = []
         else:
             # Only explicit Deep Chat requests use a second bounded search
             # for independent primary-source evidence. All URLs still pass
@@ -606,7 +615,7 @@ def _research_web_tavily(
 
     # Zero-provider fast lane for a strictly validated role/name on the
     # actual extracted first-party page. Never infer from search snippets.
-    if mode == "search" and pinned_official_url is not None and provider is None:
+    if mode == "search" and pinned_official_url is not None and (provider is None or japan_current):
         # A profile request should synthesize a relevant short biography,
         # not collapse the user's intent to the one-name fast lane.
         profile_question = bool(
@@ -646,7 +655,7 @@ def _research_web_tavily(
                 model_name="strict-first-party-parser-v1",
                 searched_at=datetime.now(timezone.utc),
             )
-        if not any(u in page_content for u in pinned_official_urls):
+        if japan_current or not any(u in page_content for u in pinned_official_urls):
             logger.warning("web_research_official_fact_fast_path status=no_verified_primary")
             raise WebResearchEvidenceError(
                 "Unable to verify the current official from an extracted government page"
@@ -952,7 +961,14 @@ def research_web(
     # A search snippet is NOT sufficient to establish a changing incumbent.
     # Until the DNS-pinned full page reader is explicitly enabled, retain the
     # proven Tavily full-evidence path for sensitive current officeholders.
-    from app.services.public_office_guard import is_public_officeholder_question
+    from app.services.public_office_guard import is_public_officeholder_question, officeholder_primary_domains
+    if mode == "search" and officeholder_primary_domains(question) == ["kantei.go.jp"]:
+        if option in ("tavily", "auto") and has_tavily:
+            kwargs["include_domains"] = ["kantei.go.jp"]
+            kwargs["time_range"] = None
+            return _research_web_tavily(question, max_sources, **kwargs)
+        # Do not turn a historical government search snippet into a current name.
+        raise WebResearchUnavailable("Current Japan directory extraction is unavailable")
     needs_current_primary_page = (
         is_public_officeholder_question(question)
         and not settings.SEARXNG_READ_PAGES_ENABLED
