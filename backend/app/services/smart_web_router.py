@@ -153,7 +153,7 @@ def _profile_subject(question: str) -> str | None:
     if not 3 <= len(question) <= 160 or "\n" in question or "\r" in question:
         return None
     if any(p.search(question) for p in (
-        _NO_WEB, _PRIVATE_ONLY, _PERSONAL_CONTEXT, _SENSITIVE, _PROFILE_PRIVATE,
+        _NO_WEB, _PRIVATE_ONLY, _PERSONAL_CONTEXT, _SENSITIVE,
     )) or is_offline_task(question):
         return None
     from app.product_identity.intent import detect_product_identity_intent
@@ -165,6 +165,8 @@ def _profile_subject(question: str) -> str | None:
     if not match:
         return None
     subject = next(value for value in match.groups() if value is not None).strip()
+    if _PROFILE_PRIVATE.search(subject):
+        return None
     if not 2 <= len(subject) <= 80 or not 1 <= len(subject.split()) <= 6:
         return None
     if not all(c.isalpha() or c.isspace() or c in "-'’・" or "\u0980" <= c <= "\u09ff"
@@ -241,15 +243,7 @@ def route_web_request(
     # Keep automatic normal chat working instead of turning all timely
     # questions into 503s; forced On/Deep still report missing setup clearly.
     if mode == "auto":
-        from app.services.searxng_provider import configured_searxng_url
-        has_tavily = bool(settings.TAVILY_API_KEY.strip()) or (
-            settings.TAVILY_KEYLESS_ENABLED and not settings.is_production
-        )
-        has_keyless = (
-            settings.WEB_SEARCH_PROVIDER in ("auto", "searxng")
-            and bool(configured_searxng_url())
-        )
-        if not has_tavily and not has_keyless:
+        if not _has_public_search_provider():
             return None
     primary = choose_web_mode(question, mode)
     if mode != "auto" or primary is not None:
@@ -275,12 +269,15 @@ def route_web_request(
     # Other self-contained subject questions can be semantically classified
     # rather than being excluded merely because a keyword is absent.
     profile = _profile_subject(question)
-    if not _CANDIDATE.search(question) and not profile:
+    # Ordinary definitions do not pay for a new classifier call. They
+    # remain eligible for one recovery only if the answer has a knowledge gap.
+    profile_selector = bool(profile and not re.match(r"^what\s+is\b", question.strip(), re.I))
+    if not _CANDIDATE.search(question) and not profile_selector:
         return None
     if not (
         _QUESTION.search(question)
         or _PUBLIC_LOOKUP_REQUEST.search(question)
-        or profile is not None
+        or profile_selector
     ):
         return None
     if settings.LLM_PROVIDER == "deterministic" and provider is None:

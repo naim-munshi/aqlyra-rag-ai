@@ -28,6 +28,9 @@ class NoModel:
 @pytest.mark.parametrize("question,expected", [
 
 
+    ("What is the capital of France?", None),
+    ("What is photosynthesis?", None),
+    ("What is the difference between RAM and ROM?", None),
     ("Explain binary search", None),
     ("How does a transistor work?", None),
 
@@ -176,3 +179,49 @@ def test_stable_topic_can_remain_direct_on_negative_selector():
     for question in ("What is photosynthesis?", "What is the capital of France?",
                      "What is the difference between RAM and ROM?"):
         assert smart_web_router.route_web_request(question, provider=Direct()) is None
+
+
+def test_authenticated_stream_recovers_public_profile_before_display(client, monkeypatch):
+    """SSE and JSON use the same recovery logic; no failed draft is displayed."""
+    monkeypatch.setattr(smart_web_router.settings, "WEB_SEARCH_PROVIDER", "auto")
+    monkeypatch.setattr(smart_web_router.settings, "LLM_PROVIDER", "deterministic")
+    from app.schemas.web_research import WebResearchSource
+    from app.services.chat_service import ChatExecutionResult
+    calls = []
+    def draft(**kwargs):
+        return ChatExecutionResult(
+            content="I don't have information on that person.", mode="normal",
+            provider_name="synthetic", model_name="synthetic", response_id=None,
+            citations=(), is_refusal=False, input_tokens=None,
+            output_tokens=None, total_tokens=None, evidence_tokens=None,
+        )
+    def research(question, **kwargs):
+        calls.append(question)
+        return SimpleNamespace(
+            answer="A verified public profile [W1].",
+            sources=[WebResearchSource(citation="[W1]", title="Public source",
+                url="https://example.org/profile", excerpt="Synthetic evidence",
+                published_date=None)],
+            provider_name="synthetic", model_name="synthetic",
+        )
+    monkeypatch.setattr(chat_service, "generate_normal_chat_reply", draft)
+    monkeypatch.setattr(chat_service, "research_web", research)
+    email = "adaptive-profile-stream@example.com"
+    assert client.post("/api/v1/auth/register", json={
+        "username": "adaptive_profile_stream", "email": email,
+        "password": "StrongPassword321!",
+    }).status_code == 201
+    login = client.post("/api/v1/auth/login", json={"email": email, "password": "StrongPassword321!"})
+    assert login.status_code == 200
+    auth = {"Authorization": f"Bearer {login.json()['access_token']}"}
+    created = client.post("/api/v1/conversations", json={"title": "Profile", "mode": "normal"}, headers=auth)
+    assert created.status_code == 201
+    identifier = created.json()["id"]
+    question = "tell me about fictional public figure"
+    result = client.post(f"/api/v1/conversations/{identifier}/messages/stream",
+                         json={"content": question, "web_mode": "auto"}, headers=auth)
+    assert result.status_code == 200
+    assert "event: complete" in result.text
+    assert "A verified public profile" in result.text
+    assert "I don't have information" not in result.text
+    assert calls == [question]
