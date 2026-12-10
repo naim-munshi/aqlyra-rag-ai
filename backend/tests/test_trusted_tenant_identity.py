@@ -48,6 +48,10 @@ def test_signed_tenant_assertion_denies_forgery_and_role_escape():
                     "auth_epoch,created_at,updated_at) VALUES "
                     "(:id,:email,:id,'synthetic',true,0,now(),now())"
                 ), {"id": user, "email": user + "@example.invalid"})
+                connection.execute(text(
+                    "INSERT INTO public.conversations (id,user_id,title,mode,is_pinned,created_at,updated_at) "
+                    "VALUES (:id,:owner,\'synthetic\',\'normal\',false,now(),now())"
+                ), {"id": "conversation-" + user, "owner": user})
             connection.exec_driver_sql("SET LOCAL SESSION AUTHORIZATION aqlyra_api_login")
             connection.exec_driver_sql("SET LOCAL ROLE aqlyra_tenant_runtime")
             xid, pid, now = connection.execute(text(
@@ -96,13 +100,22 @@ def test_signed_tenant_assertion_denies_forgery_and_role_escape():
             with connection.begin_nested() as savepoint:
                 with pytest.raises(DBAPIError) as error:
                     connection.execute(text(
-                        "UPDATE public.users SET id=:other WHERE id=:owner"
+                        "UPDATE public.conversations SET user_id=:other WHERE user_id=:owner"
                     ), {"other": two, "owner": one})
                 assert error.value.orig.sqlstate == "42501"
                 savepoint.rollback()
 
             assert connection.execute(text(
                 "SELECT has_table_privilege(current_user,'aqlyra_identity.signing_key','SELECT')"
+            )).scalar_one() is False
+            for column, privilege in (("hashed_password", "SELECT"), ("google_subject", "SELECT"),
+                                      ("auth_epoch", "UPDATE"), ("email_verified_at", "UPDATE"),
+                                      ("is_active", "UPDATE")):
+                assert connection.execute(text(
+                    "SELECT has_column_privilege(current_user,'public.users',:column,:privilege)"
+                ), {"column": column, "privilege": privilege}).scalar_one() is False
+            assert connection.execute(text(
+                "SELECT has_table_privilege(current_user,'public.agent_daily_usage','INSERT,UPDATE,DELETE')"
             )).scalar_one() is False
             for role in ("aqlyra_identity_verifier", "aqlyra_auth_runtime",
                          "aqlyra_admin_runtime", "aqlyra_worker_runtime"):
@@ -112,7 +125,7 @@ def test_signed_tenant_assertion_denies_forgery_and_role_escape():
             connection.exec_driver_sql("RESET ROLE")
             assert connection.execute(text(
                 "SELECT current_user=session_user AND "
-                "NOT has_table_privilege(current_user,'public.users','SELECT')"
+                "NOT has_any_column_privilege(current_user,'public.users','SELECT')"
             )).scalar_one() is True
         finally:
             transaction.rollback()

@@ -6,7 +6,13 @@ CREATE ROLE aqlyra_api_login LOGIN NOINHERIT NOSUPERUSER NOCREATEDB NOCREATEROLE
 CREATE ROLE aqlyra_auth_runtime NOLOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS;
 CREATE ROLE aqlyra_admin_runtime NOLOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS;
 CREATE ROLE aqlyra_worker_runtime NOLOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS;
-GRANT aqlyra_tenant_runtime TO aqlyra_api_login;
+GRANT aqlyra_tenant_runtime TO aqlyra_api_login WITH INHERIT FALSE, SET TRUE;
+-- Auth secrets and security-state writes belong to an independently reviewed auth interface.
+REVOKE SELECT, UPDATE ON public.users FROM aqlyra_tenant_runtime;
+GRANT SELECT (id, email, username, email_verified_at, auth_epoch, is_active, created_at, updated_at) ON public.users TO aqlyra_tenant_runtime;
+GRANT UPDATE (username, updated_at) ON public.users TO aqlyra_tenant_runtime;
+-- Metering is service-owned; a tenant must not edit its own budget accounting.
+REVOKE INSERT, UPDATE, DELETE ON public.agent_daily_usage FROM aqlyra_tenant_runtime;
 CREATE SCHEMA aqlyra_identity AUTHORIZATION aqlyra_identity_verifier;
 CREATE SCHEMA aqlyra_identity_crypto;
 CREATE EXTENSION pgcrypto WITH SCHEMA aqlyra_identity_crypto;
@@ -25,7 +31,7 @@ RETURNS text
 LANGUAGE plpgsql
 STABLE
 SECURITY DEFINER
-SET search_path = pg_catalog, aqlyra_identity
+SET search_path = pg_catalog, aqlyra_identity, pg_temp
 AS $identity$
 DECLARE
     assertion text;
@@ -68,7 +74,7 @@ BEGIN
         <> aqlyra_identity_crypto.hmac(expected_signature, secret_key, 'sha256')
     THEN RETURN NULL; END IF;
     RETURN fields[3];
-END
+END;
 $identity$;
 ALTER FUNCTION aqlyra_identity.current_tenant() OWNER TO aqlyra_identity_verifier;
 REVOKE ALL ON FUNCTION aqlyra_identity.current_tenant() FROM PUBLIC;
