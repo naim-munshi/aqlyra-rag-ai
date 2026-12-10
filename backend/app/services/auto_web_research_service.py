@@ -82,9 +82,9 @@ _OFFLINE_TASK = re.compile(
 # applications, price lists and schedules do need fresh source discovery.
 _YEAR_BOUND_PUBLIC_LOOKUP = re.compile(
     r"\b20\d{2}\b.{0,75}\b(?:admissions?|application deadlines?|"
-    r"scholarships?|tuition|visa requirements?|tax rates?|schedules?|elections?)\b"
+    r"scholarships?|tuition|visa requirements?|tax rates?|schedules?|elections?|events?|news|headlines)\b"
     r"|\b(?:admissions?|application deadlines?|scholarships?|tuition|"
-    r"visa requirements?|tax rates?|schedules?|elections?)\b.{0,75}\b20\d{2}\b",
+    r"visa requirements?|tax rates?|schedules?|elections?|events?|news|headlines)\b.{0,75}\b20\d{2}\b",
     re.IGNORECASE,
 )
 

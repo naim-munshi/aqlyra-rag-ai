@@ -76,7 +76,7 @@ _DIRECT_PUBLIC_LIVE_LOOKUP = re.compile(
     r"|^[a-z][a-z ]{1,35}\s+(?:weather|forecast)\??$"
     r"|\b(?:news|headlines)\s+(?:about|in|from|for)\s+[a-z]"
     r"|\b(?:latest|breaking|today'?s)\s+(?:news|headlines)\b"
-    r"|^(?:[A-Z]{3}\s*(?:to|/)\s*[A-Z]{3})(?:\s+(?:rate|exchange rate))?\??$"
+
     r"|^(?:[a-z][a-z0-9 .-]{1,45})\s+(?:stock price|share price|exchange rate|live score|flight status)\??$"
     r"|(?:為替レート|株価|運航状況)\s*(?:を教えて|は？|は\?)?$"
     r"|(?:東京|大阪|京都|日本).{0,10}(?:天気|天候|気温)"
@@ -84,6 +84,23 @@ _DIRECT_PUBLIC_LIVE_LOOKUP = re.compile(
     r"|(?:জাপান|টোকিও|বাংলাদেশ).{0,18}(?:আবহাওয়া|আবহাওয়া)",
     re.IGNORECASE,
 )
+_CURRENCY_CODES = frozenset({
+    "USD", "EUR", "JPY", "GBP", "BDT", "INR", "CNY", "KRW", "CAD",
+    "AUD", "CHF", "SGD", "HKD", "NZD", "AED", "SAR", "THB", "MYR",
+    "IDR", "PHP", "VND", "NPR", "PKR", "SEK", "NOK", "DKK", "PLN",
+    "BRL", "MXN", "ZAR", "TRY",
+})
+_CURRENCY_PAIR = re.compile(
+    r"^(?:[0-9]+(?:\.[0-9]+)?\s*)?([a-z]{3})\s*(?:to|/)\s*([a-z]{3})"
+    r"(?:\s+(?:rate|exchange rate))?\??$", re.IGNORECASE,
+)
+
+
+def _is_currency_lookup(question: str) -> bool:
+    match = _CURRENCY_PAIR.fullmatch(question.strip())
+    return bool(match and all(code.upper() in _CURRENCY_CODES for code in match.groups()))
+
+
 _CREATIVE_REQUEST = re.compile(
     r"^\s*(?:write|draft|compose|create|generate|translate|rewrite|"
     r"summarize|explain|invent|make\s+up)\b"
@@ -151,7 +168,9 @@ def route_web_request(
         return None
     # High-confidence live public data should not depend on an extra LLM
     # selector call, which can fail or return invalid JSON on Render Free.
-    if not _CREATIVE_REQUEST.search(question) and _DIRECT_PUBLIC_LIVE_LOOKUP.search(question):
+    if not _CREATIVE_REQUEST.search(question) and (
+        _DIRECT_PUBLIC_LIVE_LOOKUP.search(question) or _is_currency_lookup(question)
+    ):
         return "search"
     if not _CANDIDATE.search(question):
         return None
