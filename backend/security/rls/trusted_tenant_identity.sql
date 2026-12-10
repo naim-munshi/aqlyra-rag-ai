@@ -1,0 +1,81 @@
+-- DISPOSABLE ACCEPTANCE ONLY. Not an Alembic migration or production rollout.
+-- Requires the existing staged tenant policies/role in the same test database.
+-- Do not execute against live Neon. No passwords or key material in this file.
+CREATE ROLE aqlyra_identity_verifier NOLOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS;
+CREATE ROLE aqlyra_api_login LOGIN NOINHERIT NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS;
+CREATE ROLE aqlyra_auth_runtime NOLOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS;
+CREATE ROLE aqlyra_admin_runtime NOLOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS;
+CREATE ROLE aqlyra_worker_runtime NOLOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS;
+GRANT aqlyra_tenant_runtime TO aqlyra_api_login WITH INHERIT FALSE, SET TRUE;
+-- Auth secrets and security-state writes belong to an independently reviewed auth interface.
+REVOKE SELECT, UPDATE ON public.users FROM aqlyra_tenant_runtime;
+GRANT SELECT (id, email, username, email_verified_at, auth_epoch, is_active, created_at, updated_at) ON public.users TO aqlyra_tenant_runtime;
+GRANT UPDATE (username, updated_at) ON public.users TO aqlyra_tenant_runtime;
+-- Metering is service-owned; a tenant must not edit its own budget accounting.
+REVOKE INSERT, UPDATE, DELETE ON public.agent_daily_usage FROM aqlyra_tenant_runtime;
+CREATE SCHEMA aqlyra_identity AUTHORIZATION aqlyra_identity_verifier;
+CREATE SCHEMA aqlyra_identity_crypto;
+CREATE EXTENSION pgcrypto WITH SCHEMA aqlyra_identity_crypto;
+REVOKE ALL ON SCHEMA aqlyra_identity, aqlyra_identity_crypto FROM PUBLIC;
+GRANT USAGE ON SCHEMA aqlyra_identity TO aqlyra_tenant_runtime;
+GRANT USAGE ON SCHEMA aqlyra_identity_crypto TO aqlyra_identity_verifier;
+CREATE TABLE aqlyra_identity.signing_key (
+    singleton boolean PRIMARY KEY CHECK (singleton),
+    secret bytea NOT NULL CHECK (octet_length(secret) >= 32)
+);
+ALTER TABLE aqlyra_identity.signing_key OWNER TO aqlyra_identity_verifier;
+REVOKE ALL ON aqlyra_identity.signing_key FROM PUBLIC, aqlyra_tenant_runtime, aqlyra_api_login;
+
+CREATE FUNCTION aqlyra_identity.current_tenant()
+RETURNS text
+LANGUAGE plpgsql
+STABLE
+SECURITY DEFINER
+SET search_path = pg_catalog, aqlyra_identity, pg_temp
+AS $identity$
+DECLARE
+    assertion text;
+    payload text;
+    signature text;
+    fields text[];
+    secret_key bytea;
+    now_epoch bigint;
+    expiry bigint;
+    expected_signature bytea;
+BEGIN
+    -- SECURITY DEFINER changes current_user, not the authenticated session_user.
+    IF session_user <> 'aqlyra_api_login' THEN RETURN NULL; END IF;
+    assertion := current_setting('aqlyra.tenant_assertion', true);
+    IF assertion IS NULL OR length(assertion) > 512 THEN RETURN NULL; END IF;
+    IF assertion !~ '^[^;]+[.][0-9a-f]{64}$' THEN RETURN NULL; END IF;
+    payload := split_part(assertion, '.', 1);
+    signature := split_part(assertion, '.', 2);
+    IF assertion <> payload || '.' || signature THEN RETURN NULL; END IF;
+    fields := string_to_array(payload, '|');
+    IF cardinality(fields) <> 7 OR fields[1] <> 'v1'
+        OR fields[2] <> 'aqlyra-tenant-runtime'
+        OR fields[3] !~ '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$'
+        OR fields[4] <> session_user::text
+        OR fields[5] IS DISTINCT FROM pg_current_xact_id_if_assigned()::text
+        OR fields[6] <> pg_backend_pid()::text
+        OR fields[7] !~ '^[0-9]{1,10}$'
+    THEN RETURN NULL; END IF;
+    now_epoch := floor(extract(epoch FROM statement_timestamp()))::bigint;
+    expiry := fields[7]::bigint;
+    IF expiry <= now_epoch OR expiry > now_epoch + 120 THEN RETURN NULL; END IF;
+    SELECT secret INTO secret_key FROM aqlyra_identity.signing_key WHERE singleton;
+    IF secret_key IS NULL THEN RETURN NULL; END IF;
+    expected_signature := aqlyra_identity_crypto.hmac(
+        convert_to(payload, 'UTF8'), secret_key, 'sha256'
+    );
+    -- Compare keyed hashes of the supplied and expected MAC rather than
+    -- exposing a direct prefix-comparison oracle on the original MAC.
+    IF aqlyra_identity_crypto.hmac(decode(signature, 'hex'), secret_key, 'sha256')
+        <> aqlyra_identity_crypto.hmac(expected_signature, secret_key, 'sha256')
+    THEN RETURN NULL; END IF;
+    RETURN fields[3];
+END;
+$identity$;
+ALTER FUNCTION aqlyra_identity.current_tenant() OWNER TO aqlyra_identity_verifier;
+REVOKE ALL ON FUNCTION aqlyra_identity.current_tenant() FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION aqlyra_identity.current_tenant() TO aqlyra_tenant_runtime;
