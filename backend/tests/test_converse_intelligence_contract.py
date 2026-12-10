@@ -81,7 +81,10 @@ def test_auto_web_failure_returns_honest_reply_without_model_or_fake_sources(mon
     monkeypatch.setattr(chat_service, "generate_web_chat_reply", fail)
     monkeypatch.setattr(chat_service, "generate_normal_chat_reply",
                         lambda **kwargs: pytest.fail("Do not guess live facts with a model"))
-    args = dict(db=Mock(), conversation=SimpleNamespace(mode="normal", id="c", user_id="u"),
+    db = Mock()
+    # Model an actual empty conversation history for the local follow-up resolver.
+    db.scalars.return_value.all.return_value = []
+    args = dict(db=db, conversation=SimpleNamespace(mode="normal", id="c", user_id="u"),
                 message=question, routed_web_mode="search")
     result = chat_service.execute_chat_turn(**args, web_mode="auto")
     assert result.content
