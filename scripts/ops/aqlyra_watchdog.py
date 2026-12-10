@@ -1,4 +1,4 @@
-"""Bounded public Aqlyra watchdog; never sends credentials or writes user data."""
+"""Bounded public Aqlyra Watchcat; never sends credentials or writes user data."""
 import json
 import os
 import time
@@ -9,8 +9,9 @@ FRONTEND = "https://aqlyra-ai.vercel.app"
 API = "https://aqlyra-api-free-launch.onrender.com/api/v1"
 MAX_BYTES = 512_000
 ATTEMPTS = 6
-TIMEOUT = 15
-RETRY_DELAY = 15
+TIMEOUT = 12
+RETRY_DELAYS = (3, 7, 12, 20, 25)
+TERMINAL_HTTP = {400, 401, 403, 404, 405, 429}
 
 
 class NoRedirect(HTTPRedirectHandler):
@@ -21,8 +22,8 @@ class NoRedirect(HTTPRedirectHandler):
 def get(url):
     request = Request(url, headers={
         "Accept": "application/json, text/html",
-        "User-Agent": "Aqlyra-Uptime-Watchdog/1.0",
-        "Cache-Control": "no-cache",
+        "User-Agent": "Aqlyra-Watchcat/2.0",
+        "Cache-Control": "no-cache, no-store",
     }, method="GET")
     with build_opener(NoRedirect()).open(request, timeout=TIMEOUT) as response:
         if response.status != 200:
@@ -52,40 +53,69 @@ def api_ready(body):
     )
 
 
-def probe(label, url, validate, *, fetch=get, sleep=time.sleep):
+def probe(label, url, validate, *, fetch=get, sleep=time.sleep, clock=time.monotonic, evidence=None):
+    start = clock()
+    outcome = "unavailable"
+    first_latency = None
     for attempt in range(1, ATTEMPTS + 1):
+        before = clock()
+        terminal = False
         try:
             if validate(fetch(url)):
-                print(f"PASS {label} attempt={attempt}", flush=True)
-                return True
+                outcome = "first_attempt_ready" if attempt == 1 else "recovered"
+            else:
+                outcome = "not_ready"
         except HTTPError as exc:
+            outcome = "http_" + str(exc.code)
+            terminal = exc.code in TERMINAL_HTTP
             print(f"HTTP {label} status={exc.code}", flush=True)
         except (URLError, OSError, ValueError) as exc:
-            # Only class name; never log URLs, payloads or exception text.
+            outcome = "invalid_response" if isinstance(exc, ValueError) else "transport_error"
             print(f"ERROR {label} type={type(exc).__name__}", flush=True)
-        print(f"RETRY {label} attempt={attempt}/{ATTEMPTS}", flush=True)
-        if attempt < ATTEMPTS:
-            sleep(RETRY_DELAY)
-    print(f"FAIL {label}", flush=True)
+        if attempt == 1:
+            first_latency = round((clock() - before) * 1000)
+        ready = outcome in {"first_attempt_ready", "recovered"}
+        if ready or terminal or attempt == ATTEMPTS:
+            elapsed = round((clock() - start) * 1000)
+            record = {"label": label, "ready": ready, "first_attempt_ready": attempt == 1 and ready,
+                      "attempts": attempt, "outcome": outcome, "terminal": terminal, "first_latency_ms": first_latency,
+                      "elapsed_ms": elapsed}
+            if evidence is not None:
+                evidence.append(record)
+            print("WATCHCAT " + json.dumps(record, sort_keys=True), flush=True)
+            return ready
+        sleep(RETRY_DELAYS[attempt - 1])
     return False
 
 
 def main():
     # Warm the API and validate real dependencies before the frontend proxy.
     # Do not ping the other Render services: workspace free hours are shared.
-    direct = probe("API dependency readiness", API + "/readiness", api_ready)
-    frontend = probe("Frontend readiness proxy", FRONTEND + "/api/health", frontend_ready)
+    evidence = []
+    direct = probe("API dependency readiness", API + "/readiness", api_ready, evidence=evidence)
+    terminal_direct = bool(evidence and evidence[0]["terminal"])
+    # The frontend readiness proxy also calls the API. Do not amplify a 429.
+    rate_limited = bool(evidence and evidence[0]["outcome"] == "http_429")
+    frontend = False if rate_limited else probe(
+        "Frontend readiness proxy", FRONTEND + "/api/health", frontend_ready, evidence=evidence
+    )
     # A free instance can finish waking during the frontend probe.
     # One bounded final direct check avoids a false outage in that case.
-    if not direct and frontend:
-        direct = probe("API dependency readiness after warmup", API + "/readiness", api_ready)
+    if not direct and frontend and not terminal_direct:
+        direct = probe("API dependency readiness after warmup", API + "/readiness", api_ready, evidence=evidence)
     ready = direct and frontend
     summary = os.environ.get("GITHUB_STEP_SUMMARY")
     if summary:
         with open(summary, "a", encoding="utf-8") as output:
-            output.write("### Aqlyra uptime watchdog\n")
+            output.write("### Aqlyra Watchcat\n")
             output.write(f"- API readiness: {'PASS' if direct else 'FAIL'}\n")
             output.write(f"- Frontend readiness: {'PASS' if frontend else 'FAIL'}\n")
+            for item in evidence:
+                output.write(f"- {item['label']}: {item['outcome']}; "
+                             f"{item['attempts']} attempts; {item['elapsed_ms']} ms total.\n")
+            if rate_limited:
+                output.write("- Frontend probe skipped to respect backend rate limit.\n")
+            output.write("- Retry recovery is not first-attempt availability.\n")
             output.write("- No authenticated requests or production data mutations.\n")
     return 0 if ready else 1
 

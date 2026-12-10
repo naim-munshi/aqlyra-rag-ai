@@ -56,3 +56,7 @@ The validator emits fixture hashes and counts only. It uses no network, model,
 database, credentials, or production inputs. Pin the hashes in evaluation
 reports. If results drive tuning, use newly labeled cases for the next
 holdout. This small authored corpus is not evidence of production accuracy.
+
+## Planner contract (separate synthetic tests)
+
+The existing Harness now preserves the original query first and adds distinct bounded clauses for no-space Japanese punctuation, Bengali danda and multi-part requests. Duplicate detection happens after the 500-character cap. At most three retrievals are still permitted; final requested clauses are prioritized when the cap cannot cover every part. The frozen cases and corpus are unchanged; these planner changes are tested on separate synthetic examples and require paired evidence-quality evaluation before any claim of improvement.

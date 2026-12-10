@@ -26,27 +26,27 @@ On a checkout of the intended release branch:
 
 ```bash
 python3 -m unittest discover -s scripts/ops -p 'test_*.py' -v
-python3 scripts/ops/release_gate.py --json
+python3 scripts/ops/release_gate.py --expected-sha "$REVIEWED_COMMIT_SHA" --json
 # For another explicitly selected release candidate:
-# python3 scripts/ops/release_gate.py --release-branch BRANCH_NAME --json
+# python3 scripts/ops/release_gate.py --release-branch BRANCH_NAME --expected-sha "$REVIEWED_COMMIT_SHA" --json
 ```
+
+The `--expected-sha` option is mandatory. Set `REVIEWED_COMMIT_SHA` to the full SHA you reviewed, not a new lookup of the
+branch. The script checks the branch again before reporting success. This is
+a point-in-time check; pin the same SHA in any subsequent deployment step.
 
 The release script verifies that (1) `main` reports protected,
 (2) an **active enforced default-branch ruleset** requires at least one
 independent approval, approval of the latest reviewable push, stale-review
 dismissal, resolved review conversations, no bypass actors, all 11 exact job
 check contexts with strict head checks, and non-fast-forward/deletion
-restrictions, and (3) the latest attempts of all seven required workflows
+restrictions, (3) the exact release branch reports protected and has an active exact-ref ruleset with the same safeguards plus PostgreSQL 18 staged tenant RLS acceptance, frontend security and semantic worker checks, and (4) the latest attempts of all eight required workflows
 passed against the **exact** current release branch HEAD. It does
 not deploy or approve production, and always reports
 `production_approved=false`.
 
 Follow [the exact main-branch Ruleset setup](GITHUB_RULESET.md) first.
-The owner has saved and API-verified one required approving review. The live
-ruleset readback still reports `require_last_push_approval=false`; enable
-**Require approval of the most recent reviewable push** in the existing
-[GitHub Ruleset](https://github.com/naim-munshi/aqlyra-rag-ai/settings/rules)
-before merge. Keep stale-review dismissal, review-thread resolution, all
+The production release gate deliberately requires independent approval and latest-push approval; current solo-developer source merge settings are not proof that these production requirements are met. Check the live rulesets independently before promotion. Do not weaken or silently modify them. Keep stale-review dismissal, review-thread resolution, all
 required checks, deletion/force-push restrictions and the empty bypass list.
 A green GitHub workflow named "Merge Gate" **does not** replace these controls.
 
@@ -99,8 +99,8 @@ before collecting any new sensitive files.
 5. Test each gate above with two independently created accounts.
    Confirm no unauthorized data leaves the selected tenant. Record
    only sanitized outcomes in Issue #34.
-6. On failure: halt the rollout, preserve logs (without PII), fix in a
-   **new PR**, rerun exact-head CI and staging acceptance.
+6. On failure: halt the rollout, preserve logs (without PII), fix in the
+   **existing workstream PR**, rerun exact-head CI and staging acceptance.
 7. Only after evidence is complete should the owner approve merging
    the reviewed branch and scheduling a controlled production release.
 
@@ -124,3 +124,7 @@ public ingress, rotate exposed credentials, revoke sessions, preserve
 forensic logs securely and recover only from independently verified
 backups. No script in this repository should automatically wipe live
 database/upload volumes or silently roll back migrations.
+
+## December 9 reconciliation
+
+#298 consolidates exact-SHA pinning, the release-rule verification portion of #213 and the semantic-worker release gate from #82. Require an exact, exclusion-free release ruleset instead of approximating GitHub glob matching. PostgreSQL 18 disposable acceptance was added by #207 and is required for release protection; real Neon staging acceptance remains separate. The gate never changes rulesets or authorizes deployment. The other #213 storage implementation and release-workflow coverage must be reviewed separately; this does not justify closing #213.
