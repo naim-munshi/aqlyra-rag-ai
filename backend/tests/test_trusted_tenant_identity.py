@@ -439,6 +439,41 @@ def test_signed_runtime_real_login_pool_reuse_and_concurrency(monkeypatch):
                 b = executor.submit(inspect, two, barrier, True)
                 assert a.result(timeout=20)[0] != b.result(timeout=20)[0]
 
+        # Actual retrieval service, deterministic embeddings, no provider calls.
+        from types import SimpleNamespace
+        from app.retrieval.types import RetrievalQuery
+        from app.services.retrieval_service import search_similar_chunks, score_specific_chunks
+
+        class NoExternalProvider:
+            info = SimpleNamespace(provider_name="synthetic",model_name="identical",dimension=384)
+            def embed_query(self, _text):
+                pytest.fail("Retrieval must not send this test query to an external provider")
+
+        provider = NoExternalProvider()
+        query_vector = [1.0] + [0.0]*383
+        for subject, other in ((one,two),(two,one)):
+            with Session(tenant_engine) as session:
+                bind_authenticated_tenant(session,subject)
+                own = RetrievalQuery(user_id=subject,text="synthetic",top_k=40)
+                hits = search_similar_chunks(session,own,provider,query_vector)
+                assert len(hits)==20
+                assert all(h.document_id.startswith(subject) and h.content==subject+"-marker" for h in hits)
+                foreign_doc = RetrievalQuery(user_id=subject,text="synthetic",
+                                             document_ids=(other+"-doc-1",))
+                assert search_similar_chunks(session,foreign_doc,provider,query_vector)==[]
+                assert set(score_specific_chunks(session,own,
+                    (subject+"-doc-1-chunk-1",other+"-doc-1-chunk-1"),
+                    provider,query_vector)) == {subject+"-doc-1-chunk-1"}
+                forged = RetrievalQuery(user_id=other,text="synthetic")
+                with pytest.raises(PermissionError,match="authenticated tenant"):
+                    search_similar_chunks(session,forged,provider)
+                with pytest.raises(PermissionError,match="authenticated tenant"):
+                    score_specific_chunks(session,forged,(other+"-doc-1-chunk-1",),provider)
+            with Session(tenant_engine) as unbound:
+                with pytest.raises(PermissionError,match="authenticated tenant"):
+                    search_similar_chunks(unbound,own,provider)
+                assert not unbound.in_transaction()
+
         # Data-layer tests intentionally omit application tenant predicates.
         # Identical vectors must not make another tenant's content retrievable.
         for subject, other in ((one,two),(two,one)):
@@ -513,6 +548,9 @@ def test_signed_runtime_real_login_pool_reuse_and_concurrency(monkeypatch):
                 forged = {**headers, "X-Tenant-Assertion": "forged", "X-Tenant-ID":other}
                 foreign = client.get("/api/v1/documents/" + other + "-doc-1", headers=forged)
                 assert foreign.status_code == 404 and other not in foreign.text
+                foreign_file = client.get("/api/v1/documents/" + other + "-doc-1/content",headers=headers)
+                assert foreign_file.status_code == 404 and other not in foreign_file.text
+                assert "location" not in foreign_file.headers
                 denied = client.delete("/api/v1/documents/" + other + "-doc-1", headers=headers)
                 assert denied.status_code == 404
                 logout = client.post("/api/v1/auth/logout",headers=headers)

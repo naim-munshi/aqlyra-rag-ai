@@ -122,6 +122,17 @@ def bind_authenticated_tenant(session: Session, user_id: str) -> None:
     session.info[_TENANT_INFO_KEY] = user_id
 
 
+def require_bound_tenant(session: Session, user_id: str) -> None:
+    """Reject mismatched service inputs before provider or database work."""
+    if settings.TENANT_RLS_SIGNED_ASSERTIONS and (
+        session.info.get(_TENANT_INFO_KEY) != user_id
+        or not user_id
+        or session.info.get(_AUTH_INFO_KEY)
+        or session.info.get(_ADMIN_INFO_KEY)
+    ):
+        raise PermissionError("Retrieval requires the authenticated tenant scope")
+
+
 @event.listens_for(Session, "after_begin")
 def _install_scoped_tenant_role(
     session: Session, transaction, connection,
