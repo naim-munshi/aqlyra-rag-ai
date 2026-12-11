@@ -53,8 +53,12 @@ def issue_password_reset(db: Session, email: str) -> tuple[str, str] | None:
     current.expires_at = now + timedelta(
         minutes=settings.PASSWORD_RESET_CODE_TTL_MINUTES
     )
+    # Commit expires ORM objects. Capture the already-authorized recipient
+    # first so SQLAlchemy cannot reload the full User (including forbidden
+    # credential columns) under the restricted recovery login.
+    recipient = user.email
     db.commit()
-    return user.email, code
+    return recipient, code
 
 def discard_password_reset(db: Session, email: str) -> None:
     user = _locked_recovery_user(db, email)

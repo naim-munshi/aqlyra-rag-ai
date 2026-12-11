@@ -201,3 +201,30 @@ def test_signed_mode_cannot_be_activated_in_production_or_without_key():
         "TENANT_RLS_SIGNED_ASSERTIONS":True, "TENANT_ASSERTION_KEY_HEX":SecretStr("")})
     with pytest.raises(ValueError, match="independent"):
         candidate.validate_provider_configuration()
+
+
+def test_signed_account_services_reject_conflicting_scopes(signed_mode):
+    from app.database.connection import _AUTH_INFO_KEY, _RECOVERY_INFO_KEY
+    session = FakeSession()
+    session.info.update({_AUTH_INFO_KEY: True, _RECOVERY_INFO_KEY: True})
+    connection = SignedConnection(signed_mode)
+    with pytest.raises(RuntimeError, match="Conflicting account service scopes"):
+        _install_scoped_tenant_role(session, None, connection)
+    assert connection.calls == []
+
+
+def test_recovery_url_rejects_login_role_and_other_database(signed_mode):
+    from pydantic import SecretStr
+    candidate = settings.model_copy(update={
+        "APP_ENV":"development",
+        "DATABASE_URL":"postgresql+psycopg://aqlyra_api_login:synthetic@localhost/aqlyra_stage",
+        "TENANT_RLS_AUTH_DATABASE_URL":SecretStr(""),
+        "TENANT_RLS_RECOVERY_DATABASE_URL":SecretStr(
+            "postgresql+psycopg://aqlyra_auth_login:synthetic@localhost/aqlyra_stage"),
+    })
+    with pytest.raises(ValueError, match="designated service login"):
+        candidate.validate_provider_configuration()
+    candidate.TENANT_RLS_RECOVERY_DATABASE_URL = SecretStr(
+        "postgresql+psycopg://aqlyra_recovery_login:synthetic@localhost/other_database")
+    with pytest.raises(ValueError, match="designated service login"):
+        candidate.validate_provider_configuration()

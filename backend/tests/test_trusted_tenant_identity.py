@@ -588,6 +588,8 @@ def test_signed_runtime_real_login_pool_reuse_and_concurrency(monkeypatch):
             assert client.post("/api/v1/auth/reset-password",json=payload).status_code==400
             old_headers={"Authorization":"Bearer "+prior_login.json()["access_token"]}
             assert client.get("/api/v1/documents",headers=old_headers).status_code==401
+            assert client.post("/api/v1/auth/refresh",json={
+                "refresh_token":prior_login.json()["refresh_token"]}).status_code==401
             assert client.post("/api/v1/auth/login",json={"email":email,"password":synthetic_password}).status_code==401
             assert client.post("/api/v1/auth/login",json={"email":email,"password":new_password}).status_code==200
             assert client.post("/api/v1/auth/login",json={"email":other_email,"password":synthetic_password}).status_code==200
@@ -597,6 +599,26 @@ def test_signed_runtime_real_login_pool_reuse_and_concurrency(monkeypatch):
                 assert recovery.execute(text("SELECT has_table_privilege(current_user,:table,'SELECT')"),{"table":table}).scalar_one() is False
             assert recovery.execute(text("SELECT has_column_privilege(current_user,'public.users','hashed_password','SELECT')")).scalar_one() is False
             assert recovery.execute(text("SELECT has_column_privilege(current_user,'public.users','email','UPDATE')")).scalar_one() is False
+            # Actual SQL denial, not merely introspection; keep privileges tight.
+            for forbidden in (
+                "SELECT hashed_password FROM public.users",
+                "SELECT google_subject FROM public.users",
+                "SELECT id FROM public.documents",
+                "SELECT session_id FROM public.refresh_sessions",
+            ):
+                with pytest.raises(DBAPIError) as error:
+                    with recovery.begin_nested():
+                        recovery.exec_driver_sql(forbidden)
+                assert error.value.orig.sqlstate=="42501"
+            recovery.rollback()
+        with Session(recovery_engine) as wrong_service:
+            wrong_service.info[connection_module._AUTH_INFO_KEY] = True
+            with pytest.raises(RuntimeError,match="isolated auth login"):
+                wrong_service.execute(text("SELECT 1"))
+        with Session(auth_engine) as wrong_service:
+            wrong_service.info[connection_module._RECOVERY_INFO_KEY] = True
+            with pytest.raises(RuntimeError,match="isolated auth login"):
+                wrong_service.execute(text("SELECT 1"))
         # Actual auth login cannot read private documents or change credentials.
         with auth_engine.connect() as auth:
             auth.exec_driver_sql("SET LOCAL ROLE aqlyra_auth_runtime")
