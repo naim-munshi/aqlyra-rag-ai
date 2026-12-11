@@ -65,6 +65,10 @@ def test_signed_tenant_assertion_denies_forgery_and_role_escape():
                 connection.exec_driver_sql("ALTER TABLE public." + identifier + " FORCE ROW LEVEL SECURITY")
             audit = (RLS / "tenant_isolation_catalog_audit.sql").read_text()
             connection.exec_driver_sql("SET LOCAL SESSION AUTHORIZATION aqlyra_api_login")
+            # Do not grant direct schema access just to make the audit pass.
+            assert connection.execute(text(
+                "SELECT has_schema_privilege(session_user,'aqlyra_identity','USAGE')"
+            )).scalar_one() is False
             catalog = connection.execute(text(audit)).mappings().one()
             assert catalog["expected_api_login_name"] is True
             assert catalog["signed_policy_candidates"] == 20, dict(catalog)

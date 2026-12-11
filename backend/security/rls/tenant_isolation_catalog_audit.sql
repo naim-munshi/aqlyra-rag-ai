@@ -20,6 +20,13 @@ WITH scoped(name) AS (VALUES
 ), reachable AS (
     SELECT r.* FROM pg_roles r
     WHERE pg_has_role(session_user, r.oid, 'MEMBER')
+), verifier AS (
+    -- Resolve the exact zero-argument function from catalogs. Name-to-regprocedure
+    -- resolution requires schema USAGE, which the unswitched login must not have.
+    SELECT p.oid
+    FROM pg_proc p JOIN pg_namespace n ON n.oid=p.pronamespace
+    WHERE n.nspname='aqlyra_identity' AND p.proname='current_tenant'
+      AND p.pronargs=0 AND p.prokind='f'
 ), policy_inventory AS (
     SELECT p.tablename::text AS name, p.policyname, p.permissive, p.cmd, p.roles,
            p.qual, p.with_check,
@@ -29,7 +36,7 @@ WITH scoped(name) AS (VALUES
                JOIN pg_depend dep ON dep.classid='pg_policy'::regclass
                  AND dep.objid=pol.oid AND dep.refclassid='pg_proc'::regclass
                WHERE t.name=p.tablename AND pol.polname=p.policyname
-                 AND dep.refobjid=to_regprocedure('aqlyra_identity.current_tenant()')
+                 AND dep.refobjid=(SELECT oid FROM verifier)
            ) AS verifier_dependency
     FROM pg_policies p JOIN scoped s ON p.tablename=s.name
     WHERE p.schemaname='public'
@@ -85,7 +92,7 @@ WITH scoped(name) AS (VALUES
             AS reachable_unreviewed_views,
         (SELECT count(*) FROM pg_proc p JOIN pg_namespace n ON n.oid=p.pronamespace
             WHERE p.prosecdef AND left(n.nspname,3)<>'pg_' AND n.nspname<>'information_schema'
-              AND p.oid IS DISTINCT FROM to_regprocedure('aqlyra_identity.current_tenant()')::oid
+              AND p.oid IS DISTINCT FROM (SELECT oid FROM verifier)
               AND EXISTS (SELECT 1 FROM reachable r WHERE has_function_privilege(r.oid,p.oid,'EXECUTE')))
             AS reachable_unreviewed_definers,
         (SELECT count(*) FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace
@@ -135,10 +142,10 @@ WITH scoped(name) AS (VALUES
             AND NOT EXISTS (SELECT 1 FROM aclexplode(COALESCE(p.proacl,acldefault('f',p.proowner))) a
                 WHERE a.grantee=0 AND a.privilege_type='EXECUTE')
             FROM pg_proc p JOIN pg_roles r ON r.oid=p.proowner
-            WHERE p.oid=to_regprocedure('aqlyra_identity.current_tenant()')),false)
+            WHERE p.oid=(SELECT oid FROM verifier)),false)
             AS verifier_privilege_shape_ok,
         (SELECT encode(sha256(convert_to(pg_get_functiondef(p.oid),'UTF8')),'hex')
-            FROM pg_proc p WHERE p.oid=to_regprocedure('aqlyra_identity.current_tenant()'))
+            FROM pg_proc p WHERE p.oid=(SELECT oid FROM verifier))
             AS verifier_definition_sha256,
         (SELECT count(*) FROM pg_policies p JOIN scoped s ON p.tablename=s.name
             WHERE p.schemaname='public') AS total_private_policies,
