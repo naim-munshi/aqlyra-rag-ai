@@ -1392,6 +1392,8 @@ def execute_chat_turn(
         )
         # Never forward model output, chat history or memories to the web.
         # One bounded recovery attempt only, for a standalone public subject.
+        if web_mode != "auto" or blocks_public_disclosure(public_question):
+            return result
         decision = decide_public_profile_recovery(
             public_question, web_mode, result.content,
             getattr(result, "private_context_used", True),
