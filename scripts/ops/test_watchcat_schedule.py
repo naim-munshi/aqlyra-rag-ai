@@ -26,6 +26,17 @@ class ScheduleTests(unittest.TestCase):
                 {**self.run_at(5), "run_started_at": "invalid"}]
         self.assertEqual(summarize(runs, self.now, 24)["completed_scheduled_runs"], 0)
 
+    def test_failed_and_unknown_runs_are_distinct(self):
+        runs = [self.run_at(5), {**self.run_at(11), "conclusion": "failure"},
+                {**self.run_at(17), "conclusion": "cancelled"},
+                {**self.run_at(23), "status": "in_progress", "conclusion": None}]
+        report = summarize(runs, self.now, 24)
+        self.assertEqual(report["successful_workflows"], 1)
+        self.assertEqual(report["failed_or_timed_out_workflows"], 1)
+        self.assertEqual(report["cancelled_skipped_or_unknown_workflows"], 1)
+        self.assertEqual(report["pending_started_workflows"], 1)
+        self.assertIsNone(report["first_attempt_availability"])
+
     def test_duplicates_and_cancelled_runs(self):
         good = self.run_at(5)
         cancelled = {**self.run_at(10), "conclusion": "cancelled"}
