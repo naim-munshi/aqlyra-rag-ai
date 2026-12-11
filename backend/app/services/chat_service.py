@@ -11,12 +11,18 @@ from sqlalchemy.orm import Session
 from app.config.settings import settings
 from app.services.auto_web_research_service import (
     choose_web_mode,
+    blocks_public_disclosure,
     detect_time_range,
     cited_web_answer,
 )
-from app.services.web_research_service import research_web
+from app.services.web_research_service import (
+    research_web, WebResearchUnavailable, WebResearchEvidenceError,
+)
 from app.services.safe_calculation_service import exact_calculation_reply
-from app.services.smart_web_router import route_web_request
+from app.services.smart_web_router import (
+    route_web_request, decide_public_profile_recovery,
+)
+from app.services.knowledge_gap_recovery import RecoveryAction
 from app.services.public_live_followup import (
     is_coarse_public_location_reply,
     public_live_location_followup,
@@ -257,6 +263,15 @@ Answer the current user message naturally and directly.
 
 Answer relevance and conversational intelligence:
 - Give the answer first, then only the information needed for the question.
+- A basic factual question is not a research report. For stable facts, answer
+  directly without an unnecessary source disclaimer. For a simple definition,
+  provide the definition before examples. For a request to write or translate,
+  deliver the requested text rather than explaining how to do it.
+- For an unfamiliar named person, organization or topic, do not invent a
+  biography. If you genuinely have no reliable knowledge, say so briefly.
+  The application may then obtain public evidence when permitted.
+- If only one part of a multi-part question is uncertain, answer the supported
+  parts and identify only the missing part; do not refuse the whole request.
 - Do not repeat founding/creator facts unless the user explicitly asks who
   founded, built or owns Aqlyra. "Tell me about you" refers to the assistant,
   not the founder.
@@ -347,6 +362,8 @@ class ChatExecutionResult:
     output_tokens: int | None
     total_tokens: int | None
     evidence_tokens: int | None
+    # Conservative default for results without explicit generation provenance.
+    private_context_used: bool = True
 
 
 # The full user message remains authoritative. Only optional retrieved memories
@@ -915,6 +932,8 @@ def generate_web_chat_reply(
 ) -> ChatExecutionResult:
     # Only the current user message is sent externally: NEVER history,
     # user memories, uploaded document content or knowledge retrieval text.
+    if blocks_public_disclosure(message):
+        raise WebResearchEvidenceError("Public web lookup is not permitted for this question")
     official_domains = officeholder_primary_domains(message)
     research = research_web(
         officeholder_search_query(message),
@@ -972,6 +991,15 @@ def generate_normal_chat_reply(
         input_text=input_text,
     )
 
+    # Inspect exactly the serialized input provided to the model.
+    private_context_used = True
+    try:
+        payload = json.loads(input_text)
+        if isinstance(payload, dict) and 'conversation_history' in payload and 'personal_memory_context' in payload:
+            private_context_used = bool(payload['conversation_history'] or payload['personal_memory_context'])
+    except (TypeError, ValueError):
+        pass
+
     return ChatExecutionResult(
         content=generation.text,
         mode="normal",
@@ -988,6 +1016,7 @@ def generate_normal_chat_reply(
         ),
         total_tokens=generation.total_tokens,
         evidence_tokens=None,
+        private_context_used=private_context_used,
     )
 
 
@@ -1251,6 +1280,27 @@ def generate_knowledge_chat_reply(
     )
 
 
+def _auto_web_unavailable_reply(question: str) -> ChatExecutionResult:
+    """Truthful conversational degradation, never a fabricated live answer.
+
+    Auto is a convenience, not a guarantee of successful research. A
+    failed lookup must not produce invented current facts or source links.
+    Explicit Web On/Deep retains its existing typed failure contract.
+    """
+    if re.search(r"[\u0980-\u09ff]", question):
+        content = "এখন নির্ভরযোগ্য ওয়েব তথ্য যাচাই করতে পারছি না। তাই বর্তমান তথ্য অনুমান করে বলছি না। আবার চেষ্টা করতে পারো।"
+    elif re.search(r"[\u3040-\u30ff\u3400-\u9fff]", question):
+        content = "現在、信頼できるウェブ情報を確認できません。未確認の最新情報は推測せず、再試行してください。"
+    else:
+        content = "I couldn't verify the live information right now. I won't guess or invent a source. You can try again."
+    return ChatExecutionResult(
+        content=content, mode="normal",
+        provider_name="aqlyra-web-unavailable", model_name="local-safe-response-v1",
+        response_id=None, citations=(), is_refusal=True,
+        input_tokens=None, output_tokens=None, total_tokens=None, evidence_tokens=None,
+    )
+
+
 def execute_chat_turn(
     *,
     db: Session,
@@ -1322,18 +1372,40 @@ def execute_chat_turn(
                 raise ChatValidationError(
                     "Web research questions must be at most 600 characters"
                 )
-            return generate_web_chat_reply(
-                message=public_question,
-                research_mode=research_mode,
-                provider=provider,
-            )
+            try:
+                return generate_web_chat_reply(
+                    message=public_question,
+                    research_mode=research_mode,
+                    provider=provider,
+                )
+            except (WebResearchUnavailable, WebResearchEvidenceError):
+                if web_mode != "auto":
+                    raise
+                logger.warning("converse_auto_web_degraded mode=%s", research_mode)
+                return _auto_web_unavailable_reply(public_question)
 
-        return generate_normal_chat_reply(
+        result = generate_normal_chat_reply(
             db=db,
             conversation=conversation,
             message=public_question,
             provider=provider,
         )
+        # Never forward model output, chat history or memories to the web.
+        # One bounded recovery attempt only, for a standalone public subject.
+        if web_mode != "auto" or blocks_public_disclosure(public_question):
+            return result
+        decision = decide_public_profile_recovery(
+            public_question, web_mode, result.content,
+            getattr(result, "private_context_used", True),
+        )
+        if decision.action == RecoveryAction.SEARCH_WEB:
+            try:
+                return generate_web_chat_reply(
+                    message=public_question, research_mode="search", provider=provider,
+                )
+            except (WebResearchUnavailable, WebResearchEvidenceError):
+                return _auto_web_unavailable_reply(public_question)
+        return result
 
     if conversation.mode == "knowledge":
         return generate_knowledge_chat_reply(

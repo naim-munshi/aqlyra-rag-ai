@@ -33,7 +33,7 @@ _PERSONAL_CONTEXT = re.compile(
 _CURRENT = re.compile(
     r"\b(?:latest|current|recent|recently|today|tonight|tomorrow|yesterday|"
     r"right now|this week|this month|this year|breaking|newest|"
-    r"live scores?|as of (?:today|now)|updated|2026|2027|2028)\b"
+    r"live scores?|as of (?:today|now)|updated)\b"
     r"|最新|現在|今日|今週|今年|速報|"
     r"সর্বশেষ|আজকের|আজকে|এখনকার|বর্তমান|নতুন খবর|এই সপ্তাহ|"
     r"এই মাস",
@@ -64,19 +64,75 @@ _COMPARE = re.compile(r"\b(?:compare|comparison|versus|vs\.?|trade.offs?)\b|ত�
 _FACT_CHECK = re.compile(r"\b(?:fact.check|verify (?:the )?claim|is it true)\b|সত্যতা যাচাই|ファクトチェック", re.IGNORECASE)
 
 
+# Writing/translation are tasks, not requests for facts merely because the
+# input includes words like "today", "current", or "news". Explicit research
+# instructions may override this in Auto; Off remains authoritative.
+_OFFLINE_TASK = re.compile(
+    r"^\s*(?:please\s+)?(?:translate|rewrite|rephrase|proofread|"
+    r"correct\s+(?:the\s+)?grammar|summari[sz]e\s+(?:this|the following)|"
+    r"write\s+(?:me\s+)?(?:an?\s+|the\s+)?(?:email|letter|poem|story|essay|"
+    r"message|caption|code|function|program)|"
+    r"draft\s+(?:an?\s+|the\s+)?(?:email|letter|message|reply)|"
+    r"solve\s+(?:this\s+)?(?:equation|math problem))\b"
+    r"|^\s*(?:翻訳して|以下を要約|文章を修正|メールを書いて|"
+    r"অনুবাদ করো|অনুবাদ করে দাও|ইমেইল লিখে দাও|গল্প লিখে দাও)",
+    re.IGNORECASE,
+)
+# A calendar year alone does not mean "latest". Explicit year-bound
+# applications, price lists and schedules do need fresh source discovery.
+_YEAR_BOUND_PUBLIC_LOOKUP = re.compile(
+    r"\b20\d{2}\b.{0,75}\b(?:admissions?|application deadlines?|"
+    r"scholarships?|tuition|visa requirements?|tax rates?|schedules?|elections?|events?|news|headlines)\b"
+    r"|\b(?:admissions?|application deadlines?|scholarships?|tuition|"
+    r"visa requirements?|tax rates?|schedules?|elections?|events?|news|headlines)\b.{0,75}\b20\d{2}\b",
+    re.IGNORECASE,
+)
+
+
+def is_offline_task(question: str) -> bool:
+    return bool(_OFFLINE_TASK.search(question)) and not bool(_EXPLICIT_SEARCH.search(question))
+
+
+# Shared outbound-query guard. Public names and general factual questions are
+# permitted. This is deliberately conservative and is not a full PII classifier.
+# Do not send contact details, secrets or private-context requests to search.
+_PRIVATE_DISCLOSURE = re.compile(
+    r"\b(?:home|residential|private|personal)\s+(?:address|phone(?:\s+number)?|"
+    r"email(?:\s+address)?|contact(?:\s+details)?|location)\b"
+    r"|\b(?:my|our|his|her|their|your)\s+(?:password|passcode|otp|"
+    r"api[ _-]?key|access token|refresh token|bank account|credit card|"
+    r"private (?:file|document)|chat history)\b"
+    r"|\b(?:my|our)\s+(?:friend|classmate|neighbor|neighbour|coworker|patient)\b"
+    r"|\b(?:find|show|give|locate|search for|get)\b.{0,100}"
+    r"\b(?:phone number|email address|home address|residential address)\b"
+    r"|\b(?:password|passcode|otp|api[ _-]?key|access token|refresh token|secret)"
+    r"\s*[:=]\s*\S+"
+    r"|[\w.+-]+@[\w.-]+\.[a-z]{2,}"
+    r"|自宅住所|個人の電話番号|個人のメールアドレス|私のパスワード"
+    r"|বাসার ঠিকানা|ব্যক্তিগত ফোন|ব্যক্তিগত ঠিকানা|আমার পাসওয়ার্ড|আমার পাসওয়ার্ড",
+    re.IGNORECASE | re.DOTALL,
+)
+
+
+def blocks_public_disclosure(question: str) -> bool:
+    """Common sensitive targets and explicit no-web; independent of mode."""
+    return bool(_NO_WEB.search(question) or _PRIVATE_ONLY.search(question)
+                or _PRIVATE_DISCLOSURE.search(question))
+
+
 def choose_web_mode(question: str, mode: WebMode = "auto") -> str | None:
     """Return supported research mode or None. Defaults to no external disclosure."""
-    if mode == "off" or _NO_WEB.search(question):
+    if mode == "off" or blocks_public_disclosure(question):
         return None
     if mode not in ("auto", "on", "deep"):
         raise ValueError("Unsupported web mode")
     if mode == "auto":
-        if not settings.WEB_RESEARCH_ENABLED:
+        if not settings.WEB_RESEARCH_ENABLED or is_offline_task(question):
             return None
         if (_PRIVATE_ONLY.search(question) or _PERSONAL_CONTEXT.search(question)) and not _EXPLICIT_SEARCH.search(question):
             return None
         if not _EXPLICIT_SEARCH.search(question) and not (
-            _CURRENT.search(question) and (
+            (_CURRENT.search(question) or _YEAR_BOUND_PUBLIC_LOOKUP.search(question)) and (
                 _QUESTION.search(question) or _PUBLIC_LOOKUP_REQUEST.search(question)
             )
         ):

@@ -32,7 +32,7 @@ jobs:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
         with:
           persist-credentials: false
-          ref: 39ffc4d1566a9cd72e25e51a0ed19356e44e5ea2 # immutable #289 acceptance candidate
+          ref: ${{ github.event_name == 'pull_request' && github.sha || '39ffc4d1566a9cd72e25e51a0ed19356e44e5ea2' }} # PR dry-run tests proposed merge; manual acceptance stays pinned
       - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1
         with:
           python-version: '3.13'
