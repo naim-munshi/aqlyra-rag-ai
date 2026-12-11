@@ -11,6 +11,7 @@ from sqlalchemy.orm import Session
 from app.config.settings import settings
 from app.services.auto_web_research_service import (
     choose_web_mode,
+    blocks_public_disclosure,
     detect_time_range,
     cited_web_answer,
 )
@@ -931,6 +932,8 @@ def generate_web_chat_reply(
 ) -> ChatExecutionResult:
     # Only the current user message is sent externally: NEVER history,
     # user memories, uploaded document content or knowledge retrieval text.
+    if blocks_public_disclosure(message):
+        raise WebResearchEvidenceError("Public web lookup is not permitted for this question")
     official_domains = officeholder_primary_domains(message)
     research = research_web(
         officeholder_search_query(message),

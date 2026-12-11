@@ -17,6 +17,7 @@ import httpx
 
 from app.config.settings import settings
 from app.services.research_query_planner import plan_second_query
+from app.services.auto_web_research_service import blocks_public_disclosure
 from app.services.official_fact_fast_path import (
     verified_officeholder_fast_answer,
     verified_current_office_short_profile,
@@ -370,6 +371,8 @@ def _research_web_tavily(
             # Do not request expensive raw pages for results we cannot use.
             per_search = min(6, max_sources + 1)
             for research_query in queries:
+                if blocks_public_disclosure(research_query):
+                    raise WebResearchEvidenceError("Public web lookup is not permitted for this query")
                 search = _tavily_json(
                     client=active_client,
                     endpoint=TAVILY_SEARCH,
@@ -908,6 +911,8 @@ def _research_web_searxng(
                 queries.append(plan_second_query(question, planning_provider))
             seen: set[str] = set()
             for query in queries[:2]:
+                if blocks_public_disclosure(query):
+                    raise WebResearchEvidenceError("Public web lookup is not permitted for this query")
                 results = search_searxng(
                     query, client=active, limit=min(10, max_sources + 4),
                     time_range=time_range,
@@ -1025,6 +1030,8 @@ def research_web(
 
     Production defaults to Tavily until real SearXNG acceptance passes.
     """
+    if blocks_public_disclosure(question):
+        raise WebResearchEvidenceError("Public web lookup is not permitted for this question")
     from app.services.searxng_provider import configured_searxng_url
     if not settings.WEB_RESEARCH_ENABLED:
         raise WebResearchUnavailable("Web research is disabled")

@@ -166,7 +166,7 @@ def test_local_knowledge_gap_recovers_once_with_original_question_only(monkeypat
 ])
 def test_no_recovery_when_not_needed_or_permitted(monkeypatch, question, mode, answer):
     monkeypatch.setattr(chat_service, "generate_normal_chat_reply",
-                        lambda **kw: SimpleNamespace(content=answer))
+                        lambda **kw: SimpleNamespace(content=answer, private_context_used=False))
     monkeypatch.setattr(chat_service, "generate_web_chat_reply",
                         lambda **kw: pytest.fail("Unexpected public lookup"))
     db = Mock()
@@ -251,3 +251,37 @@ def test_recovery_requires_public_factual_intent_and_context_provenance(monkeypa
         message=question, routed_web_mode="", web_mode="auto",
     )
     assert result.content == "I don't know."
+
+
+@pytest.mark.parametrize("mode", ["auto", "on", "deep"])
+@pytest.mark.parametrize("question", [
+    "Find John Smith's home address",
+    "Search the web for my friend's phone number",
+    "Find the latest private email address of John Smith",
+    "Search online for my uploaded document",
+    "Search online using api key: synthetic-secret",
+    "Find jane@example.invalid today",
+    "個人の電話番号を調べて",
+    "ব্যক্তিগত ঠিকানা খুঁজে দাও",
+])
+def test_outbound_privacy_gate_applies_in_every_mode(monkeypatch, mode, question):
+    from app.services import web_research_service
+    assert smart_web_router.route_web_request(question, mode, provider=NoModel()) is None
+    assert choose_web_mode(question, mode) is None
+    monkeypatch.setattr(web_research_service, "_research_web_tavily",
+                        lambda *a, **kw: pytest.fail("Unexpected Tavily call"))
+    monkeypatch.setattr(web_research_service, "_research_web_searxng",
+                        lambda *a, **kw: pytest.fail("Unexpected SearXNG call"))
+    with pytest.raises(WebResearchEvidenceError, match="not permitted"):
+        web_research_service.research_web(question)
+    monkeypatch.setattr(chat_service, "research_web",
+                        lambda *a, **kw: pytest.fail("Unexpected research call"))
+    with pytest.raises(WebResearchEvidenceError, match="not permitted"):
+        chat_service.generate_web_chat_reply(message=question, research_mode="search")
+
+
+def test_public_biography_remains_permitted_in_forced_modes():
+    for mode, expected in (("auto", "search"), ("on", "search"), ("deep", "deep")):
+        assert smart_web_router.route_web_request(
+            "Tell me about Nahid Islam", mode, provider=NoModel(),
+        ) == expected

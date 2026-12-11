@@ -26,6 +26,7 @@ from app.services.auto_web_research_service import (
     _QUESTION,
     _PUBLIC_LOOKUP_REQUEST,
     choose_web_mode,
+    blocks_public_disclosure,
     is_offline_task,
 )
 
@@ -148,7 +149,7 @@ def _profile_subject(question: str) -> str | None:
     """Only a short, standalone subject; no instructions, IDs or private context."""
     if not 3 <= len(question) <= 160 or "\n" in question or "\r" in question:
         return None
-    if any(p.search(question) for p in (
+    if blocks_public_disclosure(question) or any(p.search(question) for p in (
         _NO_WEB, _PRIVATE_ONLY, _PERSONAL_CONTEXT, _SENSITIVE,
     )) or is_offline_task(question):
         return None
@@ -197,7 +198,7 @@ def decide_public_profile_recovery(
         web_available=settings.WEB_RESEARCH_ENABLED and _has_public_search_provider(),
         user_disabled_web=mode == "off" or bool(_NO_WEB.search(question)),
         already_searched=False,  # caller returns from the initial search lane
-        private_or_sensitive=bool(_PRIVATE_ONLY.search(question)
+        private_or_sensitive=bool(blocks_public_disclosure(question) or _PRIVATE_ONLY.search(question)
                                   or _PERSONAL_CONTEXT.search(question)
                                   or _SENSITIVE.search(question)),
         private_context_used=private_context_used,
@@ -228,7 +229,7 @@ def route_web_request(
     selected PUBLIC questions only. Any planner fault falls back to chat.
     """
     # A negative instruction must win before *any* live-fact fast path.
-    if mode == "off" or _NO_WEB.search(question):
+    if mode == "off" or blocks_public_disclosure(question):
         return None
     if mode == "auto" and is_offline_task(question):
         return None
