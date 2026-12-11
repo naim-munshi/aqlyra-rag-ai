@@ -29,6 +29,29 @@ GRANT UPDATE (consumed_at, revoked_at) ON public.refresh_sessions TO aqlyra_auth
 CREATE POLICY aqlyra_auth_lifecycle ON public.users FOR ALL TO aqlyra_auth_runtime
     USING (session_user = 'aqlyra_auth_login'::name)
     WITH CHECK (session_user = 'aqlyra_auth_login'::name);
+-- Recovery uses an independent login and does not read existing password
+-- hashes, Google identities, refresh families, or document data.
+CREATE ROLE aqlyra_recovery_runtime NOLOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS;
+CREATE ROLE aqlyra_recovery_login LOGIN NOINHERIT NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS;
+GRANT aqlyra_recovery_runtime TO aqlyra_recovery_login WITH INHERIT FALSE, SET TRUE;
+GRANT USAGE ON SCHEMA public TO aqlyra_recovery_runtime;
+GRANT SELECT (id,email,is_active,email_verified_at,auth_epoch) ON public.users TO aqlyra_recovery_runtime;
+GRANT UPDATE (hashed_password,auth_epoch,updated_at) ON public.users TO aqlyra_recovery_runtime;
+GRANT SELECT, INSERT, DELETE ON public.password_reset_codes TO aqlyra_recovery_runtime;
+GRANT UPDATE (code_digest,failed_attempts,expires_at,created_at) ON public.password_reset_codes TO aqlyra_recovery_runtime;
+CREATE POLICY aqlyra_recovery_lifecycle ON public.users FOR ALL TO aqlyra_recovery_runtime
+    USING (session_user = 'aqlyra_recovery_login'::name)
+    WITH CHECK (session_user = 'aqlyra_recovery_login'::name);
+CREATE POLICY aqlyra_recovery_challenges ON public.password_reset_codes FOR ALL TO aqlyra_recovery_runtime
+    USING (session_user = 'aqlyra_recovery_login'::name)
+    WITH CHECK (session_user = 'aqlyra_recovery_login'::name);
+ALTER TABLE public.password_reset_codes ENABLE ROW LEVEL SECURITY;
+ALTER TABLE public.password_reset_codes FORCE ROW LEVEL SECURITY;
+CREATE POLICY aqlyra_auth_refresh ON public.refresh_sessions FOR ALL TO aqlyra_auth_runtime
+    USING (session_user = 'aqlyra_auth_login'::name)
+    WITH CHECK (session_user = 'aqlyra_auth_login'::name);
+ALTER TABLE public.refresh_sessions ENABLE ROW LEVEL SECURITY;
+ALTER TABLE public.refresh_sessions FORCE ROW LEVEL SECURITY;
 -- Auth secrets and security-state writes are not available to the tenant role.
 REVOKE SELECT, UPDATE ON public.users FROM aqlyra_tenant_runtime;
 GRANT SELECT (id, email, username, email_verified_at, auth_epoch, is_active, created_at, updated_at) ON public.users TO aqlyra_tenant_runtime;

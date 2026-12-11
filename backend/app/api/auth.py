@@ -25,7 +25,7 @@ from app.core.rate_limit import (
     limit_verify_request,
 )
 from app.config.settings import settings
-from app.database.connection import get_auth_db, get_db
+from app.database.connection import get_auth_db, get_db, get_recovery_db
 from app.schemas.auth import (
     EmailVerificationRequest,
     EmailVerificationResendRequest,
@@ -536,7 +536,7 @@ def revoke_user_sessions(
 )
 def request_password_reset(
     body: PasswordResetRequest,
-    db: Session = Depends(get_db),
+    db: Session = Depends(get_recovery_db),
 ) -> PasswordResetMessage:
     # Generic response prevents account enumeration.
     generic = PasswordResetMessage(
@@ -560,7 +560,7 @@ def request_password_reset(
 )
 def confirm_password_reset(
     body: PasswordResetConfirmRequest,
-    db: Session = Depends(get_db),
+    db: Session = Depends(get_recovery_db),
 ) -> PasswordResetMessage:
     try:
         reset_password(

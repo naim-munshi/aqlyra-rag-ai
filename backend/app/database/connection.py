@@ -53,6 +53,7 @@ _TENANT_ROLE = "aqlyra_tenant_runtime"
 _TENANT_INFO_KEY = "aqlyra_tenant_user_id"
 _ADMIN_INFO_KEY = "aqlyra_rls_verified_admin"
 _AUTH_INFO_KEY = "aqlyra_rls_auth_service"
+_RECOVERY_INFO_KEY = "aqlyra_rls_recovery_service"
 
 
 @lru_cache(maxsize=1)
@@ -82,23 +83,54 @@ def get_auth_db(db: Session = Depends(get_db)):
         yield auth_db
 
 
-def _install_auth_service_role(session, transaction, connection):
+@lru_cache(maxsize=1)
+def _recovery_session_factory():
+    url = settings.TENANT_RLS_RECOVERY_DATABASE_URL.get_secret_value()
+    if not url:
+        raise RuntimeError("Dedicated recovery database is not configured")
+    recovery_engine = create_engine(
+        url, pool_pre_ping=True, pool_size=1, max_overflow=0,
+        pool_timeout=settings.DATABASE_POOL_TIMEOUT_SECONDS,
+        pool_recycle=settings.DATABASE_POOL_RECYCLE_SECONDS,
+        hide_parameters=True,
+    )
+    return sessionmaker(bind=recovery_engine, autoflush=False, autocommit=False)
+
+
+def get_recovery_db(db: Session = Depends(get_db)):
+    if not settings.TENANT_RLS_SIGNED_ASSERTIONS:
+        yield db
+        return
+    if not settings.TENANT_RLS_RECOVERY_DATABASE_URL.get_secret_value():
+        raise HTTPException(status_code=503, detail="Staged recovery service unavailable")
+    with _recovery_session_factory()() as recovery_db:
+        recovery_db.info[_RECOVERY_INFO_KEY] = True
+        yield recovery_db
+
+
+def _install_auth_service_role(session, transaction, connection, *, recovery=False):
     if session.info.get(_TENANT_INFO_KEY) or session.info.get(_ADMIN_INFO_KEY):
         raise RuntimeError("Auth service session cannot carry tenant/admin scope")
     nested = transaction is not None and transaction.nested
-    expected = "aqlyra_auth_runtime" if nested else "aqlyra_auth_login"
+    login = "aqlyra_recovery_login" if recovery else "aqlyra_auth_login"
+    role = "aqlyra_recovery_runtime" if recovery else "aqlyra_auth_runtime"
+    expected = role if nested else login
     safe = connection.execute(text(
-        "SELECT session_user='aqlyra_auth_login' AND current_user=:expected "
+        "SELECT session_user=:login AND current_user=:expected "
+        "AND EXISTS (SELECT 1 FROM pg_roles WHERE rolname=session_user AND rolcanlogin AND NOT rolinherit) "
+        "AND EXISTS (SELECT 1 FROM pg_roles WHERE rolname=:role AND NOT rolcanlogin "
+        "AND pg_has_role(session_user,oid,'SET')) "
         "AND NOT EXISTS (SELECT 1 FROM pg_roles r WHERE pg_has_role(session_user,r.oid,'MEMBER') "
         "AND (r.rolsuper OR r.rolbypassrls OR r.rolcreaterole OR r.rolcreatedb OR r.rolreplication "
-        "OR r.rolname NOT IN ('aqlyra_auth_login','aqlyra_auth_runtime'))) "
+        "OR r.rolname NOT IN (:login,:role))) "
         "AND NOT EXISTS (SELECT 1 FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace "
         "WHERE n.nspname='public' AND pg_has_role(session_user,c.relowner,'MEMBER'))"
-    ), {"expected": expected}).scalar_one_or_none()
+    ), {"expected": expected,"login":login,"role":role}).scalar_one_or_none()
     if safe is not True:
         raise RuntimeError("Auth service requires the isolated auth login")
     if not nested:
-        connection.exec_driver_sql("SET LOCAL ROLE aqlyra_auth_runtime")
+        connection.exec_driver_sql("SET LOCAL ROLE aqlyra_recovery_runtime" if recovery
+                                   else "SET LOCAL ROLE aqlyra_auth_runtime")
 
 
 def bind_authenticated_tenant(session: Session, user_id: str) -> None:
@@ -128,6 +160,7 @@ def require_bound_tenant(session: Session, user_id: str) -> None:
         session.info.get(_TENANT_INFO_KEY) != user_id
         or not user_id
         or session.info.get(_AUTH_INFO_KEY)
+        or session.info.get(_RECOVERY_INFO_KEY)
         or session.info.get(_ADMIN_INFO_KEY)
     ):
         raise PermissionError("Retrieval requires the authenticated tenant scope")
@@ -142,8 +175,12 @@ def _install_scoped_tenant_role(
         return
     user_id = session.info.get(_TENANT_INFO_KEY)
     if settings.TENANT_RLS_SIGNED_ASSERTIONS:
-        if session.info.get(_AUTH_INFO_KEY):
-            _install_auth_service_role(session, transaction, connection)
+        auth_scope = bool(session.info.get(_AUTH_INFO_KEY))
+        recovery_scope = bool(session.info.get(_RECOVERY_INFO_KEY))
+        if auth_scope and recovery_scope:
+            raise RuntimeError("Conflicting account service scopes")
+        if auth_scope or recovery_scope:
+            _install_auth_service_role(session, transaction, connection, recovery=recovery_scope)
             return
         # Until all dedicated service pools are wired, this mode is limited to
         # authenticated tenant-path rehearsal. Unscoped or admin SQL is denied

@@ -91,7 +91,10 @@ def test_signed_tenant_assertion_denies_forgery_and_role_escape():
             assert catalog["writable_user_security_columns"] == 0
             assert catalog["writable_metering_tables"] == 0
             assert catalog["isolated_auth_policy_candidates"] == 1, dict(catalog)
-            assert len(catalog["policy_fingerprints"]) == 21
+            assert catalog["isolated_recovery_policy_candidates"] == 1, dict(catalog)
+            assert catalog["forced_account_challenge_tables"] == 2
+            assert catalog["isolated_account_challenge_policies"] == 2
+            assert len(catalog["policy_fingerprints"]) == 22
             assert catalog["verifier_definition_sha256"]
             assert catalog["reviewed_definition_match_proven"] is False
             assert catalog["production_approved"] is False
@@ -236,6 +239,7 @@ def test_signed_runtime_real_login_pool_reuse_and_concurrency(monkeypatch):
     dbname = "aqlyra_rls_pool_" + uuid4().hex
     service_roles = {
         "aqlyra_auth_login": "aqlyra_auth_runtime",
+        "aqlyra_recovery_login": "aqlyra_recovery_runtime",
         "aqlyra_admin_login": "aqlyra_admin_runtime",
         "aqlyra_worker_login": "aqlyra_worker_runtime",
         "aqlyra_migration_login": "aqlyra_migration_owner",
@@ -246,7 +250,7 @@ def test_signed_runtime_real_login_pool_reuse_and_concurrency(monkeypatch):
     key = secrets.token_bytes(32)
     password = secrets.token_hex(32)
     quoted = test_engine.dialect.identifier_preparer.quote(dbname)
-    owner_engine = tenant_engine = auth_engine = None
+    owner_engine = tenant_engine = auth_engine = recovery_engine = None
     created = installed = False
     try:
         with test_engine.connect().execution_options(isolation_level="AUTOCOMMIT") as admin:
@@ -521,6 +525,17 @@ def test_signed_runtime_real_login_pool_reuse_and_concurrency(monkeypatch):
                             SecretStr(auth_url.render_as_string(hide_password=False)))
         monkeypatch.setattr(connection_module, "_auth_session_factory",
                             lambda: sessionmaker(bind=auth_engine,autoflush=False))
+        recovery_url = url.set(database=dbname, username="aqlyra_recovery_login",
+                               password=service_passwords["aqlyra_recovery_login"])
+        recovery_engine = create_engine(recovery_url,pool_size=1,max_overflow=0,hide_parameters=True)
+        monkeypatch.setattr(settings,"TENANT_RLS_RECOVERY_DATABASE_URL",
+                            SecretStr(recovery_url.render_as_string(hide_password=False)))
+        monkeypatch.setattr(connection_module,"_recovery_session_factory",
+                            lambda: sessionmaker(bind=recovery_engine,autoflush=False))
+        from app.api import auth as auth_api
+        reset_codes = {}
+        monkeypatch.setattr(auth_api,"send_password_reset_email",
+                            lambda recipient_email,code: reset_codes.update({recipient_email:code}))
         test_app = FastAPI()
         test_app.include_router(document_router, prefix="/api/v1")
         test_app.include_router(auth_router, prefix="/api/v1")
@@ -557,6 +572,31 @@ def test_signed_runtime_real_login_pool_reuse_and_concurrency(monkeypatch):
                 assert logout.status_code == 200
                 assert client.get("/api/v1/documents",headers={"Authorization":"Bearer "+token}).status_code == 401
             assert client.get("/api/v1/documents").status_code == 401
+            email=one+"@example.com"
+            other_email=two+"@example.com"
+            prior_login=client.post("/api/v1/auth/login",json={"email":email,"password":synthetic_password})
+            assert prior_login.status_code==200
+            assert client.post("/api/v1/auth/request-password-reset",json={"email":email}).status_code==200
+            assert email in reset_codes and other_email not in reset_codes
+            code=reset_codes[email]
+            new_password=secrets.token_urlsafe(24)
+            wrong=client.post("/api/v1/auth/reset-password",json={
+                "email":other_email,"code":code,"new_password":new_password})
+            assert wrong.status_code==400
+            payload={"email":email,"code":code,"new_password":new_password}
+            assert client.post("/api/v1/auth/reset-password",json=payload).status_code==200
+            assert client.post("/api/v1/auth/reset-password",json=payload).status_code==400
+            old_headers={"Authorization":"Bearer "+prior_login.json()["access_token"]}
+            assert client.get("/api/v1/documents",headers=old_headers).status_code==401
+            assert client.post("/api/v1/auth/login",json={"email":email,"password":synthetic_password}).status_code==401
+            assert client.post("/api/v1/auth/login",json={"email":email,"password":new_password}).status_code==200
+            assert client.post("/api/v1/auth/login",json={"email":other_email,"password":synthetic_password}).status_code==200
+        with recovery_engine.connect() as recovery:
+            recovery.exec_driver_sql("SET LOCAL ROLE aqlyra_recovery_runtime")
+            for table in ("public.documents","public.refresh_sessions","public.email_verification_codes"):
+                assert recovery.execute(text("SELECT has_table_privilege(current_user,:table,'SELECT')"),{"table":table}).scalar_one() is False
+            assert recovery.execute(text("SELECT has_column_privilege(current_user,'public.users','hashed_password','SELECT')")).scalar_one() is False
+            assert recovery.execute(text("SELECT has_column_privilege(current_user,'public.users','email','UPDATE')")).scalar_one() is False
         # Actual auth login cannot read private documents or change credentials.
         with auth_engine.connect() as auth:
             auth.exec_driver_sql("SET LOCAL ROLE aqlyra_auth_runtime")
@@ -666,6 +706,8 @@ def test_signed_runtime_real_login_pool_reuse_and_concurrency(monkeypatch):
         print("RLS_REHEARSAL_EVIDENCE " + json.dumps(report,sort_keys=True),flush=True)
     finally:
         # Only the explicitly created, random disposable database is removed.
+        if recovery_engine is not None:
+            recovery_engine.dispose()
         if auth_engine is not None:
             auth_engine.dispose()
         if tenant_engine is not None:

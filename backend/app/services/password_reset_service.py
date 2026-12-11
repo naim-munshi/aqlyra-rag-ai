@@ -4,7 +4,7 @@ import hashlib
 import hmac
 import secrets
 from sqlalchemy import select
-from sqlalchemy.orm import Session
+from sqlalchemy.orm import Session, load_only
 from app.auth.security import hash_password
 from app.config.settings import settings
 from app.core.datetime_utils import utc_now_naive
@@ -21,9 +21,20 @@ def _digest(user_id: str, code: str) -> str:
         hashlib.sha256,
     ).hexdigest()
 
+def _locked_recovery_user(db: Session, email: str) -> User | None:
+    statement = select(User).where(User.email == email).with_for_update()
+    if settings.TENANT_RLS_SIGNED_ASSERTIONS:
+        # Recovery must never read existing password hashes or Google subjects.
+        statement = statement.options(load_only(
+            User.id, User.email, User.is_active, User.email_verified_at,
+            User.auth_epoch, raiseload=True,
+        ))
+    return db.scalar(statement)
+
+
 def issue_password_reset(db: Session, email: str) -> tuple[str, str] | None:
     """Lock the user to serialize parallel requests and prevent code races."""
-    user = db.scalar(select(User).where(User.email == email).with_for_update())
+    user = _locked_recovery_user(db, email)
     if user is None or not user.is_active or user.email_verified_at is None:
         return None
     now = utc_now_naive()
@@ -46,7 +57,7 @@ def issue_password_reset(db: Session, email: str) -> tuple[str, str] | None:
     return user.email, code
 
 def discard_password_reset(db: Session, email: str) -> None:
-    user = db.scalar(select(User).where(User.email == email).with_for_update())
+    user = _locked_recovery_user(db, email)
     if user is not None:
         current = db.get(PasswordResetCode, str(user.id))
         if current is not None:
@@ -54,7 +65,7 @@ def discard_password_reset(db: Session, email: str) -> None:
             db.commit()
 
 def reset_password(db: Session, email: str, code: str, new_password: str) -> None:
-    user = db.scalar(select(User).where(User.email == email).with_for_update())
+    user = _locked_recovery_user(db, email)
     if user is None or not user.is_active or user.email_verified_at is None:
         raise PasswordResetError("Invalid or expired reset code")
     current = db.get(PasswordResetCode, str(user.id))
