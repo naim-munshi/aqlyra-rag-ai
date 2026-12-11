@@ -20,6 +20,11 @@ def test_catalog_audit_blocks_privileged_unprotected_disposable_database():
         assert row["reachable_owned_tables"] >= 1
         assert row["catalog_prerequisites_met"] is False
         assert row["production_approved"] is False
+        assert row["trusted_catalog_shape_met"] is False
+        assert row["signed_policy_candidates"] == 0
+        assert row["reviewed_definition_match_proven"] is False
+        assert row["policy_fingerprints"] == []
+        assert row["reachable_owned_relations"] >= 1
 
 
 def test_catalog_acceptance_requires_real_non_bypass_login_and_no_extra_policies():
@@ -59,7 +64,26 @@ def test_catalog_acceptance_requires_real_non_bypass_login_and_no_extra_policies
             connection.exec_driver_sql("SET LOCAL SESSION AUTHORIZATION aqlyra_catalog_test_login")
             row = connection.execute(text(AUDIT.read_text())).mappings().one()
             assert row["catalog_prerequisites_met"] is True, dict(row)
+            assert row["signed_policy_candidates"] == 0
+            assert row["trusted_catalog_shape_met"] is False
+            assert row["reviewed_definition_match_proven"] is False
+            assert len(row["policy_fingerprints"]) == 20
+            fingerprints = {p["table"]: p["sha256"] for p in row["policy_fingerprints"]}
             assert row["production_approved"] is False
+            connection.exec_driver_sql("RESET SESSION AUTHORIZATION")
+            # Single permissive replacement: old count-only catalog can pass,
+            # but trusted-shape check and reviewed fingerprint cannot.
+            connection.exec_driver_sql(
+                "ALTER POLICY aqlyra_tenant_scope ON public.documents USING (true) WITH CHECK (true)"
+            )
+            connection.exec_driver_sql("SET LOCAL SESSION AUTHORIZATION aqlyra_catalog_test_login")
+            drift = connection.execute(text(AUDIT.read_text())).mappings().one()
+            assert drift["catalog_prerequisites_met"] is True
+            assert drift["trusted_catalog_shape_met"] is False
+            after = {p["table"]: p["sha256"] for p in drift["policy_fingerprints"]}
+            assert after["documents"] != fingerprints["documents"]
+            assert all(after[t] == fingerprints[t] for t in fingerprints if t != "documents")
+            assert drift["reviewed_definition_match_proven"] is False
             connection.exec_driver_sql("RESET SESSION AUTHORIZATION")
             connection.exec_driver_sql(
                 "CREATE POLICY aqlyra_unexpected_public ON public.documents FOR SELECT TO PUBLIC USING (true)"

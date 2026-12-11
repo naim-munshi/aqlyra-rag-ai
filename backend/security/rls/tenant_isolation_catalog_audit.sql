@@ -20,6 +20,19 @@ WITH scoped(name) AS (VALUES
 ), reachable AS (
     SELECT r.* FROM pg_roles r
     WHERE pg_has_role(session_user, r.oid, 'MEMBER')
+), policy_inventory AS (
+    SELECT p.tablename::text AS name, p.policyname, p.permissive, p.cmd, p.roles,
+           p.qual, p.with_check,
+           EXISTS (
+               SELECT 1 FROM pg_policy pol
+               JOIN tables t ON t.oid=pol.polrelid
+               JOIN pg_depend dep ON dep.classid='pg_policy'::regclass
+                 AND dep.objid=pol.oid AND dep.refclassid='pg_proc'::regclass
+               WHERE t.name=p.tablename AND pol.polname=p.policyname
+                 AND dep.refobjid=to_regprocedure('aqlyra_identity.current_tenant()')
+           ) AS verifier_dependency
+    FROM pg_policies p JOIN scoped s ON p.tablename=s.name
+    WHERE p.schemaname='public'
 ), result AS (
     SELECT
         current_setting('server_version_num')::integer / 10000 AS server_major,
@@ -44,7 +57,74 @@ WITH scoped(name) AS (VALUES
                 has_table_privilege(r.oid,t.oid,'TRUNCATE,TRIGGER'))) AS unsafe_private_table_grants,
         (SELECT count(*) FROM tables t JOIN scoped USING(name)
             WHERE EXISTS (SELECT 1 FROM reachable r WHERE
-                has_table_privilege(r.oid,t.oid,'SELECT'))) AS readable_private_tables,
+                has_table_privilege(r.oid,t.oid,'SELECT')
+                OR has_any_column_privilege(r.oid,t.oid,'SELECT'))) AS readable_private_tables,
+        session_user='aqlyra_api_login' AS expected_api_login_name,
+        (SELECT count(*) FROM reachable r WHERE has_database_privilege(r.oid,current_database(),'CREATE'))
+            AS reachable_database_create_roles,
+        (SELECT count(*) FROM pg_namespace n WHERE left(n.nspname,3)<>'pg_'
+            AND n.nspname<>'information_schema' AND EXISTS
+            (SELECT 1 FROM reachable r WHERE has_schema_privilege(r.oid,n.oid,'CREATE')))
+            AS writable_user_schemas,
+        (SELECT count(*) FROM pg_namespace n JOIN reachable r ON r.oid=n.nspowner
+            WHERE left(n.nspname,3)<>'pg_' AND n.nspname<>'information_schema') AS reachable_owned_schemas,
+        (SELECT count(*) FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace
+            JOIN reachable r ON r.oid=c.relowner
+            WHERE left(n.nspname,3)<>'pg_' AND n.nspname<>'information_schema')
+            AS reachable_owned_relations,
+        (SELECT count(*) FROM pg_proc p JOIN pg_namespace n ON n.oid=p.pronamespace
+            JOIN reachable r ON r.oid=p.proowner
+            WHERE left(n.nspname,3)<>'pg_' AND n.nspname<>'information_schema')
+            AS reachable_owned_routines,
+        (SELECT count(*) FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace
+            WHERE c.relkind IN ('v','m') AND left(n.nspname,3)<>'pg_'
+              AND n.nspname<>'information_schema'
+              AND EXISTS (SELECT 1 FROM reachable r WHERE
+                has_table_privilege(r.oid,c.oid,'SELECT,INSERT,UPDATE,DELETE')
+                OR has_any_column_privilege(r.oid,c.oid,'SELECT,INSERT,UPDATE')))
+            AS reachable_unreviewed_views,
+        (SELECT count(*) FROM pg_proc p JOIN pg_namespace n ON n.oid=p.pronamespace
+            WHERE p.prosecdef AND left(n.nspname,3)<>'pg_' AND n.nspname<>'information_schema'
+              AND p.oid IS DISTINCT FROM to_regprocedure('aqlyra_identity.current_tenant()')::oid
+              AND EXISTS (SELECT 1 FROM reachable r WHERE has_function_privilege(r.oid,p.oid,'EXECUTE')))
+            AS reachable_unreviewed_definers,
+        (SELECT count(*) FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace
+            WHERE c.relkind IN ('r','p','f') AND n.nspname<>'public'
+              AND left(n.nspname,3)<>'pg_' AND n.nspname<>'information_schema'
+              AND EXISTS (SELECT 1 FROM reachable r WHERE
+                has_table_privilege(r.oid,c.oid,'SELECT,INSERT,UPDATE,DELETE,TRUNCATE,REFERENCES,TRIGGER')
+                OR has_any_column_privilege(r.oid,c.oid,'SELECT,INSERT,UPDATE,REFERENCES')))
+            AS reachable_nonpublic_data_tables,
+        (SELECT count(*) FROM reachable r WHERE r.rolname IN
+            ('aqlyra_identity_verifier','aqlyra_auth_runtime','aqlyra_admin_runtime','aqlyra_worker_runtime'))
+            AS reachable_separated_roles,
+        (SELECT count(*) FROM policy_inventory WHERE verifier_dependency
+            AND policyname='aqlyra_tenant_scope' AND cmd='ALL'
+            AND roles=ARRAY['aqlyra_tenant_runtime']::name[]
+            AND qual IS NOT NULL AND with_check=qual
+            AND qual NOT LIKE '%aqlyra.tenant_user_id%'
+            AND qual NOT LIKE '%current_setting(%'
+            AND qual !~* '(^|[^a-z])or[[:space:]]+\(*[[:space:]]*true([^a-z]|$)')
+            AS signed_policy_candidates,
+        COALESCE((SELECT jsonb_agg(jsonb_build_object(
+            'table',name,'policy',policyname,'verifier_dependency',verifier_dependency,
+            'sha256',encode(sha256(convert_to(jsonb_build_array(
+                name,policyname,permissive,cmd,roles,qual,with_check)::text,'UTF8')),'hex'))
+            ORDER BY name,policyname) FROM policy_inventory),'[]'::jsonb) AS policy_fingerprints,
+        COALESCE((SELECT p.prosecdef AND p.provolatile='s'
+            AND r.rolname='aqlyra_identity_verifier' AND NOT r.rolcanlogin
+            AND NOT r.rolsuper AND NOT r.rolbypassrls AND NOT r.rolcreaterole
+            AND NOT r.rolcreatedb AND NOT r.rolreplication
+            AND p.proconfig=ARRAY['search_path=pg_catalog, aqlyra_identity, pg_temp']
+            AND NOT EXISTS (SELECT 1 FROM reachable x WHERE x.oid=p.proowner)
+            AND NOT EXISTS (SELECT 1 FROM aclexplode(COALESCE(p.proacl,acldefault('f',p.proowner))) a
+                WHERE a.grantee=0 AND a.privilege_type='EXECUTE')
+            FROM pg_proc p JOIN pg_roles r ON r.oid=p.proowner
+            WHERE p.oid=to_regprocedure('aqlyra_identity.current_tenant()')),false)
+            AS verifier_privilege_shape_ok,
+        (SELECT encode(sha256(convert_to(pg_get_functiondef(p.oid),'UTF8')),'hex')
+            FROM pg_proc p WHERE p.oid=to_regprocedure('aqlyra_identity.current_tenant()'))
+            AS verifier_definition_sha256,
         (SELECT count(*) FROM pg_policies p JOIN scoped s ON p.tablename=s.name
             WHERE p.schemaname='public') AS total_private_policies,
         (SELECT count(*) FROM scoped s WHERE EXISTS (
@@ -65,5 +145,15 @@ SELECT result.*,
      AND privileged_reachable_roles=0 AND reachable_owned_tables=0
      AND accessible_sensitive_tables=0 AND unsafe_private_table_grants=0
     ) AS catalog_prerequisites_met,
+    (expected_api_login_name AND signed_policy_candidates=expected_private_tables
+     AND verifier_privilege_shape_ok AND reachable_database_create_roles=0
+     AND writable_user_schemas=0 AND reachable_owned_schemas=0
+     AND reachable_owned_relations=0 AND reachable_owned_routines=0
+     AND reachable_unreviewed_views=0 AND reachable_unreviewed_definers=0
+     AND reachable_nonpublic_data_tables=0 AND reachable_separated_roles=0
+    ) AS trusted_catalog_shape_met,
+    -- Candidate shape and hashes are not a semantic proof. No reviewed
+    -- exact-definition manifest or actual deployed API-login evidence yet.
+    false AS reviewed_definition_match_proven,
     false AS production_approved
 FROM result
