@@ -283,3 +283,52 @@ ALTER FUNCTION aqlyra_admin_metrics.overview() OWNER TO aqlyra_metrics_owner;
 ALTER FUNCTION aqlyra_admin_metrics.rag_coverage() OWNER TO aqlyra_metrics_owner;
 REVOKE ALL ON FUNCTION aqlyra_admin_metrics.overview(), aqlyra_admin_metrics.rag_coverage() FROM PUBLIC;
 GRANT EXECUTE ON FUNCTION aqlyra_admin_metrics.overview(), aqlyra_admin_metrics.rag_coverage() TO aqlyra_admin_runtime;
+
+-- Bounded queue operations. No worker login raw content or tenant role.
+CREATE ROLE aqlyra_queue_owner NOLOGIN NOINHERIT NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS;
+CREATE SCHEMA aqlyra_worker_queue AUTHORIZATION aqlyra_queue_owner;
+REVOKE ALL ON SCHEMA aqlyra_worker_queue FROM PUBLIC;
+GRANT USAGE ON SCHEMA aqlyra_worker_queue TO aqlyra_worker_runtime;
+GRANT USAGE ON SCHEMA public TO aqlyra_queue_owner;
+GRANT SELECT (id,user_id,status,file_extension,storage_path,created_at,updated_at)
+    ON public.documents TO aqlyra_queue_owner;
+GRANT UPDATE (status,error_message,updated_at) ON public.documents TO aqlyra_queue_owner;
+CREATE POLICY aqlyra_queue_claim ON public.documents FOR ALL TO aqlyra_queue_owner
+    USING (session_user = 'aqlyra_worker_login'::name)
+    WITH CHECK (session_user = 'aqlyra_worker_login'::name);
+CREATE FUNCTION aqlyra_worker_queue.claim_next()
+RETURNS TABLE(document_id varchar,owner_id varchar,claimed_at timestamp without time zone)
+LANGUAGE sql VOLATILE SECURITY DEFINER
+SET search_path = pg_catalog, pg_temp
+AS $queue$
+WITH candidate AS (
+    SELECT id FROM public.documents
+    WHERE status='queued' AND storage_path LIKE 'cloud://%'
+      AND file_extension IN ('.pdf','.docx','.xlsx','.pptx','.txt','.md','.csv','.png','.jpg','.jpeg','.webp')
+    ORDER BY created_at,id LIMIT 1 FOR UPDATE SKIP LOCKED
+)
+UPDATE public.documents d SET status='processing',error_message=NULL,
+    updated_at=clock_timestamp() AT TIME ZONE 'UTC'
+FROM candidate c WHERE d.id=c.id
+RETURNING d.id,d.user_id,d.updated_at
+$queue$;
+CREATE FUNCTION aqlyra_worker_queue.reclaim_stale() RETURNS bigint
+LANGUAGE sql VOLATILE SECURITY DEFINER
+SET search_path = pg_catalog, pg_temp
+AS $queue$
+WITH candidates AS (
+    SELECT id FROM public.documents
+    WHERE status='processing' AND storage_path LIKE 'cloud://%'
+      AND updated_at < (statement_timestamp() AT TIME ZONE 'UTC')-interval '30 minutes'
+      AND file_extension IN ('.pdf','.docx','.xlsx','.pptx','.txt','.md','.csv','.png','.jpg','.jpeg','.webp')
+    ORDER BY updated_at,id LIMIT 25 FOR UPDATE SKIP LOCKED
+), changed AS (
+    UPDATE public.documents d SET status='queued',updated_at=clock_timestamp() AT TIME ZONE 'UTC'
+    FROM candidates c WHERE d.id=c.id RETURNING d.id
+)
+SELECT count(*) FROM changed
+$queue$;
+ALTER FUNCTION aqlyra_worker_queue.claim_next() OWNER TO aqlyra_queue_owner;
+ALTER FUNCTION aqlyra_worker_queue.reclaim_stale() OWNER TO aqlyra_queue_owner;
+REVOKE ALL ON FUNCTION aqlyra_worker_queue.claim_next(), aqlyra_worker_queue.reclaim_stale() FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION aqlyra_worker_queue.claim_next(), aqlyra_worker_queue.reclaim_stale() TO aqlyra_worker_runtime;

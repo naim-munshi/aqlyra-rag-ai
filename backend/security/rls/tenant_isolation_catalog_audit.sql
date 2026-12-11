@@ -139,7 +139,7 @@ WITH scoped(name) AS (VALUES
              'aqlyra_auth_login','aqlyra_admin_login','aqlyra_worker_login',
              'aqlyra_recovery_login','aqlyra_recovery_runtime',
              'aqlyra_enrollment_login','aqlyra_enrollment_runtime',
-             'aqlyra_google_login','aqlyra_google_runtime','aqlyra_metrics_owner',
+             'aqlyra_google_login','aqlyra_google_runtime','aqlyra_metrics_owner','aqlyra_queue_owner',
              'aqlyra_migration_owner','aqlyra_migration_login'))
             AS reachable_separated_roles,
         (SELECT count(*) FROM tables t JOIN pg_attribute a ON a.attrelid=t.oid
@@ -209,6 +209,29 @@ WITH scoped(name) AS (VALUES
             AND lower(qual)='(session_user = ''aqlyra_admin_login''::name)' AND with_check IS NULL
             AND NOT EXISTS (SELECT 1 FROM reachable r WHERE r.rolname=ANY(policy_inventory.roles)))
             AS isolated_metrics_policy_candidates,
+        (SELECT count(*) FROM policy_inventory WHERE name='documents'
+            AND policyname='aqlyra_queue_claim' AND cmd='ALL'
+            AND roles=ARRAY['aqlyra_queue_owner']::name[] AND qual=with_check
+            AND lower(qual)='(session_user = ''aqlyra_worker_login''::name)'
+            AND NOT EXISTS (SELECT 1 FROM reachable r WHERE r.rolname=ANY(policy_inventory.roles)))
+            AS isolated_queue_policy_candidates,
+        (SELECT count(*) FROM pg_proc p JOIN pg_namespace n ON n.oid=p.pronamespace
+            JOIN pg_roles o ON o.oid=p.proowner
+            WHERE n.nspname='aqlyra_worker_queue' AND p.proname IN ('claim_next','reclaim_stale')
+              AND p.pronargs=0 AND p.prosecdef AND p.provolatile='v'
+              AND p.proconfig=ARRAY['search_path=pg_catalog, pg_temp']
+              AND o.rolname='aqlyra_queue_owner' AND NOT o.rolcanlogin AND NOT o.rolsuper
+              AND NOT o.rolbypassrls AND NOT o.rolcreaterole AND NOT o.rolcreatedb AND NOT o.rolreplication
+              AND NOT EXISTS (SELECT 1 FROM pg_auth_members m WHERE m.roleid=o.oid)
+              AND NOT EXISTS (SELECT 1 FROM aclexplode(COALESCE(p.proacl,acldefault('f',p.proowner))) a
+                  WHERE a.grantee=0 AND a.privilege_type='EXECUTE')
+              AND NOT EXISTS (SELECT 1 FROM reachable r WHERE has_function_privilege(r.oid,p.oid,'EXECUTE')))
+            AS isolated_queue_function_candidates,
+        COALESCE((SELECT jsonb_agg(jsonb_build_object('function',p.proname,
+            'sha256',encode(sha256(convert_to(pg_get_functiondef(p.oid),'UTF8')),'hex')) ORDER BY p.proname)
+            FROM pg_proc p JOIN pg_namespace n ON n.oid=p.pronamespace
+            WHERE n.nspname='aqlyra_worker_queue' AND p.prokind='f'),'[]'::jsonb)
+            AS queue_function_fingerprints,
         (SELECT count(*) FROM pg_proc p JOIN pg_namespace n ON n.oid=p.pronamespace
             JOIN pg_roles o ON o.oid=p.proowner
             WHERE n.nspname='aqlyra_admin_metrics' AND p.proname IN ('overview','rag_coverage')
@@ -277,7 +300,7 @@ SELECT result.*,
      AND expected_private_tables=rls_private_tables
      AND expected_private_tables=forced_private_tables
      AND expected_private_tables=private_tables_with_policy
-     AND expected_private_tables+isolated_auth_policy_candidates+isolated_recovery_policy_candidates+isolated_enrollment_policy_candidates+isolated_google_policy_candidates+isolated_metrics_policy_candidates=total_private_policies
+     AND expected_private_tables+isolated_auth_policy_candidates+isolated_recovery_policy_candidates+isolated_enrollment_policy_candidates+isolated_google_policy_candidates+isolated_metrics_policy_candidates+isolated_queue_policy_candidates=total_private_policies
      AND expected_private_tables=readable_private_tables
      AND unclassified_tables=0 AND sensitive_tables_present=4
      AND privileged_reachable_roles=0 AND reachable_owned_tables=0
@@ -292,13 +315,15 @@ SELECT result.*,
      AND isolated_enrollment_policy_candidates=3 AND isolated_google_policy_candidates=3
      AND isolated_metrics_policy_candidates=7 AND isolated_metrics_function_candidates=2
      AND jsonb_array_length(metrics_function_fingerprints)=2
+     AND isolated_queue_policy_candidates=1 AND isolated_queue_function_candidates=2
+     AND jsonb_array_length(queue_function_fingerprints)=2
      AND forced_account_challenge_tables=3 AND total_account_challenge_policies=3
      AND isolated_account_challenge_policies=3
      AND signed_policy_candidates=expected_private_tables
      AND expected_private_tables=rls_private_tables
      AND expected_private_tables=forced_private_tables
      AND expected_private_tables=private_tables_with_policy
-     AND expected_private_tables+isolated_auth_policy_candidates+isolated_recovery_policy_candidates+isolated_enrollment_policy_candidates+isolated_google_policy_candidates+isolated_metrics_policy_candidates=total_private_policies
+     AND expected_private_tables+isolated_auth_policy_candidates+isolated_recovery_policy_candidates+isolated_enrollment_policy_candidates+isolated_google_policy_candidates+isolated_metrics_policy_candidates+isolated_queue_policy_candidates=total_private_policies
      AND expected_private_tables=readable_private_tables
      AND unclassified_tables=0 AND sensitive_tables_present=4
      AND privileged_reachable_roles=0 AND reachable_owned_tables=0

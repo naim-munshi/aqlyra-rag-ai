@@ -99,7 +99,10 @@ def test_signed_tenant_assertion_denies_forgery_and_role_escape():
             assert catalog["isolated_metrics_policy_candidates"] == 7
             assert catalog["isolated_metrics_function_candidates"] == 2
             assert len(catalog["metrics_function_fingerprints"]) == 2
-            assert len(catalog["policy_fingerprints"]) == 35
+            assert catalog["isolated_queue_policy_candidates"] == 1
+            assert catalog["isolated_queue_function_candidates"] == 2
+            assert len(catalog["queue_function_fingerprints"]) == 2
+            assert len(catalog["policy_fingerprints"]) == 36
             assert catalog["verifier_definition_sha256"]
             assert catalog["reviewed_definition_match_proven"] is False
             assert catalog["production_approved"] is False
@@ -252,12 +255,12 @@ def test_signed_runtime_real_login_pool_reuse_and_concurrency(monkeypatch):
         "aqlyra_migration_login": "aqlyra_migration_owner",
     }
     roles = ("aqlyra_api_login", *service_roles, "aqlyra_tenant_runtime",
-             "aqlyra_identity_verifier", "aqlyra_metrics_owner", *service_roles.values())
+             "aqlyra_identity_verifier", "aqlyra_metrics_owner", "aqlyra_queue_owner", *service_roles.values())
     one, two = str(uuid4()), str(uuid4())
     key = secrets.token_bytes(32)
     password = secrets.token_hex(32)
     quoted = test_engine.dialect.identifier_preparer.quote(dbname)
-    owner_engine = tenant_engine = auth_engine = recovery_engine = enrollment_engine = google_engine = admin_engine = None
+    owner_engine = tenant_engine = auth_engine = recovery_engine = enrollment_engine = google_engine = admin_engine = worker_engine = None
     created = installed = False
     try:
         with test_engine.connect().execution_options(isolation_level="AUTOCOMMIT") as admin:
@@ -815,6 +818,64 @@ def test_signed_runtime_real_login_pool_reuse_and_concurrency(monkeypatch):
             assert auth.execute(text("SELECT has_column_privilege(current_user,'public.users','hashed_password','UPDATE')")).scalar_one() is False
             assert auth.execute(text("SELECT has_table_privilege(current_user,'public.users','DELETE')")).scalar_one() is False
 
+        # Real queue login: atomic concurrent claims, no raw private data.
+        from app.services import knowledge_index_queue as queue
+        from datetime import timedelta
+        worker_url = url.set(database=dbname,username="aqlyra_worker_login",
+                             password=service_passwords["aqlyra_worker_login"])
+        worker_engine = create_engine(worker_url,pool_size=2,max_overflow=0,hide_parameters=True)
+        monkeypatch.setattr(settings,"TENANT_RLS_WORKER_DATABASE_URL",
+                            SecretStr(worker_url.render_as_string(hide_password=False)))
+        monkeypatch.setattr(connection_module,"_worker_queue_session_factory",
+                            lambda: sessionmaker(bind=worker_engine,autoflush=False))
+        monkeypatch.setattr(queue,"SessionLocal",sessionmaker(bind=tenant_engine,autoflush=False))
+        with owner_engine.begin() as raw:
+            for subject in (one,two):
+                raw.execute(text("UPDATE public.documents SET status='queued',file_extension='.txt',"
+                                 "storage_path='cloud://synthetic/'||id WHERE id=:id"),
+                            {"id":subject+"-doc-1"})
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            claims=list(pool.map(lambda _:queue._claim_signed_document(),range(2)))
+        assert all(claims)
+        assert {c[0] for c in claims}=={one+"-doc-1",two+"-doc-1"}
+        assert queue._claim_signed_document() is None
+        for document_id,owner_id,claim_time in claims:
+            other=two if owner_id==one else one
+            with Session(tenant_engine) as db:
+                bind_authenticated_tenant(db,other)
+                with pytest.raises(PermissionError):
+                    queue._load_signed_claim(db,document_id,owner_id,claim_time)
+                assert queue._load_signed_claim(db,document_id,other,claim_time) is None
+            with Session(tenant_engine) as db:
+                bind_authenticated_tenant(db,owner_id)
+                assert queue._load_signed_claim(db,document_id,owner_id,claim_time-timedelta(seconds=1)) is None
+                assert queue._load_signed_claim(db,document_id,owner_id,claim_time).user_id==owner_id
+        with worker_engine.connect() as raw:
+            raw.exec_driver_sql("SET LOCAL ROLE aqlyra_worker_runtime")
+            for forbidden in ("SELECT storage_path FROM public.documents","SELECT content FROM public.document_chunks",
+                              "UPDATE public.documents SET status='ready'","SET ROLE aqlyra_queue_owner",
+                              "SELECT aqlyra_admin_metrics.overview()"):
+                with pytest.raises(DBAPIError) as error:
+                    with raw.begin_nested():
+                        raw.exec_driver_sql(forbidden)
+                assert error.value.orig.sqlstate=="42501"
+            raw.rollback()
+        with Session(tenant_engine) as db:
+            bind_authenticated_tenant(db,one)
+            with pytest.raises(DBAPIError) as error:
+                db.execute(text("SELECT * FROM aqlyra_worker_queue.claim_next()"))
+            assert error.value.orig.sqlstate=="42501"
+        with owner_engine.begin() as raw:
+            raw.execute(text("UPDATE public.documents SET updated_at=now()-interval '31 minutes' WHERE id=:id"),
+                        {"id":one+"-doc-1"})
+        assert queue._reclaim_signed_documents()==1
+        reclaimed=queue._claim_signed_document()
+        assert reclaimed[0:2]==(one+"-doc-1",one)
+        assert reclaimed[2]!=next(c[2] for c in claims if c[1]==one)
+        with owner_engine.begin() as raw:
+            raw.execute(text("UPDATE public.documents SET status='ready',file_extension='txt',storage_path='synthetic/path' "
+                             "WHERE id IN (:a,:b)"),{"a":one+"-doc-1","b":two+"-doc-1"})
+
         # Paired warmed local queries on the same synthetic dataset. Baseline
         # is owner-filtered application SQL; restricted samples include the
         # real signed transaction hook. This is a diagnostic, not provider SLA.
@@ -905,6 +966,7 @@ def test_signed_runtime_real_login_pool_reuse_and_concurrency(monkeypatch):
             assert after["same_document_parent_fk_validated"] is True
             assert after["policy_fingerprints"] == prior["policy_fingerprints"]
             assert after["metrics_function_fingerprints"] == prior["metrics_function_fingerprints"]
+            assert after["queue_function_fingerprints"] == prior["queue_function_fingerprints"]
             assert after["verifier_definition_sha256"] == prior["verifier_definition_sha256"]
             inspect(one)
             inspect(two)
@@ -918,6 +980,8 @@ def test_signed_runtime_real_login_pool_reuse_and_concurrency(monkeypatch):
         print("RLS_REHEARSAL_EVIDENCE " + json.dumps(report,sort_keys=True),flush=True)
     finally:
         # Only the explicitly created, random disposable database is removed.
+        if worker_engine is not None:
+            worker_engine.dispose()
         if admin_engine is not None:
             admin_engine.dispose()
         if google_engine is not None:
