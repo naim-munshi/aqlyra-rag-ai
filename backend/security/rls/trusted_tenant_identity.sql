@@ -185,3 +185,101 @@ $identity$;
 ALTER FUNCTION aqlyra_identity.current_tenant() OWNER TO aqlyra_identity_verifier;
 REVOKE ALL ON FUNCTION aqlyra_identity.current_tenant() FROM PUBLIC;
 GRANT EXECUTE ON FUNCTION aqlyra_identity.current_tenant() TO aqlyra_tenant_runtime;
+
+-- Aggregate-only admin interface. No login may assume the function owner.
+CREATE ROLE aqlyra_metrics_owner NOLOGIN NOINHERIT NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS;
+CREATE SCHEMA aqlyra_admin_metrics AUTHORIZATION aqlyra_metrics_owner;
+REVOKE ALL ON SCHEMA aqlyra_admin_metrics FROM PUBLIC;
+GRANT USAGE ON SCHEMA aqlyra_admin_metrics TO aqlyra_admin_runtime;
+GRANT USAGE ON SCHEMA public TO aqlyra_metrics_owner;
+GRANT SELECT (is_active,email_verified_at,created_at) ON public.users TO aqlyra_metrics_owner;
+CREATE POLICY aqlyra_metrics_read ON public.users FOR SELECT TO aqlyra_metrics_owner
+    USING (session_user = 'aqlyra_admin_login'::name);
+GRANT SELECT (id,status,original_filename) ON public.documents TO aqlyra_metrics_owner;
+CREATE POLICY aqlyra_metrics_read ON public.documents FOR SELECT TO aqlyra_metrics_owner
+    USING (session_user = 'aqlyra_admin_login'::name);
+GRANT SELECT (id,user_id) ON public.conversations TO aqlyra_metrics_owner;
+CREATE POLICY aqlyra_metrics_read ON public.conversations FOR SELECT TO aqlyra_metrics_owner
+    USING (session_user = 'aqlyra_admin_login'::name);
+GRANT SELECT (id,conversation_id,role,created_at) ON public.messages TO aqlyra_metrics_owner;
+CREATE POLICY aqlyra_metrics_read ON public.messages FOR SELECT TO aqlyra_metrics_owner
+    USING (session_user = 'aqlyra_admin_login'::name);
+GRANT SELECT (status,claimed_at,stage_deleted_at,expires_at) ON public.cloud_upload_intents TO aqlyra_metrics_owner;
+CREATE POLICY aqlyra_metrics_read ON public.cloud_upload_intents FOR SELECT TO aqlyra_metrics_owner
+    USING (session_user = 'aqlyra_admin_login'::name);
+GRANT SELECT (id,document_id,content_hash) ON public.document_chunks TO aqlyra_metrics_owner;
+CREATE POLICY aqlyra_metrics_read ON public.document_chunks FOR SELECT TO aqlyra_metrics_owner
+    USING (session_user = 'aqlyra_admin_login'::name);
+GRANT SELECT (id,chunk_id,provider_name,model_name,dimension,content_hash) ON public.embedding_records TO aqlyra_metrics_owner;
+CREATE POLICY aqlyra_metrics_read ON public.embedding_records FOR SELECT TO aqlyra_metrics_owner
+    USING (session_user = 'aqlyra_admin_login'::name);
+CREATE FUNCTION aqlyra_admin_metrics.overview() RETURNS jsonb
+LANGUAGE sql STABLE SECURITY DEFINER
+SET search_path = pg_catalog, pg_temp
+AS $metrics$
+WITH clock AS (
+    SELECT statement_timestamp() AT TIME ZONE 'UTC' AS now_utc
+), days AS (
+    SELECT (now_utc::date - n) AS day FROM clock CROSS JOIN generate_series(0,6) AS n
+), signups AS (
+    SELECT created_at::date AS day,count(*) AS count FROM public.users
+    WHERE created_at >= (SELECT now_utc::date-6 FROM clock) GROUP BY 1
+), activity AS (
+    SELECT m.created_at,c.user_id,m.id FROM public.messages m
+    JOIN public.conversations c ON c.id=m.conversation_id
+    WHERE m.role='user' AND m.created_at >= (SELECT now_utc-interval '7 days' FROM clock)
+), daily AS (
+    SELECT created_at::date AS day,count(DISTINCT user_id) AS users,count(id) AS messages
+    FROM activity GROUP BY 1
+)
+SELECT jsonb_build_object(
+    'users',jsonb_build_object(
+        'registered_total',(SELECT count(*) FROM public.users),
+        'active_accounts',(SELECT count(*) FROM public.users WHERE is_active),
+        'verified_accounts',(SELECT count(*) FROM public.users WHERE email_verified_at IS NOT NULL),
+        'documents_total',(SELECT count(*) FROM public.documents),
+        'conversations_total',(SELECT count(*) FROM public.conversations),
+        'signups_last_7_days',(SELECT jsonb_agg(jsonb_build_object('date',d.day,'count',coalesce(s.count,0)) ORDER BY d.day)
+            FROM days d LEFT JOIN signups s USING(day))),
+    'chat_activity',jsonb_build_object(
+        'active_users_last_24h',(SELECT count(DISTINCT user_id) FROM activity WHERE created_at >= (SELECT now_utc-interval '24 hours' FROM clock)),
+        'active_users_last_7d',(SELECT count(DISTINCT user_id) FROM activity),
+        'user_messages_last_24h',(SELECT count(id) FROM activity WHERE created_at >= (SELECT now_utc-interval '24 hours' FROM clock)),
+        'user_messages_last_7d',(SELECT count(id) FROM activity),
+        'daily_last_7_utc_days',(SELECT jsonb_agg(jsonb_build_object('date',d.day,'users',coalesce(a.users,0),'messages',coalesce(a.messages,0)) ORDER BY d.day)
+            FROM days d LEFT JOIN daily a USING(day)),
+        'scope','persisted_authenticated_user_messages'),
+    'cloud_storage',jsonb_build_object(
+        'claimed',(SELECT count(*) FROM public.cloud_upload_intents WHERE status='claimed'),
+        'stale_claimed',(SELECT count(*) FROM public.cloud_upload_intents WHERE status='claimed' AND claimed_at < (SELECT now_utc-interval '5 minutes' FROM clock)),
+        'cleanup_candidates',(SELECT count(*) FROM public.cloud_upload_intents WHERE status IN ('completed','issued') AND stage_deleted_at IS NULL AND expires_at < (SELECT now_utc-interval '24 hours' FROM clock)),
+        'failed_intents',(SELECT count(*) FROM public.cloud_upload_intents WHERE status='failed'),
+        'scope','database_aggregate'))
+$metrics$;
+CREATE FUNCTION aqlyra_admin_metrics.rag_coverage() RETURNS jsonb
+LANGUAGE sql STABLE SECURITY DEFINER
+SET search_path = pg_catalog, pg_temp
+AS $metrics$
+WITH eligible AS (
+    SELECT id FROM public.documents WHERE status='ready'
+    AND original_filename <> 'Aqlyra_RAG_Expected_Answers_DO_NOT_UPLOAD.md'
+), counts AS (
+    SELECT count(*) AS total,count(*) FILTER (WHERE EXISTS (
+        SELECT 1 FROM public.embedding_records e
+        WHERE e.chunk_id=c.id AND e.provider_name='remote_onnx'
+        AND e.model_name='bekko-static-multilingual-int8-mrl384-v1'
+        AND e.dimension=384 AND e.content_hash=c.content_hash)) AS indexed
+    FROM public.document_chunks c JOIN eligible d ON d.id=c.document_id
+)
+SELECT jsonb_build_object('semantic_index',jsonb_build_object(
+    'ready_documents',(SELECT count(*) FROM eligible),'eligible_chunks',total,
+    'indexed_chunks',indexed,'missing_or_stale_chunks',total-indexed,
+    'coverage_percent',round(indexed*100.0/nullif(total,0),2),
+    'provider','remote_onnx','model','bekko-static-multilingual-int8-mrl384-v1',
+    'dimension',384,'scope','ready_nonquarantined_chunks_all_roles_aggregate'))
+FROM counts
+$metrics$;
+ALTER FUNCTION aqlyra_admin_metrics.overview() OWNER TO aqlyra_metrics_owner;
+ALTER FUNCTION aqlyra_admin_metrics.rag_coverage() OWNER TO aqlyra_metrics_owner;
+REVOKE ALL ON FUNCTION aqlyra_admin_metrics.overview(), aqlyra_admin_metrics.rag_coverage() FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION aqlyra_admin_metrics.overview(), aqlyra_admin_metrics.rag_coverage() TO aqlyra_admin_runtime;

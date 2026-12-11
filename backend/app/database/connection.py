@@ -56,6 +56,7 @@ _AUTH_INFO_KEY = "aqlyra_rls_auth_service"
 _RECOVERY_INFO_KEY = "aqlyra_rls_recovery_service"
 _ENROLLMENT_INFO_KEY = "aqlyra_rls_enrollment_service"
 _GOOGLE_INFO_KEY = "aqlyra_rls_google_service"
+_ADMIN_SERVICE_INFO_KEY = "aqlyra_rls_admin_service"
 
 
 @lru_cache(maxsize=1)
@@ -165,6 +166,20 @@ def get_google_db(db: Session = Depends(get_db)):
         yield google_db
 
 
+@lru_cache(maxsize=1)
+def _admin_session_factory():
+    url = settings.TENANT_RLS_ADMIN_DATABASE_URL.get_secret_value()
+    if not url:
+        raise RuntimeError("Dedicated admin database is not configured")
+    admin_engine = create_engine(
+        url, pool_pre_ping=True, pool_size=1, max_overflow=0,
+        pool_timeout=settings.DATABASE_POOL_TIMEOUT_SECONDS,
+        pool_recycle=settings.DATABASE_POOL_RECYCLE_SECONDS,
+        hide_parameters=True,
+    )
+    return sessionmaker(bind=admin_engine, autoflush=False, autocommit=False)
+
+
 def _install_auth_service_role(session, transaction, connection, *, service="auth"):
     if session.info.get(_TENANT_INFO_KEY) or session.info.get(_ADMIN_INFO_KEY):
         raise RuntimeError("Auth service session cannot carry tenant/admin scope")
@@ -174,6 +189,7 @@ def _install_auth_service_role(session, transaction, connection, *, service="aut
         "recovery": ("aqlyra_recovery_login", "aqlyra_recovery_runtime", "SET LOCAL ROLE aqlyra_recovery_runtime"),
         "enrollment": ("aqlyra_enrollment_login", "aqlyra_enrollment_runtime", "SET LOCAL ROLE aqlyra_enrollment_runtime"),
         "google": ("aqlyra_google_login", "aqlyra_google_runtime", "SET LOCAL ROLE aqlyra_google_runtime"),
+        "admin": ("aqlyra_admin_login", "aqlyra_admin_runtime", "SET LOCAL ROLE aqlyra_admin_runtime"),
     }[service]
     expected = role if nested else login
     safe = connection.execute(text(
@@ -223,6 +239,7 @@ def require_bound_tenant(session: Session, user_id: str) -> None:
         or session.info.get(_RECOVERY_INFO_KEY)
         or session.info.get(_ENROLLMENT_INFO_KEY)
         or session.info.get(_GOOGLE_INFO_KEY)
+        or session.info.get(_ADMIN_SERVICE_INFO_KEY)
         or session.info.get(_ADMIN_INFO_KEY)
     ):
         raise PermissionError("Retrieval requires the authenticated tenant scope")
@@ -240,6 +257,7 @@ def _install_scoped_tenant_role(
         services = [name for key, name in (
             (_AUTH_INFO_KEY, "auth"), (_RECOVERY_INFO_KEY, "recovery"),
             (_ENROLLMENT_INFO_KEY, "enrollment"), (_GOOGLE_INFO_KEY, "google"),
+            (_ADMIN_SERVICE_INFO_KEY, "admin"),
         ) if session.info.get(key)]
         if len(services) > 1:
             raise RuntimeError("Conflicting account service scopes")

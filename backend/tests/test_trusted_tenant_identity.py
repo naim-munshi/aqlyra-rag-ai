@@ -96,7 +96,10 @@ def test_signed_tenant_assertion_denies_forgery_and_role_escape():
             assert catalog["forced_account_challenge_tables"] == 3
             assert catalog["isolated_account_challenge_policies"] == 3
             assert catalog["isolated_google_policy_candidates"] == 3, dict(catalog)
-            assert len(catalog["policy_fingerprints"]) == 28
+            assert catalog["isolated_metrics_policy_candidates"] == 7
+            assert catalog["isolated_metrics_function_candidates"] == 2
+            assert len(catalog["metrics_function_fingerprints"]) == 2
+            assert len(catalog["policy_fingerprints"]) == 35
             assert catalog["verifier_definition_sha256"]
             assert catalog["reviewed_definition_match_proven"] is False
             assert catalog["production_approved"] is False
@@ -249,12 +252,12 @@ def test_signed_runtime_real_login_pool_reuse_and_concurrency(monkeypatch):
         "aqlyra_migration_login": "aqlyra_migration_owner",
     }
     roles = ("aqlyra_api_login", *service_roles, "aqlyra_tenant_runtime",
-             "aqlyra_identity_verifier", *service_roles.values())
+             "aqlyra_identity_verifier", "aqlyra_metrics_owner", *service_roles.values())
     one, two = str(uuid4()), str(uuid4())
     key = secrets.token_bytes(32)
     password = secrets.token_hex(32)
     quoted = test_engine.dialect.identifier_preparer.quote(dbname)
-    owner_engine = tenant_engine = auth_engine = recovery_engine = enrollment_engine = google_engine = None
+    owner_engine = tenant_engine = auth_engine = recovery_engine = enrollment_engine = google_engine = admin_engine = None
     created = installed = False
     try:
         with test_engine.connect().execution_options(isolation_level="AUTOCOMMIT") as admin:
@@ -560,7 +563,16 @@ def test_signed_runtime_real_login_pool_reuse_and_concurrency(monkeypatch):
         # This matrix makes many login requests; dedicated rate-limit tests
         # remain required and this fixture does not claim rate-limit evidence.
         monkeypatch.setattr(settings,"RATE_LIMIT_LOGIN_IP_LIMIT",50)
+        admin_url = url.set(database=dbname, username="aqlyra_admin_login",
+                            password=service_passwords["aqlyra_admin_login"])
+        admin_engine = create_engine(admin_url,pool_size=1,max_overflow=0,hide_parameters=True)
+        monkeypatch.setattr(settings,"TENANT_RLS_ADMIN_DATABASE_URL",
+                            SecretStr(admin_url.render_as_string(hide_password=False)))
+        monkeypatch.setattr(connection_module,"_admin_session_factory",
+                            lambda: sessionmaker(bind=admin_engine,autoflush=False))
+        from app.api.admin import router as admin_router
         test_app = FastAPI()
+        test_app.include_router(admin_router,prefix="/api/v1")
         test_app.include_router(document_router, prefix="/api/v1")
         test_app.include_router(auth_router, prefix="/api/v1")
         def get_restricted_db():
@@ -693,6 +705,52 @@ def test_signed_runtime_real_login_pool_reuse_and_concurrency(monkeypatch):
             assert reclaimed.status_code==200 and reclaimed.json()["user"]["id"]==pending.json()["id"]
             assert client.post("/api/v1/auth/login",json={
                 "email":pending_email,"password":signup_password}).status_code==401
+            # Real admin API using only a separately allowlisted immutable ID.
+            monkeypatch.setattr(settings,"ADMIN_USER_IDS",one)
+            monkeypatch.setattr(settings,"ADMIN_OWNER_EMAIL",other_email)
+            with owner_engine.connect() as raw:
+                epochs = dict(raw.execute(text(
+                    "SELECT id,auth_epoch FROM public.users WHERE id IN (:one,:two)"
+                ),{"one":one,"two":two}).all())
+                account_count = raw.execute(text("SELECT count(*) FROM public.users")).scalar_one()
+            def bearer(subject):
+                return {"Authorization":"Bearer "+create_access_token(subject=subject,token_version=epochs[subject])}
+            for route in ("/overview","/rag-coverage"):
+                assert client.get("/api/v1/admin"+route).status_code==401
+                assert client.get("/api/v1/admin"+route,headers=bearer(two)).status_code==403
+            overview=client.get("/api/v1/admin/overview",headers=bearer(one))
+            assert overview.status_code==200
+            assert overview.json()["users"]["registered_total"]==account_count
+            assert overview.json()["users"]["documents_total"]==40
+            assert len(overview.json()["users"]["signups_last_7_days"])==7
+            assert "no-store" in overview.headers["cache-control"]
+            coverage=client.get("/api/v1/admin/rag-coverage",headers=bearer(one))
+            assert coverage.status_code==200
+            assert coverage.json()["semantic_index"]["eligible_chunks"]==1000
+            assert coverage.json()["semantic_index"]["indexed_chunks"]==0
+            assert one not in overview.text and two not in overview.text
+            assert one not in coverage.text and two not in coverage.text
+        with admin_engine.connect() as admin:
+            admin.exec_driver_sql("SET LOCAL ROLE aqlyra_admin_runtime")
+            assert admin.execute(text("SELECT aqlyra_admin_metrics.overview()")).scalar_one()["users"]["documents_total"]==40
+            for forbidden in (
+                "SELECT hashed_password FROM public.users",
+                "SELECT content FROM public.document_chunks",
+                "SELECT object_key FROM public.cloud_upload_intents",
+                "SELECT id FROM public.documents",
+                "UPDATE public.users SET auth_epoch=0",
+                "SET ROLE aqlyra_metrics_owner",
+            ):
+                with pytest.raises(DBAPIError) as error:
+                    with admin.begin_nested():
+                        admin.exec_driver_sql(forbidden)
+                assert error.value.orig.sqlstate=="42501"
+            admin.rollback()
+        with Session(tenant_engine) as session:
+            bind_authenticated_tenant(session,one)
+            with pytest.raises(DBAPIError) as error:
+                session.execute(text("SELECT aqlyra_admin_metrics.overview()"))
+            assert error.value.orig.sqlstate=="42501"
         with google_engine.connect() as google:
             google.exec_driver_sql("SET LOCAL ROLE aqlyra_google_runtime")
             assert google.execute(text(
@@ -846,6 +904,7 @@ def test_signed_runtime_real_login_pool_reuse_and_concurrency(monkeypatch):
             assert after["forced_private_tables"] == 20
             assert after["same_document_parent_fk_validated"] is True
             assert after["policy_fingerprints"] == prior["policy_fingerprints"]
+            assert after["metrics_function_fingerprints"] == prior["metrics_function_fingerprints"]
             assert after["verifier_definition_sha256"] == prior["verifier_definition_sha256"]
             inspect(one)
             inspect(two)
@@ -859,6 +918,8 @@ def test_signed_runtime_real_login_pool_reuse_and_concurrency(monkeypatch):
         print("RLS_REHEARSAL_EVIDENCE " + json.dumps(report,sort_keys=True),flush=True)
     finally:
         # Only the explicitly created, random disposable database is removed.
+        if admin_engine is not None:
+            admin_engine.dispose()
         if google_engine is not None:
             google_engine.dispose()
         if enrollment_engine is not None:
