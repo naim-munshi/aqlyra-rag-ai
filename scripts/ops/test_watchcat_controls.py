@@ -3,7 +3,7 @@ import unittest
 from datetime import datetime,timedelta,timezone
 from unittest.mock import patch
 from watchcat_budget import check_budget
-from watchcat_evidence import parse_log,report_evidence
+from watchcat_evidence import parse_log,report_evidence,run_readiness,audit_exit
 import watchcat_schedule
 
 class ControlTests(unittest.TestCase):
@@ -46,6 +46,47 @@ class ControlTests(unittest.TestCase):
                "run_started_at":(self.now-timedelta(minutes=i*6)).isoformat()} for i in range(241)]
         self.assertFalse(watchcat_schedule.summarize(runs,self.now,24)["coverage_warning"])
         self.assertTrue(report_evidence([],self.now)["coverage_warning"])
+
+    def attempt(self,label,outcome,minutes=0,attempt=1):
+        return {"label":label,"outcome":outcome,"attempt":attempt,
+                "started_at":self.now-timedelta(minutes=minutes)}
+
+    def gate(self,rows,**kwargs):
+        return audit_exit({**report_evidence(rows,self.now),"missing_run_evidence":0,
+                           "failed_probe_runs":0,"incomplete_probe_runs":0,
+                           "truncated":False,**kwargs})
+
+    def test_continuous_transport_errors_never_pass_readiness(self):
+        rows=[self.attempt("API dependency readiness","transport_error",i*6) for i in range(241)]
+        report=report_evidence(rows,self.now)
+        self.assertFalse(report["coverage_warning"])
+        self.assertTrue(report["readiness_warning"])
+        self.assertEqual(report["origin_ready_attempts"],0)
+        self.assertEqual(self.gate(rows),1)
+
+    def test_healthy_coverage_and_readiness_pass(self):
+        rows=[self.attempt(label,"first_attempt_ready",i*6) for i in range(241)
+              for label in ("API dependency readiness","Frontend initial user path")]
+        self.assertEqual(self.gate(rows),0)
+        for extra in ({"failed_probe_runs":1},{"incomplete_probe_runs":1},{"missing_run_evidence":1},{"truncated":True}):
+            self.assertEqual(self.gate(rows,**extra),1)
+
+    def test_per_run_requires_initial_and_origin_evidence(self):
+        initial=self.attempt("Frontend initial user path","first_attempt_ready")
+        direct=self.attempt("API dependency readiness","first_attempt_ready")
+        self.assertEqual(run_readiness([initial,direct],"success"),"ready")
+        self.assertEqual(run_readiness([initial,direct],"failure"),"failed")
+        self.assertEqual(run_readiness([initial],"success"),"incomplete")
+        self.assertEqual(run_readiness([direct],"success"),"incomplete")
+        self.assertEqual(run_readiness([initial,{**direct,"outcome":"http_503"}],"success"),"failed")
+        self.assertEqual(run_readiness([{**initial,"outcome":"http_429"}],"failure"),"failed")
+
+    def test_recovered_is_not_initial_ready(self):
+        initial=self.attempt("Frontend initial user path","http_503")
+        direct=self.attempt("API dependency readiness","first_attempt_ready")
+        recovery=self.attempt("Frontend post-origin recovery","first_attempt_ready")
+        self.assertEqual(run_readiness([initial,direct,recovery],"success"),"ready")
+        self.assertTrue(report_evidence([initial,direct,recovery],self.now)["readiness_warning"])
 
     def test_scheduler_cli_fails_missing_data(self):
         from io import StringIO

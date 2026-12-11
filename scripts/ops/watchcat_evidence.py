@@ -11,6 +11,8 @@ from watchcat_schedule import summarize, IDLE_SECONDS, TARGET_GAP_SECONDS
 
 MAX_RUNS = 300
 LOG_LIMIT = 2_000_000
+READY_OUTCOMES = {"first_attempt_ready", "recovered"}
+MIN_INITIAL_READY_RATE = 0.95
 LABELS = {"Frontend initial user path", "API dependency readiness",
           "Frontend post-origin recovery", "API dependency readiness after warmup"}
 
@@ -43,12 +45,35 @@ def report_evidence(rows, now, hours=24):
     gaps = [(b-a).total_seconds() for a,b in zip([start,*points],[*points,now])]
     initial = [r for r in valid if r["label"] == "Frontend initial user path" and r["attempt"] == 1]
     ready = sum(r["outcome"] == "first_attempt_ready" for r in initial)
-    return {"observed_origin_attempts":len(origin), "max_observed_attempt_gap_seconds":round(max(gaps)),
+    origin_ready = sum(r["outcome"] in READY_OUTCOMES for r in origin)
+    initial_rate = ready / len(initial) if initial else None
+    return {"observed_origin_attempts":len(origin), "origin_ready_attempts":origin_ready, "max_observed_attempt_gap_seconds":round(max(gaps)),
             "gaps_over_12_minutes":sum(g > TARGET_GAP_SECONDS for g in gaps),
             "gaps_over_15_minutes":sum(g > IDLE_SECONDS for g in gaps),
             "initial_user_path_observed":len(initial), "initial_user_path_ready":ready,
-            "initial_user_path_observed_rate":ready/len(initial) if initial else None,
+            "initial_user_path_observed_rate":initial_rate,
+            "readiness_warning": origin_ready == 0 or initial_rate is None or initial_rate < MIN_INITIAL_READY_RATE,
             "coverage_warning":not points or any(g > TARGET_GAP_SECONDS for g in gaps)}
+
+def run_readiness(rows, conclusion):
+    """A successful job must contain both user-path and origin readiness evidence."""
+    initial = [r for r in rows if r["label"] == "Frontend initial user path" and r["attempt"] == 1]
+    direct = [r for r in rows if r["label"] == "API dependency readiness" and r["attempt"] == 1]
+    if len(initial) != 1 or len(direct) != 1:
+        # A terminal initial 429 intentionally prevents origin traffic.
+        if len(initial) == 1 and initial[0]["outcome"] == "http_429" and not direct:
+            return "failed"
+        return "incomplete"
+    origin_ready = any(r["label"].startswith("API dependency readiness") and
+                       r["outcome"] in READY_OUTCOMES for r in rows)
+    frontend_ready = any(r["label"].startswith("Frontend ") and
+                         r["outcome"] in READY_OUTCOMES for r in rows)
+    return "ready" if conclusion == "success" and origin_ready and frontend_ready else "failed"
+
+def audit_exit(report):
+    return int(bool(report["coverage_warning"] or report["readiness_warning"] or
+                    report["missing_run_evidence"] or report["failed_probe_runs"] or
+                    report["incomplete_probe_runs"] or report["truncated"]))
 
 def api(path):
     # gh follows GitHub's authenticated log-download redirect. No user URL input.
@@ -66,7 +91,7 @@ def read_run(repo, run):
         if len(matches) != 1:
             return None
         rows = parse_log(api(f"repos/{repo}/actions/jobs/{int(matches[0]['id'])}/logs"))
-        return rows or None
+        return (rows, run_readiness(rows, matches[0].get("conclusion"))) if rows else None
     except (KeyError, ValueError, TypeError, OSError, subprocess.SubprocessError):
         return None
 
@@ -91,6 +116,9 @@ def main():
     truncated = len(items) > MAX_RUNS
     rows = []
     missing = 0
+    failed = 0
+    incomplete = 0
+    ready_runs = 0
     # At most 600 read-only API calls per daily audit; no application requests.
     # Outer workflow cap is 8 minutes; timeout or missing evidence fails closed.
     with ThreadPoolExecutor(max_workers=12) as pool:
@@ -100,18 +128,23 @@ def main():
             if value is None:
                 missing += 1
             else:
-                rows.extend(value)
+                attempts, status = value
+                rows.extend(attempts)
+                failed += status == "failed"
+                incomplete += status == "incomplete"
+                ready_runs += status == "ready"
     report = report_evidence(rows, now)
     report.update({"selected_runs":len(items),"missing_run_evidence":missing,
-                   "truncated":truncated,"scheduler":summarize(runs,now,24)})
+                   "failed_probe_runs":failed,"incomplete_probe_runs":incomplete,
+                   "ready_probe_runs":ready_runs,"truncated":truncated,"scheduler":summarize(runs,now,24)})
     line = json.dumps(report,sort_keys=True)
     print("WATCHCAT_EVIDENCE "+line)
     summary = os.environ.get("GITHUB_STEP_SUMMARY")
     if summary:
         with open(summary,"a",encoding="utf-8") as out:
             out.write("### Actual probe attempt evidence (not uptime)\n\n`"+line+"`\n")
-    if report["coverage_warning"] or missing or truncated:
-        print("::error::Watchcat probe coverage missing or beyond threshold; inspect scheduler and quota.")
+    if audit_exit(report):
+        print("::error::Watchcat coverage or readiness gate failed; inspect failed/missing probes and quota.")
         return 1
     return 0
 

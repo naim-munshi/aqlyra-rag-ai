@@ -130,6 +130,23 @@ class WatchdogTests(unittest.TestCase):
             self.assertEqual(watchdog.main(), 1)
         self.assertEqual(probe.call_count, 1)
 
+    def test_proxy_429_stops_real_probe_loop_before_origin(self):
+        # Execute real probe/main with a mocked HTTP transport, matching the
+        # frontend's preserved 429 response and long Retry-After.
+        from io import StringIO
+        from contextlib import redirect_stdout
+        error = HTTPError(watchdog.FRONTEND + "/api/health", 429, "limited",
+                          {"Retry-After":"900"}, None)
+        real_probe = watchdog.probe
+        fetch = Mock(side_effect=error)
+        sleeper = Mock()
+        def injected(*args, **kwargs):
+            return real_probe(*args, fetch=fetch, sleep=sleeper, **kwargs)
+        with patch.object(watchdog,"probe",side_effect=injected), redirect_stdout(StringIO()), patch.dict(watchdog.os.environ,{"GITHUB_STEP_SUMMARY":""}):
+            self.assertEqual(watchdog.main(),1)
+        fetch.assert_called_once_with(watchdog.FRONTEND + "/api/health")
+        sleeper.assert_not_called()
+
     def test_redirect_is_not_followed(self):
         self.assertIsNone(watchdog.NoRedirect().redirect_request(None, None, 302, "", {}, "https://example.invalid"))
 
