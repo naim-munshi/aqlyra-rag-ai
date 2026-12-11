@@ -16,53 +16,57 @@ KEY = b"disposable-ci-only-tenant-assertion-key-32"
 UNSIGNED = "NULLIF(current_setting('aqlyra.tenant_user_id', true), '')"
 
 
+def install_signed_fixture(connection, one, two, key=KEY):
+    # Reuse the canonical 20 policies. Only their identity expression
+    # is swapped for this isolated acceptance; no competing migration.
+    source = (RLS / "tenant_runtime_policies.sql").read_text()
+    assert source.count("CREATE POLICY aqlyra_tenant_scope") == 20
+    statements = source.split(";")
+    policies = []
+    for statement in statements:
+        if "CREATE POLICY aqlyra_tenant_scope" in statement:
+            assert UNSIGNED in statement
+            policies.append(statement.replace(UNSIGNED, "aqlyra_identity.current_tenant()"))
+        elif statement.strip():
+            connection.exec_driver_sql(statement)
+    connection.exec_driver_sql(
+        (RLS / "trusted_tenant_identity.sql").read_text()
+    )
+    connection.execute(text(
+        "INSERT INTO aqlyra_identity.signing_key(singleton,secret) VALUES(true,:key)"
+    ), {"key": key})
+    for statement in policies:
+        connection.exec_driver_sql(statement)
+    for user in (one, two):
+        connection.execute(text(
+            "INSERT INTO public.users (id,email,username,hashed_password,is_active,"
+            "auth_epoch,created_at,updated_at) VALUES "
+            "(:id,:email,:id,'synthetic',true,0,now(),now())"
+        ), {"id": user, "email": user + "@example.invalid"})
+        connection.execute(text(
+            "INSERT INTO public.conversations (id,user_id,title,mode,is_pinned,created_at,updated_at) "
+            "VALUES (:id,:owner,\'synthetic\',\'normal\',false,now(),now())"
+        ), {"id": "conversation-" + user, "owner": user})
+    connection.exec_driver_sql(
+        "CREATE TABLE IF NOT EXISTS public.alembic_version (version_num varchar(32) NOT NULL)"
+    )
+    tables = connection.execute(text(
+        "SELECT tablename FROM pg_policies WHERE schemaname='public' "
+        "AND policyname='aqlyra_tenant_scope'"
+    )).scalars().all()
+    assert len(tables) == 20
+    for table in tables:
+        identifier = connection.dialect.identifier_preparer.quote(table)
+        connection.exec_driver_sql("ALTER TABLE public." + identifier + " FORCE ROW LEVEL SECURITY")
+
+
 def test_signed_tenant_assertion_denies_forgery_and_role_escape():
     assert test_engine.url.database.endswith("_test")
     one, two = str(uuid4()), str(uuid4())
     with test_engine.connect() as connection:
         transaction = connection.begin()
         try:
-            # Reuse the canonical 20 policies. Only their identity expression
-            # is swapped for this isolated acceptance; no competing migration.
-            source = (RLS / "tenant_runtime_policies.sql").read_text()
-            assert source.count("CREATE POLICY aqlyra_tenant_scope") == 20
-            statements = source.split(";")
-            policies = []
-            for statement in statements:
-                if "CREATE POLICY aqlyra_tenant_scope" in statement:
-                    assert UNSIGNED in statement
-                    policies.append(statement.replace(UNSIGNED, "aqlyra_identity.current_tenant()"))
-                elif statement.strip():
-                    connection.exec_driver_sql(statement)
-            connection.exec_driver_sql(
-                (RLS / "trusted_tenant_identity.sql").read_text()
-            )
-            connection.execute(text(
-                "INSERT INTO aqlyra_identity.signing_key(singleton,secret) VALUES(true,:key)"
-            ), {"key": KEY})
-            for statement in policies:
-                connection.exec_driver_sql(statement)
-            for user in (one, two):
-                connection.execute(text(
-                    "INSERT INTO public.users (id,email,username,hashed_password,is_active,"
-                    "auth_epoch,created_at,updated_at) VALUES "
-                    "(:id,:email,:id,'synthetic',true,0,now(),now())"
-                ), {"id": user, "email": user + "@example.invalid"})
-                connection.execute(text(
-                    "INSERT INTO public.conversations (id,user_id,title,mode,is_pinned,created_at,updated_at) "
-                    "VALUES (:id,:owner,\'synthetic\',\'normal\',false,now(),now())"
-                ), {"id": "conversation-" + user, "owner": user})
-            connection.exec_driver_sql(
-                "CREATE TABLE IF NOT EXISTS public.alembic_version (version_num varchar(32) NOT NULL)"
-            )
-            tables = connection.execute(text(
-                "SELECT tablename FROM pg_policies WHERE schemaname='public' "
-                "AND policyname='aqlyra_tenant_scope'"
-            )).scalars().all()
-            assert len(tables) == 20
-            for table in tables:
-                identifier = connection.dialect.identifier_preparer.quote(table)
-                connection.exec_driver_sql("ALTER TABLE public." + identifier + " FORCE ROW LEVEL SECURITY")
+            install_signed_fixture(connection, one, two)
             audit = (RLS / "tenant_isolation_catalog_audit.sql").read_text()
             connection.exec_driver_sql("SET LOCAL SESSION AUTHORIZATION aqlyra_api_login")
             # Do not grant direct schema access just to make the audit pass.
@@ -176,3 +180,121 @@ def test_signed_tenant_assertion_denies_forgery_and_role_escape():
             )).scalar_one() is True
         finally:
             transaction.rollback()
+
+
+def test_signed_runtime_real_login_pool_reuse_and_concurrency(monkeypatch):
+    """Separate disposable CI database; real password login, no impersonation."""
+    import os
+    import secrets
+    from concurrent.futures import ThreadPoolExecutor
+    from threading import Barrier
+
+    from pydantic import SecretStr
+    from sqlalchemy import create_engine
+    from sqlalchemy.orm import Session
+
+    from app.config.settings import settings
+    from app.database.base import Base
+    from app.database.connection import bind_authenticated_tenant
+    from app.services.user_service import get_tenant_user_by_id
+
+    if os.environ.get("GITHUB_ACTIONS") != "true":
+        pytest.skip("Dedicated committed role fixture requires isolated CI PostgreSQL")
+    url = test_engine.url
+    assert url.host in ("localhost", "127.0.0.1", "::1")
+    assert url.database == "aqlyra_rag_ai_test" and url.username == "postgres"
+    dbname = "aqlyra_rls_pool_" + uuid4().hex
+    roles = ("aqlyra_api_login", "aqlyra_tenant_runtime", "aqlyra_identity_verifier",
+             "aqlyra_auth_runtime", "aqlyra_admin_runtime", "aqlyra_worker_runtime")
+    one, two = str(uuid4()), str(uuid4())
+    key = secrets.token_bytes(32)
+    password = secrets.token_hex(32)
+    quoted = test_engine.dialect.identifier_preparer.quote(dbname)
+    owner_engine = tenant_engine = None
+    created = installed = False
+    try:
+        with test_engine.connect().execution_options(isolation_level="AUTOCOMMIT") as admin:
+            assert admin.execute(text("SELECT rolsuper FROM pg_roles WHERE rolname=session_user")).scalar_one()
+            assert admin.execute(text(
+                "SELECT count(*) FROM pg_roles WHERE rolname LIKE 'aqlyra_%'"
+            )).scalar_one() == 0, "CI fixture must not reuse pre-existing roles"
+            admin.exec_driver_sql("CREATE DATABASE " + quoted)
+            created = True
+        owner_engine = create_engine(url.set(database=dbname), hide_parameters=True)
+        with owner_engine.begin() as owner:
+            owner.exec_driver_sql("CREATE EXTENSION vector")
+            Base.metadata.create_all(bind=owner)
+            install_signed_fixture(owner, one, two, key=key)
+            # Generated hex has a restricted alphabet; never log this test credential.
+            owner.exec_driver_sql("ALTER ROLE aqlyra_api_login PASSWORD '" + password + "'")
+        installed = True
+        tenant_engine = create_engine(
+            url.set(database=dbname, username="aqlyra_api_login", password=password),
+            pool_size=2, max_overflow=0, pool_timeout=5, hide_parameters=True,
+        )
+        monkeypatch.setattr(settings, "TENANT_RLS_ENABLED", True)
+        monkeypatch.setattr(settings, "TENANT_RLS_SIGNED_ASSERTIONS", True)
+        monkeypatch.setattr(settings, "TENANT_ASSERTION_KEY_HEX", SecretStr(key.hex()))
+
+        def inspect(subject, barrier=None, rollback=False):
+            with Session(tenant_engine) as session:
+                bind_authenticated_tenant(session, subject)
+                pid = session.execute(text("SELECT pg_backend_pid()")).scalar_one()
+                assert session.execute(text("SELECT session_user")).scalar_one() == "aqlyra_api_login"
+                assert session.execute(text("SELECT aqlyra_identity.current_tenant()")).scalar_one() == subject
+                assert session.execute(text("SELECT id FROM public.users")).scalars().all() == [subject]
+                assert get_tenant_user_by_id(session, subject).id == subject
+                other = two if subject == one else one
+                assert get_tenant_user_by_id(session, other) is None
+                if barrier is not None:
+                    barrier.wait(timeout=10)
+                    assert session.execute(text("SELECT id FROM public.users")).scalars().all() == [subject]
+                assertion = session.execute(text(
+                    "SELECT current_setting('aqlyra.tenant_assertion',true)"
+                )).scalar_one()
+                if rollback:
+                    session.rollback()
+                else:
+                    session.commit()
+                return pid, assertion
+
+        # Single active connection: QueuePool must return the same backend.
+        first_pid, first_assertion = inspect(one)
+        with tenant_engine.connect() as raw:
+            assert raw.execute(text("SELECT pg_backend_pid()")).scalar_one() == first_pid
+            assert raw.execute(text("SELECT current_user=session_user")).scalar_one()
+            assert raw.execute(text(
+                "SELECT NULLIF(current_setting('aqlyra.tenant_assertion',true),'') IS NULL"
+            )).scalar_one()
+        second_pid, _ = inspect(two, rollback=True)
+        assert second_pid == first_pid
+        with tenant_engine.connect() as raw:
+            assert raw.execute(text("SELECT current_user=session_user")).scalar_one()
+            assert raw.execute(text(
+                "SELECT NULLIF(current_setting('aqlyra.tenant_assertion',true),'') IS NULL"
+            )).scalar_one()
+        with Session(tenant_engine) as session:
+            bind_authenticated_tenant(session, two)
+            session.execute(text("SELECT set_config('aqlyra.tenant_assertion', :token, true)"),
+                            {"token": first_assertion})
+            assert session.execute(text("SELECT id FROM public.users")).scalars().all() == []
+            session.rollback()
+
+        for _ in range(4):
+            barrier = Barrier(2)
+            with ThreadPoolExecutor(max_workers=2) as executor:
+                a = executor.submit(inspect, one, barrier)
+                b = executor.submit(inspect, two, barrier, True)
+                assert a.result(timeout=20)[0] != b.result(timeout=20)[0]
+    finally:
+        # Only the explicitly created, random disposable database is removed.
+        if tenant_engine is not None:
+            tenant_engine.dispose()
+        if owner_engine is not None:
+            owner_engine.dispose()
+        with test_engine.connect().execution_options(isolation_level="AUTOCOMMIT") as admin:
+            if created:
+                admin.exec_driver_sql("DROP DATABASE " + quoted)
+            if installed:
+                for role in roles:
+                    admin.exec_driver_sql("DROP ROLE " + test_engine.dialect.identifier_preparer.quote(role))

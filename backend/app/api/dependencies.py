@@ -6,7 +6,7 @@ from app.auth.security import InvalidTokenError, decode_access_token_with_versio
 from app.config.settings import settings
 from app.database.connection import bind_authenticated_tenant, get_db
 from app.models.user import User
-from app.services.user_service import get_user_by_id
+from app.services.user_service import get_user_by_id, get_tenant_user_by_id
 
 bearer_scheme = HTTPBearer(
     auto_error=False,
@@ -40,10 +40,8 @@ def get_current_user(
 
     # Verified token subject before the first user query.
     bind_authenticated_tenant(db, user_id)
-    user = get_user_by_id(
-        db=db,
-        user_id=user_id,
-    )
+    lookup = get_tenant_user_by_id if settings.TENANT_RLS_SIGNED_ASSERTIONS else get_user_by_id
+    user = lookup(db=db, user_id=user_id)
 
     if user is None or token_version != user.auth_epoch:
         raise credentials_exception

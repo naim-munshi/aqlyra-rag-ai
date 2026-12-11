@@ -4,7 +4,7 @@ import secrets
 
 from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
-from sqlalchemy.orm import Session
+from sqlalchemy.orm import Session, load_only
 
 from app.auth.security import (
     hash_password,
@@ -32,6 +32,20 @@ def get_user_by_id(
         User.id == user_id,
     )
 
+    return db.scalar(statement)
+
+
+def get_tenant_user_by_id(db: Session, user_id: str) -> User | None:
+    """Staged tenant projection matches the verifier's restricted column grants.
+
+    Auth lifecycle must use its own service credentials, never this projection
+    for password verification or credential mutations.
+    """
+    statement = select(User).options(load_only(
+        User.id, User.email, User.username, User.email_verified_at,
+        User.auth_epoch, User.is_active, User.created_at, User.updated_at,
+        raiseload=True,
+    )).where(User.id == user_id)
     return db.scalar(statement)
 
 
