@@ -186,6 +186,9 @@ def test_signed_runtime_real_login_pool_reuse_and_concurrency(monkeypatch):
     """Separate disposable CI database; real password login, no impersonation."""
     import os
     import secrets
+    import json
+    import math
+    from time import perf_counter
     from concurrent.futures import ThreadPoolExecutor
     from threading import Barrier
 
@@ -195,7 +198,11 @@ def test_signed_runtime_real_login_pool_reuse_and_concurrency(monkeypatch):
 
     from app.config.settings import settings
     from app.database.base import Base
-    from app.database.connection import bind_authenticated_tenant
+    from app.database.connection import bind_authenticated_tenant, get_db
+    from app.auth.security import create_access_token
+    from app.api.documents import router as document_router
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
     from app.services.user_service import get_tenant_user_by_id
 
     if os.environ.get("GITHUB_ACTIONS") != "true":
@@ -231,6 +238,26 @@ def test_signed_runtime_real_login_pool_reuse_and_concurrency(monkeypatch):
             owner.exec_driver_sql("CREATE EXTENSION vector")
             Base.metadata.create_all(bind=owner)
             install_signed_fixture(owner, one, two, key=key)
+            # Synthetic document/chunk volume; no production content copied.
+            for subject in (one, two):
+                owner.execute(text(
+                    "INSERT INTO public.documents (id,user_id,original_filename,stored_filename,"
+                    "storage_path,content_type,file_extension,file_size,checksum_sha256,status,created_at,updated_at) "
+                    "SELECT :subject || '-doc-' || i,:subject,:subject || '-marker-' || i || '.txt',"
+                    "'synthetic.txt','synthetic/path','text/plain','txt',128,"
+                    "encode(sha256(convert_to(:subject || i::text,'UTF8')),'hex'),"
+                    "'ready',now(),now() FROM generate_series(1,20) AS i"
+                ), {"subject":subject})
+                owner.execute(text(
+                    "INSERT INTO public.document_chunks (id,document_id,chunk_index,source_label,"
+                    "content,embedding_content,content_hash,created_at,updated_at) "
+                    "SELECT d.id || '-chunk-' || i,d.id,i,'synthetic',:subject || '-marker',"
+                    ":subject || '-marker',encode(sha256(convert_to(d.id || i::text,'UTF8')),'hex'),"
+                    "now(),now() FROM public.documents d CROSS JOIN generate_series(1,25) AS i "
+                    "WHERE d.user_id=:subject"
+                ), {"subject":subject})
+            owner.exec_driver_sql("ANALYZE public.documents")
+            owner.exec_driver_sql("ANALYZE public.document_chunks")
             # Generated hex has a restricted alphabet; never log this test credential.
             owner.exec_driver_sql("ALTER ROLE aqlyra_api_login PASSWORD '" + password + "'")
             service_passwords = {login: secrets.token_hex(32) for login in service_roles}
@@ -347,6 +374,103 @@ def test_signed_runtime_real_login_pool_reuse_and_concurrency(monkeypatch):
                 a = executor.submit(inspect, one, barrier)
                 b = executor.submit(inspect, two, barrier, True)
                 assert a.result(timeout=20)[0] != b.result(timeout=20)[0]
+
+        # Exercise the actual authentication dependency and document API, not
+        # a simulated current_user or a direct SQL-only test. No lifespan,
+        # external services, model inference, registration or paid calls.
+        test_app = FastAPI()
+        test_app.include_router(document_router, prefix="/api/v1")
+        def get_restricted_db():
+            with Session(tenant_engine) as session:
+                yield session
+        test_app.dependency_overrides[get_db] = get_restricted_db
+        with TestClient(test_app) as client:
+            for subject, other in ((one,two),(two,one)):
+                headers = {"Authorization":"Bearer " + create_access_token(subject=subject)}
+                listing = client.get("/api/v1/documents", headers=headers)
+                assert listing.status_code == 200
+                assert listing.json()["total"] == 20
+                assert all(item["id"].startswith(subject) for item in listing.json()["items"])
+                assert other not in listing.text
+                own = client.get("/api/v1/documents/" + subject + "-doc-1", headers=headers)
+                assert own.status_code == 200
+                forged = {**headers, "X-Tenant-Assertion": "forged", "X-Tenant-ID":other}
+                foreign = client.get("/api/v1/documents/" + other + "-doc-1", headers=forged)
+                assert foreign.status_code == 404 and other not in foreign.text
+                denied = client.delete("/api/v1/documents/" + other + "-doc-1", headers=headers)
+                assert denied.status_code == 404
+            assert client.get("/api/v1/documents").status_code == 401
+
+        # Paired warmed local queries on the same synthetic dataset. Baseline
+        # is owner-filtered application SQL; restricted samples include the
+        # real signed transaction hook. This is a diagnostic, not provider SLA.
+        query = text("SELECT count(*) FROM public.document_chunks c JOIN public.documents d "
+                     "ON d.id=c.document_id WHERE d.user_id=:subject")
+        samples = {"baseline_ms": [], "signed_ms": []}
+        for i in range(35):
+            subject = one if i % 2 == 0 else two
+            for label, db_engine in (("baseline_ms",owner_engine),("signed_ms",tenant_engine)):
+                start = perf_counter()
+                if label == "baseline_ms":
+                    with db_engine.connect() as raw:
+                        assert raw.execute(query,{"subject":subject}).scalar_one() == 500
+                else:
+                    with Session(db_engine) as session:
+                        bind_authenticated_tenant(session,subject)
+                        assert session.execute(query,{"subject":subject}).scalar_one() == 500
+                elapsed = (perf_counter()-start)*1000
+                if i >= 5:
+                    samples[label].append(elapsed)
+        def percentile(values, fraction):
+            return round(sorted(values)[math.ceil(len(values)*fraction)-1],3)
+        report = {label: {"p50":percentile(values,.5), "p95":percentile(values,.95)}
+                  for label,values in samples.items()}
+        report["p95_regression_pct"] = round(
+            (report["signed_ms"]["p95"]/max(report["baseline_ms"]["p95"],0.001)-1)*100,2)
+        report["regression_over_20_pct"] = report["p95_regression_pct"] > 20
+        report["samples_per_arm"] = 30
+        report["synthetic_documents"] = 40
+        report["synthetic_chunks"] = 1000
+        report["environment"] = "disposable_local_ci_not_provider"
+
+        # Time transactional migration rollback on isolated data. No policy
+        # disabling or permissive changes are committed. Compare complete
+        # policy fingerprints and row counts before and after.
+        audit_sql = (RLS / "tenant_isolation_catalog_audit.sql").read_text()
+        with tenant_engine.connect() as raw:
+            prior = raw.execute(text(audit_sql)).mappings().one()
+        migration_engine = create_engine(
+            url.set(database=dbname, username="aqlyra_migration_login",
+                    password=service_passwords["aqlyra_migration_login"]),
+            hide_parameters=True,
+        )
+        try:
+            start = perf_counter()
+            with migration_engine.connect() as migration:
+                tx = migration.begin()
+                migration.exec_driver_sql("SET LOCAL ROLE aqlyra_migration_owner")
+                migration.exec_driver_sql(
+                    "ALTER TABLE public.documents NO FORCE ROW LEVEL SECURITY"
+                )
+                assert migration.execute(text(
+                    "SELECT relforcerowsecurity FROM pg_class WHERE oid='public.documents'::regclass"
+                )).scalar_one() is False
+                tx.rollback()
+            with tenant_engine.connect() as raw:
+                after = raw.execute(text(audit_sql)).mappings().one()
+            assert after["forced_private_tables"] == 20
+            assert after["policy_fingerprints"] == prior["policy_fingerprints"]
+            assert after["verifier_definition_sha256"] == prior["verifier_definition_sha256"]
+            inspect(one)
+            inspect(two)
+            with owner_engine.connect() as raw:
+                assert raw.execute(text("SELECT count(*) FROM public.documents")).scalar_one() == 40
+                assert raw.execute(text("SELECT count(*) FROM public.document_chunks")).scalar_one() == 1000
+            report["transactional_rollback_seconds"] = round(perf_counter()-start,3)
+            assert report["transactional_rollback_seconds"] < 900
+        finally:
+            migration_engine.dispose()
+        print("RLS_REHEARSAL_EVIDENCE " + json.dumps(report,sort_keys=True),flush=True)
     finally:
         # Only the explicitly created, random disposable database is removed.
         if tenant_engine is not None:

@@ -97,7 +97,9 @@ def _install_scoped_tenant_role(
             "AND NOT EXISTS (SELECT 1 FROM pg_roles r WHERE pg_has_role(session_user,r.oid,'MEMBER') "
             "AND (r.rolsuper OR r.rolbypassrls OR r.rolcreaterole OR r.rolcreatedb "
             "OR r.rolreplication OR r.rolname IN ('aqlyra_identity_verifier', "
-            "'aqlyra_auth_runtime','aqlyra_admin_runtime','aqlyra_worker_runtime'))) "
+            "'aqlyra_auth_runtime','aqlyra_admin_runtime','aqlyra_worker_runtime', "
+            "'aqlyra_auth_login','aqlyra_admin_login','aqlyra_worker_login', "
+            "'aqlyra_migration_owner','aqlyra_migration_login'))) "
             "AND NOT EXISTS (SELECT 1 FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace "
             "WHERE n.nspname='public' AND pg_has_role(session_user,c.relowner,'MEMBER'))"
         )).scalar_one_or_none()
