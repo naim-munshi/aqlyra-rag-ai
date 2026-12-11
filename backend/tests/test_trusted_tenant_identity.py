@@ -14,6 +14,10 @@ RLS = Path(__file__).resolve().parents[1] / "security" / "rls"
 # Synthetic fixture key, never a production credential.
 KEY = b"disposable-ci-only-tenant-assertion-key-32"
 UNSIGNED = "NULLIF(current_setting('aqlyra.tenant_user_id', true), '')"
+# Uncorrelated scalar subquery: PostgreSQL can use an InitPlan for the
+# statement-stable verifier, rather than evaluating HMAC for each row.
+# Never cache identity outside a statement or trust an unsigned GUC.
+SIGNED = "(SELECT aqlyra_identity.current_tenant())"
 
 
 def install_signed_fixture(connection, one, two, key=KEY):
@@ -26,7 +30,7 @@ def install_signed_fixture(connection, one, two, key=KEY):
     for statement in statements:
         if "CREATE POLICY aqlyra_tenant_scope" in statement:
             assert UNSIGNED in statement
-            policies.append(statement.replace(UNSIGNED, "aqlyra_identity.current_tenant()"))
+            policies.append(statement.replace(UNSIGNED, SIGNED))
         elif statement.strip():
             connection.exec_driver_sql(statement)
     connection.exec_driver_sql(
@@ -100,8 +104,8 @@ def test_signed_tenant_assertion_denies_forgery_and_role_escape():
             connection.exec_driver_sql("RESET SESSION AUTHORIZATION")
             connection.exec_driver_sql(
                 "ALTER POLICY aqlyra_tenant_scope ON public.documents "
-                "USING (user_id = aqlyra_identity.current_tenant()) "
-                "WITH CHECK (user_id = aqlyra_identity.current_tenant())"
+                "USING (user_id = " + SIGNED + ") "
+                "WITH CHECK (user_id = " + SIGNED + ")"
             )
             connection.exec_driver_sql("SET LOCAL SESSION AUTHORIZATION aqlyra_api_login")
             connection.exec_driver_sql("SET LOCAL ROLE aqlyra_tenant_runtime")
@@ -132,6 +136,15 @@ def test_signed_tenant_assertion_denies_forgery_and_role_escape():
             valid = assertion()
             install(valid)
             assert visible() == [one]
+            # An existing prepared statement must resolve the identity on
+            # each execution, not bake in the first verified tenant.
+            connection.exec_driver_sql("PREPARE aqlyra_scope_read AS SELECT id FROM public.users ORDER BY id")
+            assert connection.exec_driver_sql("EXECUTE aqlyra_scope_read").scalars().all() == [one]
+            install(assertion(tenant=two))
+            assert connection.exec_driver_sql("EXECUTE aqlyra_scope_read").scalars().all() == [two]
+            install(valid)
+            assert connection.exec_driver_sql("EXECUTE aqlyra_scope_read").scalars().all() == [one]
+            connection.exec_driver_sql("DEALLOCATE aqlyra_scope_read")
 
             # Raw GUC writes cannot replace a signed subject.
             connection.execute(text(
@@ -407,6 +420,7 @@ def test_signed_runtime_real_login_pool_reuse_and_concurrency(monkeypatch):
         query = text("SELECT count(*) FROM public.document_chunks c JOIN public.documents d "
                      "ON d.id=c.document_id WHERE d.user_id=:subject")
         samples = {"baseline_ms": [], "signed_ms": []}
+        phase_samples = {"signed_setup_ms": [], "signed_statement_ms": []}
         for i in range(35):
             subject = one if i % 2 == 0 else two
             for label, db_engine in (("baseline_ms",owner_engine),("signed_ms",tenant_engine)):
@@ -417,7 +431,15 @@ def test_signed_runtime_real_login_pool_reuse_and_concurrency(monkeypatch):
                 else:
                     with Session(db_engine) as session:
                         bind_authenticated_tenant(session,subject)
+                        # Connection acquisition triggers the actual after_begin
+                        # hook; separate timing is diagnostic only, not the gate.
+                        session.connection()
+                        ready = perf_counter()
                         assert session.execute(query,{"subject":subject}).scalar_one() == 500
+                        finished = perf_counter()
+                        if i >= 5:
+                            phase_samples["signed_setup_ms"].append((ready-start)*1000)
+                            phase_samples["signed_statement_ms"].append((finished-ready)*1000)
                 elapsed = (perf_counter()-start)*1000
                 if i >= 5:
                     samples[label].append(elapsed)
@@ -428,7 +450,15 @@ def test_signed_runtime_real_login_pool_reuse_and_concurrency(monkeypatch):
         report["p95_regression_pct"] = round(
             (report["signed_ms"]["p95"]/max(report["baseline_ms"]["p95"],0.001)-1)*100,2)
         report["regression_over_20_pct"] = report["p95_regression_pct"] > 20
+        report["phase_diagnostics"] = {
+            label: {"p50":percentile(values,.5), "p95":percentile(values,.95)}
+            for label,values in phase_samples.items()
+        }
         report["samples_per_arm"] = 30
+        report["signed_policy_expression"] = "statement_initplan_candidate"
+        report["transaction_setup_sql_calls"] = 4
+        # Keep original end-to-end comparison and >20% warning unchanged.
+        report["performance_gate_met"] = not report["regression_over_20_pct"]
         report["synthetic_documents"] = 40
         report["synthetic_chunks"] = 1000
         report["environment"] = "disposable_local_ci_not_provider"

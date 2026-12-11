@@ -141,9 +141,8 @@ class SignedConnection(FakeConnection):
         sql = str(statement)
         self.calls.append(("query", sql, parameters))
         if "session_user = 'aqlyra_api_login'" in sql:
-            return SimpleNamespace(scalar_one_or_none=lambda: self.safe)
-        if "pg_current_xact_id()" in sql:
-            return SimpleNamespace(one=lambda: ("123", 456, 1800000000))
+            assert "pg_current_xact_id()" in sql and "pg_backend_pid()" in sql
+            return SimpleNamespace(one=lambda: (self.safe, "123", 456, 1800000000))
         if "current_tenant()" in sql:
             return SimpleNamespace(scalar_one_or_none=lambda: self.subject if self.verified else None)
         return None
@@ -157,6 +156,7 @@ def test_signed_hook_binds_real_transaction_and_never_sets_unsigned_guc(signed_m
     _install_scoped_tenant_role(session, None, connection)
     installed = [c for c in connection.calls if c[0] == "query" and "set_config" in c[1]]
     assert len(installed) == 1
+    assert len(connection.calls) == 4  # role+coordinates, SET ROLE, install, verify
     assert "aqlyra.tenant_assertion" in installed[0][1]
     assert installed[0][2]["assertion"] == sign_tenant_assertion(
         key=bytes.fromhex("a1" * 32), tenant_id=signed_mode,

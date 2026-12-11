@@ -91,7 +91,10 @@ def _install_scoped_tenant_role(
             if verified != user_id:
                 raise RuntimeError("Nested transaction tenant assertion verification failed")
             return
-        safe_login = connection.execute(text(
+        # Keep the privilege check on every real transaction. Fetch its
+        # signing coordinates in the same round trip, without caching a role
+        # decision or a signed assertion across pooled transactions.
+        safe_login, xid, pid, epoch = connection.execute(text(
             "SELECT session_user = 'aqlyra_api_login' AND current_user = session_user "
             "AND EXISTS (SELECT 1 FROM pg_roles WHERE rolname=session_user AND rolcanlogin) "
             "AND NOT EXISTS (SELECT 1 FROM pg_roles r WHERE pg_has_role(session_user,r.oid,'MEMBER') "
@@ -101,8 +104,10 @@ def _install_scoped_tenant_role(
             "'aqlyra_auth_login','aqlyra_admin_login','aqlyra_worker_login', "
             "'aqlyra_migration_owner','aqlyra_migration_login'))) "
             "AND NOT EXISTS (SELECT 1 FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace "
-            "WHERE n.nspname='public' AND pg_has_role(session_user,c.relowner,'MEMBER'))"
-        )).scalar_one_or_none()
+            "WHERE n.nspname='public' AND pg_has_role(session_user,c.relowner,'MEMBER')), "
+            "pg_current_xact_id()::text, pg_backend_pid(), "
+            "floor(extract(epoch FROM statement_timestamp()))::bigint"
+        )).one()
         if safe_login is not True:
             raise RuntimeError("Signed tenant RLS requires the isolated API login")
         key_hex = settings.TENANT_ASSERTION_KEY_HEX.get_secret_value()
@@ -113,10 +118,6 @@ def _install_scoped_tenant_role(
         if (len(key) != 32 or key_hex.casefold() == settings.SECRET_KEY.casefold()
                 or key == settings.SECRET_KEY.encode("utf-8")):
             raise RuntimeError("Missing independent staged assertion key")
-        xid, pid, epoch = connection.execute(text(
-            "SELECT pg_current_xact_id()::text, pg_backend_pid(), "
-            "floor(extract(epoch FROM statement_timestamp()))::bigint"
-        )).one()
         assertion = sign_tenant_assertion(key=key, tenant_id=user_id,
                                          transaction_id=xid, backend_pid=pid,
                                          expires_at=epoch + 90)
