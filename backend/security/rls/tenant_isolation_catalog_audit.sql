@@ -98,6 +98,21 @@ WITH scoped(name) AS (VALUES
         (SELECT count(*) FROM reachable r WHERE r.rolname IN
             ('aqlyra_identity_verifier','aqlyra_auth_runtime','aqlyra_admin_runtime','aqlyra_worker_runtime'))
             AS reachable_separated_roles,
+        (SELECT count(*) FROM tables t JOIN pg_attribute a ON a.attrelid=t.oid
+            WHERE t.name='users' AND a.attnum>0 AND NOT a.attisdropped
+              AND a.attname IN ('hashed_password','google_subject')
+              AND EXISTS (SELECT 1 FROM reachable r WHERE has_column_privilege(r.oid,t.oid,a.attnum,'SELECT')))
+            AS readable_user_secret_columns,
+        (SELECT count(*) FROM tables t JOIN pg_attribute a ON a.attrelid=t.oid
+            WHERE t.name='users' AND a.attnum>0 AND NOT a.attisdropped
+              AND a.attname IN ('auth_epoch','email_verified_at','is_active','hashed_password','google_subject')
+              AND EXISTS (SELECT 1 FROM reachable r WHERE has_column_privilege(r.oid,t.oid,a.attnum,'UPDATE')))
+            AS writable_user_security_columns,
+        (SELECT count(*) FROM tables t WHERE t.name='agent_daily_usage'
+            AND EXISTS (SELECT 1 FROM reachable r WHERE
+                has_table_privilege(r.oid,t.oid,'INSERT,UPDATE,DELETE')
+                OR has_any_column_privilege(r.oid,t.oid,'INSERT,UPDATE')))
+            AS writable_metering_tables,
         (SELECT count(*) FROM policy_inventory WHERE verifier_dependency
             AND policyname='aqlyra_tenant_scope' AND cmd='ALL'
             AND roles=ARRAY['aqlyra_tenant_runtime']::name[]
@@ -145,7 +160,18 @@ SELECT result.*,
      AND privileged_reachable_roles=0 AND reachable_owned_tables=0
      AND accessible_sensitive_tables=0 AND unsafe_private_table_grants=0
     ) AS catalog_prerequisites_met,
-    (expected_api_login_name AND signed_policy_candidates=expected_private_tables
+    (server_major >= 16 AND unswitched_login AND login_capable
+     AND expected_api_login_name AND signed_policy_candidates=expected_private_tables
+     AND expected_private_tables=rls_private_tables
+     AND expected_private_tables=forced_private_tables
+     AND expected_private_tables=private_tables_with_policy
+     AND expected_private_tables=total_private_policies
+     AND expected_private_tables=readable_private_tables
+     AND unclassified_tables=0 AND sensitive_tables_present=4
+     AND privileged_reachable_roles=0 AND reachable_owned_tables=0
+     AND accessible_sensitive_tables=0 AND unsafe_private_table_grants=0
+     AND readable_user_secret_columns=0 AND writable_user_security_columns=0
+     AND writable_metering_tables=0
      AND verifier_privilege_shape_ok AND reachable_database_create_roles=0
      AND writable_user_schemas=0 AND reachable_owned_schemas=0
      AND reachable_owned_relations=0 AND reachable_owned_routines=0

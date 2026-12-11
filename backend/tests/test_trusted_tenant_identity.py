@@ -52,6 +52,49 @@ def test_signed_tenant_assertion_denies_forgery_and_role_escape():
                     "INSERT INTO public.conversations (id,user_id,title,mode,is_pinned,created_at,updated_at) "
                     "VALUES (:id,:owner,\'synthetic\',\'normal\',false,now(),now())"
                 ), {"id": "conversation-" + user, "owner": user})
+            connection.exec_driver_sql(
+                "CREATE TABLE IF NOT EXISTS public.alembic_version (version_num varchar(32) NOT NULL)"
+            )
+            tables = connection.execute(text(
+                "SELECT tablename FROM pg_policies WHERE schemaname='public' "
+                "AND policyname='aqlyra_tenant_scope'"
+            )).scalars().all()
+            assert len(tables) == 20
+            for table in tables:
+                identifier = connection.dialect.identifier_preparer.quote(table)
+                connection.exec_driver_sql("ALTER TABLE public." + identifier + " FORCE ROW LEVEL SECURITY")
+            audit = (RLS / "tenant_isolation_catalog_audit.sql").read_text()
+            connection.exec_driver_sql("SET LOCAL SESSION AUTHORIZATION aqlyra_api_login")
+            catalog = connection.execute(text(audit)).mappings().one()
+            assert catalog["expected_api_login_name"] is True
+            assert catalog["signed_policy_candidates"] == 20, dict(catalog)
+            assert catalog["verifier_privilege_shape_ok"] is True
+            assert catalog["readable_user_secret_columns"] == 0
+            assert catalog["writable_user_security_columns"] == 0
+            assert catalog["writable_metering_tables"] == 0
+            assert len(catalog["policy_fingerprints"]) == 20
+            assert catalog["verifier_definition_sha256"]
+            assert catalog["reviewed_definition_match_proven"] is False
+            assert catalog["production_approved"] is False
+            connection.exec_driver_sql("RESET SESSION AUTHORIZATION")
+            connection.exec_driver_sql(
+                "ALTER POLICY aqlyra_tenant_scope ON public.documents "
+                "USING (user_id = aqlyra_identity.current_tenant() OR true) "
+                "WITH CHECK (user_id = aqlyra_identity.current_tenant() OR true)"
+            )
+            connection.exec_driver_sql("SET LOCAL SESSION AUTHORIZATION aqlyra_api_login")
+            drift = connection.execute(text(audit)).mappings().one()
+            assert drift["signed_policy_candidates"] < 20
+            assert drift["trusted_catalog_shape_met"] is False
+            before = {p["table"]:p["sha256"] for p in catalog["policy_fingerprints"]}
+            after = {p["table"]:p["sha256"] for p in drift["policy_fingerprints"]}
+            assert before["documents"] != after["documents"]
+            connection.exec_driver_sql("RESET SESSION AUTHORIZATION")
+            connection.exec_driver_sql(
+                "ALTER POLICY aqlyra_tenant_scope ON public.documents "
+                "USING (user_id = aqlyra_identity.current_tenant()) "
+                "WITH CHECK (user_id = aqlyra_identity.current_tenant())"
+            )
             connection.exec_driver_sql("SET LOCAL SESSION AUTHORIZATION aqlyra_api_login")
             connection.exec_driver_sql("SET LOCAL ROLE aqlyra_tenant_runtime")
             xid, pid, now = connection.execute(text(
