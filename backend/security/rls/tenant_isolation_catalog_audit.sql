@@ -66,6 +66,19 @@ WITH scoped(name) AS (VALUES
             WHERE EXISTS (SELECT 1 FROM reachable r WHERE
                 has_table_privilege(r.oid,t.oid,'SELECT')
                 OR has_any_column_privilege(r.oid,t.oid,'SELECT'))) AS readable_private_tables,
+        COALESCE((SELECT con.convalidated AND con.contype='f' AND con.confrelid=t.oid
+            AND con.confdeltype='n' AND con.confupdtype='a'
+            AND NOT con.condeferrable
+            AND con.conkey=ARRAY[d.attnum,p.attnum]
+            AND con.confkey=ARRAY[d.attnum,i.attnum]
+            AND con.confdelsetcols=ARRAY[p.attnum]
+            FROM tables t JOIN pg_constraint con ON con.conrelid=t.oid
+            JOIN pg_attribute d ON d.attrelid=t.oid AND d.attname='document_id'
+            JOIN pg_attribute p ON p.attrelid=t.oid AND p.attname='parent_chunk_id'
+            JOIN pg_attribute i ON i.attrelid=t.oid AND i.attname='id'
+            WHERE t.name='document_chunks'
+              AND con.conname='fk_document_chunks_same_document_parent'),false)
+            AS same_document_parent_fk_validated,
         session_user='aqlyra_api_login' AS expected_api_login_name,
         (SELECT NOT rolinherit FROM pg_roles WHERE rolname=session_user) AS login_noinherit,
         (SELECT count(*) FROM reachable WHERE rolname NOT IN
@@ -199,6 +212,7 @@ SELECT result.*,
      AND expected_api_login_name AND login_noinherit AND explicit_tenant_role_available
      AND unexpected_reachable_roles=0 AND direct_login_public_data_grants=0
      AND unexpected_user_read_columns=0 AND unexpected_user_write_columns=0
+     AND same_document_parent_fk_validated
      AND signed_policy_candidates=expected_private_tables
      AND expected_private_tables=rls_private_tables
      AND expected_private_tables=forced_private_tables

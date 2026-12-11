@@ -284,6 +284,15 @@ def test_signed_runtime_real_login_pool_reuse_and_concurrency(monkeypatch):
                     "now(),now() FROM public.documents d CROSS JOIN generate_series(1,25) AS i "
                     "WHERE d.user_id=:subject"
                 ), {"subject":subject})
+            # Identical vectors across both tenants deliberately maximize
+            # retrieval overlap. No model call or production content is used.
+            vector = "[" + ",".join(["1"] + ["0"] * 383) + "]"
+            owner.execute(text(
+                "INSERT INTO public.embedding_records "
+                "(id,chunk_id,provider_name,model_name,embedding,content_hash,created_at,updated_at) "
+                "SELECT id || '-vec',id,'synthetic','identical',CAST(:vector AS vector),"
+                "content_hash,now(),now() FROM public.document_chunks WHERE chunk_index=1"
+            ), {"vector":vector})
             owner.exec_driver_sql("ANALYZE public.documents")
             owner.exec_driver_sql("ANALYZE public.document_chunks")
             # Generated hex has a restricted alphabet; never log this test credential.
@@ -430,6 +439,44 @@ def test_signed_runtime_real_login_pool_reuse_and_concurrency(monkeypatch):
                 b = executor.submit(inspect, two, barrier, True)
                 assert a.result(timeout=20)[0] != b.result(timeout=20)[0]
 
+        # Data-layer tests intentionally omit application tenant predicates.
+        # Identical vectors must not make another tenant's content retrievable.
+        for subject, other in ((one,two),(two,one)):
+            with Session(tenant_engine) as session:
+                bind_authenticated_tenant(session,subject)
+                query = text(
+                    "SELECT e.id,c.content FROM public.embedding_records e "
+                    "JOIN public.document_chunks c ON c.id=e.chunk_id "
+                    "ORDER BY e.embedding <=> CAST(:vector AS vector),e.id LIMIT 40"
+                )
+                rows = session.execute(query,{"vector":vector}).all()
+                assert len(rows) == 20
+                assert all(row.id.startswith(subject) and row.content==subject+"-marker" for row in rows)
+                assert session.execute(text(
+                    "SELECT id FROM public.embedding_records WHERE id=:id"
+                ),{"id":other+"-doc-1-chunk-1-vec"}).scalar_one_or_none() is None
+                child = subject+"-doc-1-chunk-2"
+                parent = subject+"-doc-1-chunk-1"
+                session.execute(text(
+                    "UPDATE public.document_chunks SET parent_chunk_id=:parent WHERE id=:child"
+                ),{"parent":parent,"child":child})
+                for foreign in (other+"-doc-1-chunk-1",subject+"-doc-2-chunk-1"):
+                    with pytest.raises(DBAPIError) as error:
+                        with session.begin_nested():
+                            session.execute(text(
+                                "UPDATE public.document_chunks SET parent_chunk_id=:parent WHERE id=:child"
+                            ),{"parent":foreign,"child":child})
+                    assert error.value.orig.sqlstate == "23503"
+                # Parent deletion clears only parent reference, never document_id.
+                session.execute(text("DELETE FROM public.document_chunks WHERE id=:id"),{"id":parent})
+                relation = session.execute(text(
+                    "SELECT document_id,parent_chunk_id FROM public.document_chunks WHERE id=:id"
+                ),{"id":child}).one()
+                assert relation.document_id==subject+"-doc-1" and relation.parent_chunk_id is None
+                session.rollback()
+        with owner_engine.connect() as raw:
+            assert raw.execute(text("SELECT count(*) FROM public.embedding_records")).scalar_one()==40
+
         # Exercise actual password login, refresh/logout and tenant document API
         # with independent real credentials. No external services or paid calls.
         auth_url = url.set(database=dbname, username="aqlyra_auth_login",
@@ -535,6 +582,7 @@ def test_signed_runtime_real_login_pool_reuse_and_concurrency(monkeypatch):
         with tenant_engine.connect() as raw:
             prior = raw.execute(text(audit_sql)).mappings().one()
             assert prior["trusted_catalog_shape_met"] is True, dict(prior)
+            assert prior["same_document_parent_fk_validated"] is True
             assert prior["production_approved"] is False
             # Candidate fingerprints for independent review, not self-approved manifest.
             print("RLS_CATALOG_CANDIDATE " + json.dumps({
@@ -565,6 +613,7 @@ def test_signed_runtime_real_login_pool_reuse_and_concurrency(monkeypatch):
             with tenant_engine.connect() as raw:
                 after = raw.execute(text(audit_sql)).mappings().one()
             assert after["forced_private_tables"] == 20
+            assert after["same_document_parent_fk_validated"] is True
             assert after["policy_fingerprints"] == prior["policy_fingerprints"]
             assert after["verifier_definition_sha256"] == prior["verifier_definition_sha256"]
             inspect(one)

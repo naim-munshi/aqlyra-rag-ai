@@ -35,6 +35,16 @@ GRANT SELECT (id, email, username, email_verified_at, auth_epoch, is_active, cre
 GRANT UPDATE (username, updated_at) ON public.users TO aqlyra_tenant_runtime;
 -- Metering is service-owned; a tenant must not edit its own budget accounting.
 REVOKE INSERT, UPDATE, DELETE ON public.agent_daily_usage FROM aqlyra_tenant_runtime;
+-- Disposable relationship integrity: a parent chunk must belong to the same
+-- document. A simple foreign key checks existence, not ownership. Preserve
+-- parent-only SET NULL semantics and validate existing rows; no recursive RLS.
+ALTER TABLE public.document_chunks
+    ADD CONSTRAINT uq_document_chunks_document_id_id UNIQUE (document_id,id);
+ALTER TABLE public.document_chunks
+    ADD CONSTRAINT fk_document_chunks_same_document_parent
+    FOREIGN KEY (document_id,parent_chunk_id)
+    REFERENCES public.document_chunks(document_id,id)
+    ON DELETE SET NULL (parent_chunk_id);
 CREATE SCHEMA aqlyra_identity AUTHORIZATION aqlyra_identity_verifier;
 CREATE SCHEMA aqlyra_identity_crypto;
 CREATE EXTENSION pgcrypto WITH SCHEMA aqlyra_identity_crypto;
