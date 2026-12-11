@@ -2,6 +2,7 @@
 import json
 import os
 import time
+from datetime import datetime, timezone
 from urllib.error import HTTPError, URLError
 from urllib.request import HTTPRedirectHandler, Request, build_opener
 
@@ -62,6 +63,7 @@ def probe(label, url, validate, *, fetch=get, sleep=time.sleep, clock=time.monot
     first_outcome = None
     for attempt in range(1, max_attempts + 1):
         before = clock()
+        request_started = datetime.now(timezone.utc).isoformat()
         terminal = False
         try:
             if validate(fetch(url)):
@@ -75,6 +77,9 @@ def probe(label, url, validate, *, fetch=get, sleep=time.sleep, clock=time.monot
         except (URLError, OSError, ValueError) as exc:
             outcome = "invalid_response" if isinstance(exc, ValueError) else "transport_error"
             print(f"ERROR {label} type={type(exc).__name__}", flush=True)
+        # A completed attempt is evidence of a request attempt, not proof Render received it.
+        print("WATCHCAT_REQUEST " + json.dumps({"label": label, "attempt": attempt,
+              "started_at": request_started, "outcome": outcome}, sort_keys=True), flush=True)
         if attempt == 1:
             first_latency = round((clock() - before) * 1000)
             first_outcome = outcome
@@ -93,16 +98,22 @@ def probe(label, url, validate, *, fetch=get, sleep=time.sleep, clock=time.monot
 
 
 def main():
-    # Warm the API and validate real dependencies before the frontend proxy.
-    # Do not ping the other Render services: workspace free hours are shared.
+    # Observe the public user path before deliberately probing the origin.
+    # Do not ping other Render services: workspace free hours are shared.
     evidence = []
+    initial = probe("Frontend initial user path", FRONTEND + "/api/health", frontend_ready,
+                    evidence=evidence, max_attempts=1)
+    if evidence and evidence[0]["outcome"] == "http_429":
+        return 1
+    direct_index = len(evidence)
     direct = probe("API dependency readiness", API + "/readiness", api_ready, evidence=evidence)
-    terminal_direct = bool(evidence and evidence[0]["terminal"])
+    direct_record = evidence[direct_index] if len(evidence) > direct_index else {}
+    terminal_direct = bool(direct_record.get("terminal"))
     # The frontend readiness proxy also calls the API. Do not amplify a 429.
-    rate_limited = bool(evidence and evidence[0]["outcome"] == "http_429")
-    frontend = False if rate_limited else probe(
-        "Frontend readiness proxy", FRONTEND + "/api/health", frontend_ready, evidence=evidence
-    )
+    rate_limited = direct_record.get("outcome") == "http_429"
+    frontend = False if rate_limited else (initial if direct else False)
+    if not frontend and not terminal_direct and not rate_limited:
+        frontend = probe("Frontend post-origin recovery", FRONTEND + "/api/health", frontend_ready, evidence=evidence)
     # A free instance can finish waking during the frontend probe.
     # One bounded final direct check avoids a false outage in that case.
     if not direct and frontend and not terminal_direct:
@@ -112,6 +123,7 @@ def main():
     if summary:
         with open(summary, "a", encoding="utf-8") as output:
             output.write("### Aqlyra Watchcat\n")
+            output.write(f"- Initial user-path readiness: {'PASS' if initial else 'FAIL'}\n")
             output.write(f"- API readiness: {'PASS' if direct else 'FAIL'}\n")
             output.write(f"- Frontend readiness: {'PASS' if frontend else 'FAIL'}\n")
             for item in evidence:

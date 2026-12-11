@@ -24,11 +24,12 @@ def summarize(runs, now, hours):
         if t.tzinfo is None:
             continue
         if start <= t <= now:
+            key = (run.get("id", t), run.get("run_attempt", 1))
             if run.get("status") != "completed":
-                pending.add(t)
+                pending.add(key)
                 continue
             conclusion = run.get("conclusion") or "unknown"
-            conclusions[t] = conclusion
+            conclusions[key] = conclusion
             if conclusion in {"success", "failure", "timed_out"}:
                 points.add(t)
     boundaries = [start, *sorted(points), now]
@@ -66,7 +67,8 @@ def main():
             out.write("\n### Watchcat scheduler coverage (not uptime)\n\n")
             out.write("`" + line + "`\n")
             out.write("- Workflow success may include retry recovery; first-attempt availability requires individual probe evidence.\n")
+    return 1 if report["gaps_over_15_minutes"] else 0
 
 
 if __name__ == "__main__":
-    main()
+    raise SystemExit(main())

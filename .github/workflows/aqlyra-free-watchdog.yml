@@ -13,6 +13,9 @@ on:
       - 'scripts/ops/aqlyra_watchdog.py'
       - 'scripts/ops/test_aqlyra_watchdog.py'
       - 'scripts/ops/watchcat_schedule.py'
+      - 'scripts/ops/watchcat_budget.py'
+      - 'scripts/ops/watchcat_evidence.py'
+      - 'scripts/ops/test_watchcat_controls.py'
       - 'scripts/ops/test_watchcat_schedule.py'
       - 'docs/WATCHCAT.md'
 
@@ -32,13 +35,14 @@ jobs:
       - run: |
           python3 -m unittest discover -s scripts/ops -p test_aqlyra_watchdog.py -v
           python3 -m unittest discover -s scripts/ops -p test_watchcat_schedule.py -v
+          python3 -m unittest discover -s scripts/ops -p test_watchcat_controls.py -v
 
   probe:
     name: Public frontend and backend readiness
     concurrency:
       group: aqlyra-watchcat-public-probe
       cancel-in-progress: false
-    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+    if: (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && vars.WATCHCAT_BUDGET != ''
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
@@ -48,6 +52,10 @@ jobs:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
           persist-credentials: false
+      - name: Enforce approved workspace budget and expiry
+        env:
+          WATCHCAT_BUDGET: ${{ vars.WATCHCAT_BUDGET }}
+        run: python3 scripts/ops/watchcat_budget.py
       - name: Run bounded, anonymous GET probes
         run: python3 scripts/ops/aqlyra_watchdog.py
       - name: Report failure
@@ -58,7 +66,7 @@ jobs:
     name: Independent scheduler coverage audit
     if: github.event_name == 'workflow_dispatch' || (github.event_name == 'schedule' && github.event.schedule == '17 3 * * *')
     runs-on: ubuntu-latest
-    timeout-minutes: 3
+    timeout-minutes: 8
     permissions:
       contents: read
       actions: read
@@ -76,7 +84,8 @@ jobs:
             gh api "repos/${GITHUB_REPOSITORY}/actions/workflows/aqlyra-free-watchdog.yml/runs?event=schedule&per_page=100&page=1"
             gh api "repos/${GITHUB_REPOSITORY}/actions/workflows/aqlyra-free-watchdog.yml/runs?event=schedule&per_page=100&page=2"
             gh api "repos/${GITHUB_REPOSITORY}/actions/workflows/aqlyra-free-watchdog.yml/runs?event=schedule&per_page=100&page=3"
-          } | jq -s '[.[].workflow_runs[]]' | python3 scripts/ops/watchcat_schedule.py --hours 24
+          } | jq -s '[.[].workflow_runs[]]' > "$RUNNER_TEMP/watchcat-runs.json"
+          python3 scripts/ops/watchcat_evidence.py "$RUNNER_TEMP/watchcat-runs.json"
 
   browser-app-check:
     name: Watchcat Chromium smoke
