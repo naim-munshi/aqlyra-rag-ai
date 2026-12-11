@@ -25,7 +25,7 @@ from app.core.rate_limit import (
     limit_verify_request,
 )
 from app.config.settings import settings
-from app.database.connection import get_db
+from app.database.connection import get_auth_db, get_db
 from app.schemas.auth import (
     EmailVerificationRequest,
     EmailVerificationResendRequest,
@@ -215,7 +215,7 @@ def register_user(
 )
 def login_user(
     login_data: UserLogin,
-    db: Session = Depends(get_db),
+    db: Session = Depends(get_auth_db),
 ) -> TokenResponse:
     user = authenticate_user(
         db=db,
@@ -443,7 +443,7 @@ def google_login(
 )
 def refresh_session(
     request_data: RefreshTokenRequest,
-    db: Session = Depends(get_db),
+    db: Session = Depends(get_auth_db),
 ) -> TokenResponse:
     """Rotate a persisted refresh ticket without extending its fixed deadline."""
     try:
@@ -512,7 +512,7 @@ def refresh_session(
 @router.post("/logout", status_code=status.HTTP_200_OK)
 def revoke_user_sessions(
     current_user: User = Depends(get_current_user),
-    db: Session = Depends(get_db),
+    db: Session = Depends(get_auth_db),
 ) -> dict[str, bool]:
     """Server-side revoke all previously issued JWT sessions for this user.
 

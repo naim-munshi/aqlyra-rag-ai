@@ -130,6 +130,13 @@ WITH scoped(name) AS (VALUES
             AND qual NOT LIKE '%current_setting(%'
             AND qual !~* '(^|[^a-z])or[[:space:]]+\(*[[:space:]]*true([^a-z]|$)')
             AS signed_policy_candidates,
+        (SELECT count(*) FROM policy_inventory WHERE name='users'
+            AND policyname='aqlyra_auth_lifecycle' AND cmd='ALL'
+            AND roles=ARRAY['aqlyra_auth_runtime']::name[]
+            AND qual=with_check
+            AND lower(qual)='(session_user = ''aqlyra_auth_login''::name)'
+            AND NOT EXISTS (SELECT 1 FROM reachable r WHERE r.rolname=ANY(policy_inventory.roles)))
+            AS isolated_auth_policy_candidates,
         COALESCE((SELECT jsonb_agg(jsonb_build_object(
             'table',name,'policy',policyname,'verifier_dependency',verifier_dependency,
             'sha256',encode(sha256(convert_to(jsonb_build_array(
@@ -163,7 +170,7 @@ SELECT result.*,
      AND expected_private_tables=rls_private_tables
      AND expected_private_tables=forced_private_tables
      AND expected_private_tables=private_tables_with_policy
-     AND expected_private_tables=total_private_policies
+     AND expected_private_tables+isolated_auth_policy_candidates=total_private_policies
      AND expected_private_tables=readable_private_tables
      AND unclassified_tables=0 AND sensitive_tables_present=4
      AND privileged_reachable_roles=0 AND reachable_owned_tables=0
@@ -174,7 +181,7 @@ SELECT result.*,
      AND expected_private_tables=rls_private_tables
      AND expected_private_tables=forced_private_tables
      AND expected_private_tables=private_tables_with_policy
-     AND expected_private_tables=total_private_policies
+     AND expected_private_tables+isolated_auth_policy_candidates=total_private_policies
      AND expected_private_tables=readable_private_tables
      AND unclassified_tables=0 AND sensitive_tables_present=4
      AND privileged_reachable_roles=0 AND reachable_owned_tables=0

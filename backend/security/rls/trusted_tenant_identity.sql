@@ -6,8 +6,8 @@ CREATE ROLE aqlyra_api_login LOGIN NOINHERIT NOSUPERUSER NOCREATEDB NOCREATEROLE
 CREATE ROLE aqlyra_auth_runtime NOLOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS;
 CREATE ROLE aqlyra_admin_runtime NOLOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS;
 CREATE ROLE aqlyra_worker_runtime NOLOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS;
--- Service logins are isolated, grantless placeholders until each path is
--- reviewed. NOINHERIT and explicit SET prevent implicit shared authority.
+-- Service logins are isolated. Admin/worker remain grantless until their
+-- paths are reviewed. NOINHERIT and explicit SET prevent implicit shared authority.
 CREATE ROLE aqlyra_auth_login LOGIN NOINHERIT NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS;
 CREATE ROLE aqlyra_admin_login LOGIN NOINHERIT NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS;
 CREATE ROLE aqlyra_worker_login LOGIN NOINHERIT NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS;
@@ -18,7 +18,18 @@ GRANT aqlyra_admin_runtime TO aqlyra_admin_login WITH INHERIT FALSE, SET TRUE;
 GRANT aqlyra_worker_runtime TO aqlyra_worker_login WITH INHERIT FALSE, SET TRUE;
 GRANT aqlyra_migration_owner TO aqlyra_migration_login WITH INHERIT FALSE, SET TRUE;
 GRANT aqlyra_tenant_runtime TO aqlyra_api_login WITH INHERIT FALSE, SET TRUE;
--- Auth secrets and security-state writes belong to an independently reviewed auth interface.
+-- Narrow staging auth lifecycle: login, refresh rotation, logout only.
+-- Auth must read credentials for verification, but cannot change password,
+-- email, active state, or delete/create users. No document/metering grants.
+GRANT USAGE ON SCHEMA public TO aqlyra_auth_runtime;
+GRANT SELECT ON public.users TO aqlyra_auth_runtime;
+GRANT UPDATE (auth_epoch, updated_at) ON public.users TO aqlyra_auth_runtime;
+GRANT SELECT, INSERT ON public.refresh_sessions TO aqlyra_auth_runtime;
+GRANT UPDATE (consumed_at, revoked_at) ON public.refresh_sessions TO aqlyra_auth_runtime;
+CREATE POLICY aqlyra_auth_lifecycle ON public.users FOR ALL TO aqlyra_auth_runtime
+    USING (session_user = 'aqlyra_auth_login'::name)
+    WITH CHECK (session_user = 'aqlyra_auth_login'::name);
+-- Auth secrets and security-state writes are not available to the tenant role.
 REVOKE SELECT, UPDATE ON public.users FROM aqlyra_tenant_runtime;
 GRANT SELECT (id, email, username, email_verified_at, auth_epoch, is_active, created_at, updated_at) ON public.users TO aqlyra_tenant_runtime;
 GRANT UPDATE (username, updated_at) ON public.users TO aqlyra_tenant_runtime;

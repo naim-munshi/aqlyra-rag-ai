@@ -1,4 +1,7 @@
+from functools import lru_cache
 from uuid import UUID
+
+from fastapi import Depends, HTTPException
 
 from sqlalchemy import create_engine, event, text
 from sqlalchemy.orm import Session, sessionmaker
@@ -49,6 +52,53 @@ def get_db():
 _TENANT_ROLE = "aqlyra_tenant_runtime"
 _TENANT_INFO_KEY = "aqlyra_tenant_user_id"
 _ADMIN_INFO_KEY = "aqlyra_rls_verified_admin"
+_AUTH_INFO_KEY = "aqlyra_rls_auth_service"
+
+
+@lru_cache(maxsize=1)
+def _auth_session_factory():
+    # Dedicated staged service pool; never fall back to the tenant or owner URL.
+    url = settings.TENANT_RLS_AUTH_DATABASE_URL.get_secret_value()
+    if not url:
+        raise RuntimeError("Dedicated auth database is not configured")
+    auth_engine = create_engine(
+        url, pool_pre_ping=True, pool_size=2, max_overflow=0,
+        pool_timeout=settings.DATABASE_POOL_TIMEOUT_SECONDS,
+        pool_recycle=settings.DATABASE_POOL_RECYCLE_SECONDS,
+        hide_parameters=True,
+    )
+    return sessionmaker(bind=auth_engine, autoflush=False, autocommit=False)
+
+
+def get_auth_db(db: Session = Depends(get_db)):
+    # Legacy mode retains the exact dependency/overrides and transaction behavior.
+    if not settings.TENANT_RLS_SIGNED_ASSERTIONS:
+        yield db
+        return
+    if not settings.TENANT_RLS_AUTH_DATABASE_URL.get_secret_value():
+        raise HTTPException(status_code=503, detail="Staged auth service unavailable")
+    with _auth_session_factory()() as auth_db:
+        auth_db.info[_AUTH_INFO_KEY] = True
+        yield auth_db
+
+
+def _install_auth_service_role(session, transaction, connection):
+    if session.info.get(_TENANT_INFO_KEY) or session.info.get(_ADMIN_INFO_KEY):
+        raise RuntimeError("Auth service session cannot carry tenant/admin scope")
+    nested = transaction is not None and transaction.nested
+    expected = "aqlyra_auth_runtime" if nested else "aqlyra_auth_login"
+    safe = connection.execute(text(
+        "SELECT session_user='aqlyra_auth_login' AND current_user=:expected "
+        "AND NOT EXISTS (SELECT 1 FROM pg_roles r WHERE pg_has_role(session_user,r.oid,'MEMBER') "
+        "AND (r.rolsuper OR r.rolbypassrls OR r.rolcreaterole OR r.rolcreatedb OR r.rolreplication "
+        "OR r.rolname NOT IN ('aqlyra_auth_login','aqlyra_auth_runtime'))) "
+        "AND NOT EXISTS (SELECT 1 FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace "
+        "WHERE n.nspname='public' AND pg_has_role(session_user,c.relowner,'MEMBER'))"
+    ), {"expected": expected}).scalar_one_or_none()
+    if safe is not True:
+        raise RuntimeError("Auth service requires the isolated auth login")
+    if not nested:
+        connection.exec_driver_sql("SET LOCAL ROLE aqlyra_auth_runtime")
 
 
 def bind_authenticated_tenant(session: Session, user_id: str) -> None:
@@ -81,7 +131,10 @@ def _install_scoped_tenant_role(
         return
     user_id = session.info.get(_TENANT_INFO_KEY)
     if settings.TENANT_RLS_SIGNED_ASSERTIONS:
-        # Until dedicated service pools are wired, this mode is limited to
+        if session.info.get(_AUTH_INFO_KEY):
+            _install_auth_service_role(session, transaction, connection)
+            return
+        # Until all dedicated service pools are wired, this mode is limited to
         # authenticated tenant-path rehearsal. Unscoped or admin SQL is denied
         # rather than falling back to the shared owner connection.
         if user_id is None or session.info.get(_ADMIN_INFO_KEY):
@@ -121,9 +174,12 @@ def _install_scoped_tenant_role(
         assertion = sign_tenant_assertion(key=key, tenant_id=user_id,
                                          transaction_id=xid, backend_pid=pid,
                                          expires_at=epoch + 90)
-        connection.exec_driver_sql("SET LOCAL ROLE aqlyra_tenant_runtime")
-        connection.execute(text("SELECT set_config('aqlyra.tenant_assertion', :assertion, true)"),
-                           {"assertion": assertion})
+        # Both settings are transaction-local. Role assignment is checked by
+        # PostgreSQL itself; the verifier is evaluated in the following statement.
+        connection.execute(text(
+            "SELECT set_config('role','aqlyra_tenant_runtime',true), "
+            "set_config('aqlyra.tenant_assertion', :assertion, true)"
+        ), {"assertion": assertion})
         # A missing/mismatched DB verifier is an error, not an unsigned fallback.
         verified = connection.execute(text("SELECT aqlyra_identity.current_tenant()")).scalar_one_or_none()
         if verified != user_id:

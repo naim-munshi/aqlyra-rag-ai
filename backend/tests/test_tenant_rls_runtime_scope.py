@@ -156,13 +156,13 @@ def test_signed_hook_binds_real_transaction_and_never_sets_unsigned_guc(signed_m
     _install_scoped_tenant_role(session, None, connection)
     installed = [c for c in connection.calls if c[0] == "query" and "set_config" in c[1]]
     assert len(installed) == 1
-    assert len(connection.calls) == 4  # role+coordinates, SET ROLE, install, verify
+    assert len(connection.calls) == 3  # role+coordinates, role+assertion, verify
     assert "aqlyra.tenant_assertion" in installed[0][1]
     assert installed[0][2]["assertion"] == sign_tenant_assertion(
         key=bytes.fromhex("a1" * 32), tenant_id=signed_mode,
         transaction_id="123", backend_pid=456, expires_at=1800000090,
     )
-    assert ("sql", "SET LOCAL ROLE aqlyra_tenant_runtime") in connection.calls
+    assert "set_config('role','aqlyra_tenant_runtime',true)" in installed[0][1]
     assert not any("tenant_user_id" in str(c) for c in connection.calls)
     _install_scoped_tenant_role(session, SimpleNamespace(nested=True), connection)
     assert len([c for c in connection.calls if c[0] == "query" and "set_config" in c[1]]) == 1

@@ -93,6 +93,8 @@ class Settings(BaseSettings):
     # Staging-only signed binding. Never use a JWT key as the assertion key.
     TENANT_RLS_SIGNED_ASSERTIONS: bool = False
     TENANT_ASSERTION_KEY_HEX: SecretStr = SecretStr("")
+    # Optional dedicated staging auth login. Never log this URL or reuse owner credentials.
+    TENANT_RLS_AUTH_DATABASE_URL: SecretStr = SecretStr("")
     DATABASE_POOL_SIZE: int = Field(default=5, ge=1, le=32)
     DATABASE_MAX_OVERFLOW: int = Field(default=10, ge=0, le=32)
     DATABASE_POOL_TIMEOUT_SECONDS: float = Field(default=30, gt=0, le=60)
@@ -641,6 +643,25 @@ class Settings(BaseSettings):
                     or key.casefold() == self.SECRET_KEY.casefold()
                     or bytes.fromhex(key) == self.SECRET_KEY.encode("utf-8")):
                 raise ValueError("Signed tenant assertions require an independent 32-byte hex key")
+
+        auth_url = self.TENANT_RLS_AUTH_DATABASE_URL.get_secret_value()
+        if auth_url:
+            if not self.TENANT_RLS_SIGNED_ASSERTIONS:
+                raise ValueError("Dedicated auth URL requires staged signed RLS")
+            try:
+                auth_db = make_url(auth_url)
+                tenant_db = make_url(self.DATABASE_URL)
+                valid_auth = (auth_db.get_backend_name() == "postgresql"
+                              and auth_db.username == "aqlyra_auth_login"
+                              and bool(auth_db.password)
+                              and tenant_db.username == "aqlyra_api_login"
+                              and auth_db.database == tenant_db.database
+                              and auth_db.host == tenant_db.host
+                              and auth_db.port == tenant_db.port)
+            except Exception:
+                valid_auth = False
+            if not valid_auth:
+                raise ValueError("Dedicated auth URL must use the separate auth login on the staged tenant database")
 
         # Only disposable local SMTP sinks may use plain SMTP.
         # Production always requires an encrypted SMTP transport.

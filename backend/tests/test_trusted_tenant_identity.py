@@ -84,7 +84,8 @@ def test_signed_tenant_assertion_denies_forgery_and_role_escape():
             assert catalog["readable_user_secret_columns"] == 0
             assert catalog["writable_user_security_columns"] == 0
             assert catalog["writable_metering_tables"] == 0
-            assert len(catalog["policy_fingerprints"]) == 20
+            assert catalog["isolated_auth_policy_candidates"] == 1, dict(catalog)
+            assert len(catalog["policy_fingerprints"]) == 21
             assert catalog["verifier_definition_sha256"]
             assert catalog["reviewed_definition_match_proven"] is False
             assert catalog["production_approved"] is False
@@ -98,9 +99,9 @@ def test_signed_tenant_assertion_denies_forgery_and_role_escape():
             drift = connection.execute(text(audit)).mappings().one()
             assert drift["signed_policy_candidates"] < 20
             assert drift["trusted_catalog_shape_met"] is False
-            before = {p["table"]:p["sha256"] for p in catalog["policy_fingerprints"]}
-            after = {p["table"]:p["sha256"] for p in drift["policy_fingerprints"]}
-            assert before["documents"] != after["documents"]
+            before = {(p["table"],p["policy"]):p["sha256"] for p in catalog["policy_fingerprints"]}
+            after = {(p["table"],p["policy"]):p["sha256"] for p in drift["policy_fingerprints"]}
+            assert before[("documents","aqlyra_tenant_scope")] != after[("documents","aqlyra_tenant_scope")]
             connection.exec_driver_sql("RESET SESSION AUTHORIZATION")
             connection.exec_driver_sql(
                 "ALTER POLICY aqlyra_tenant_scope ON public.documents "
@@ -212,7 +213,10 @@ def test_signed_runtime_real_login_pool_reuse_and_concurrency(monkeypatch):
     from app.config.settings import settings
     from app.database.base import Base
     from app.database.connection import bind_authenticated_tenant, get_db
-    from app.auth.security import create_access_token
+    from app.database import connection as connection_module
+    from app.auth.security import create_access_token, hash_password
+    from app.api.auth import router as auth_router
+    from sqlalchemy.orm import sessionmaker
     from app.api.documents import router as document_router
     from fastapi import FastAPI
     from fastapi.testclient import TestClient
@@ -236,7 +240,7 @@ def test_signed_runtime_real_login_pool_reuse_and_concurrency(monkeypatch):
     key = secrets.token_bytes(32)
     password = secrets.token_hex(32)
     quoted = test_engine.dialect.identifier_preparer.quote(dbname)
-    owner_engine = tenant_engine = None
+    owner_engine = tenant_engine = auth_engine = None
     created = installed = False
     try:
         with test_engine.connect().execution_options(isolation_level="AUTOCOMMIT") as admin:
@@ -251,6 +255,11 @@ def test_signed_runtime_real_login_pool_reuse_and_concurrency(monkeypatch):
             owner.exec_driver_sql("CREATE EXTENSION vector")
             Base.metadata.create_all(bind=owner)
             install_signed_fixture(owner, one, two, key=key)
+            synthetic_password = secrets.token_urlsafe(24)
+            for subject in (one,two):
+                owner.execute(text(
+                    "UPDATE public.users SET email=:email,hashed_password=:password,email_verified_at=now() WHERE id=:subject"
+                ), {"email":subject+"@example.com","password":hash_password(synthetic_password),"subject":subject})
             # Synthetic document/chunk volume; no production content copied.
             for subject in (one, two):
                 owner.execute(text(
@@ -388,18 +397,32 @@ def test_signed_runtime_real_login_pool_reuse_and_concurrency(monkeypatch):
                 b = executor.submit(inspect, two, barrier, True)
                 assert a.result(timeout=20)[0] != b.result(timeout=20)[0]
 
-        # Exercise the actual authentication dependency and document API, not
-        # a simulated current_user or a direct SQL-only test. No lifespan,
-        # external services, model inference, registration or paid calls.
+        # Exercise actual password login, refresh/logout and tenant document API
+        # with independent real credentials. No external services or paid calls.
+        auth_url = url.set(database=dbname, username="aqlyra_auth_login",
+                           password=service_passwords["aqlyra_auth_login"])
+        auth_engine = create_engine(auth_url, pool_size=2,max_overflow=0,hide_parameters=True)
+        monkeypatch.setattr(settings, "TENANT_RLS_AUTH_DATABASE_URL",
+                            SecretStr(auth_url.render_as_string(hide_password=False)))
+        monkeypatch.setattr(connection_module, "_auth_session_factory",
+                            lambda: sessionmaker(bind=auth_engine,autoflush=False))
         test_app = FastAPI()
         test_app.include_router(document_router, prefix="/api/v1")
+        test_app.include_router(auth_router, prefix="/api/v1")
         def get_restricted_db():
             with Session(tenant_engine) as session:
                 yield session
         test_app.dependency_overrides[get_db] = get_restricted_db
         with TestClient(test_app) as client:
             for subject, other in ((one,two),(two,one)):
-                headers = {"Authorization":"Bearer " + create_access_token(subject=subject)}
+                login = client.post("/api/v1/auth/login",json={
+                    "email":subject+"@example.com","password":synthetic_password,
+                })
+                assert login.status_code == 200
+                token = login.json()["access_token"]
+                refresh = client.post("/api/v1/auth/refresh",json={"refresh_token":login.json()["refresh_token"]})
+                assert refresh.status_code == 200
+                headers = {"Authorization":"Bearer " + refresh.json()["access_token"]}
                 listing = client.get("/api/v1/documents", headers=headers)
                 assert listing.status_code == 200
                 assert listing.json()["total"] == 20
@@ -412,7 +435,16 @@ def test_signed_runtime_real_login_pool_reuse_and_concurrency(monkeypatch):
                 assert foreign.status_code == 404 and other not in foreign.text
                 denied = client.delete("/api/v1/documents/" + other + "-doc-1", headers=headers)
                 assert denied.status_code == 404
+                logout = client.post("/api/v1/auth/logout",headers=headers)
+                assert logout.status_code == 200
+                assert client.get("/api/v1/documents",headers={"Authorization":"Bearer "+token}).status_code == 401
             assert client.get("/api/v1/documents").status_code == 401
+        # Actual auth login cannot read private documents or change credentials.
+        with auth_engine.connect() as auth:
+            auth.exec_driver_sql("SET LOCAL ROLE aqlyra_auth_runtime")
+            assert auth.execute(text("SELECT has_table_privilege(current_user,'public.documents','SELECT')")).scalar_one() is False
+            assert auth.execute(text("SELECT has_column_privilege(current_user,'public.users','hashed_password','UPDATE')")).scalar_one() is False
+            assert auth.execute(text("SELECT has_table_privilege(current_user,'public.users','DELETE')")).scalar_one() is False
 
         # Paired warmed local queries on the same synthetic dataset. Baseline
         # is owner-filtered application SQL; restricted samples include the
@@ -456,7 +488,7 @@ def test_signed_runtime_real_login_pool_reuse_and_concurrency(monkeypatch):
         }
         report["samples_per_arm"] = 30
         report["signed_policy_expression"] = "statement_initplan_candidate"
-        report["transaction_setup_sql_calls"] = 4
+        report["transaction_setup_sql_calls"] = 3
         # Keep original end-to-end comparison and >20% warning unchanged.
         report["performance_gate_met"] = not report["regression_over_20_pct"]
         report["synthetic_documents"] = 40
@@ -503,6 +535,8 @@ def test_signed_runtime_real_login_pool_reuse_and_concurrency(monkeypatch):
         print("RLS_REHEARSAL_EVIDENCE " + json.dumps(report,sort_keys=True),flush=True)
     finally:
         # Only the explicitly created, random disposable database is removed.
+        if auth_engine is not None:
+            auth_engine.dispose()
         if tenant_engine is not None:
             tenant_engine.dispose()
         if owner_engine is not None:
