@@ -19,8 +19,9 @@ from app.services.web_research_service import (
 )
 from app.services.safe_calculation_service import exact_calculation_reply
 from app.services.smart_web_router import (
-    route_web_request, can_recover_public_profile, is_knowledge_gap,
+    route_web_request, decide_public_profile_recovery,
 )
+from app.services.knowledge_gap_recovery import RecoveryAction
 from app.services.public_live_followup import (
     is_coarse_public_location_reply,
     public_live_location_followup,
@@ -360,6 +361,8 @@ class ChatExecutionResult:
     output_tokens: int | None
     total_tokens: int | None
     evidence_tokens: int | None
+    # Conservative default for results without explicit generation provenance.
+    private_context_used: bool = True
 
 
 # The full user message remains authoritative. Only optional retrieved memories
@@ -985,6 +988,15 @@ def generate_normal_chat_reply(
         input_text=input_text,
     )
 
+    # Inspect exactly the serialized input provided to the model.
+    private_context_used = True
+    try:
+        payload = json.loads(input_text)
+        if isinstance(payload, dict) and 'conversation_history' in payload and 'personal_memory_context' in payload:
+            private_context_used = bool(payload['conversation_history'] or payload['personal_memory_context'])
+    except (TypeError, ValueError):
+        pass
+
     return ChatExecutionResult(
         content=generation.text,
         mode="normal",
@@ -1001,6 +1013,7 @@ def generate_normal_chat_reply(
         ),
         total_tokens=generation.total_tokens,
         evidence_tokens=None,
+        private_context_used=private_context_used,
     )
 
 
@@ -1376,8 +1389,11 @@ def execute_chat_turn(
         )
         # Never forward model output, chat history or memories to the web.
         # One bounded recovery attempt only, for a standalone public subject.
-        if (can_recover_public_profile(public_question, web_mode)
-                and is_knowledge_gap(result.content)):
+        decision = decide_public_profile_recovery(
+            public_question, web_mode, result.content,
+            getattr(result, "private_context_used", True),
+        )
+        if decision.action == RecoveryAction.SEARCH_WEB:
             try:
                 return generate_web_chat_reply(
                     message=public_question, research_mode="search", provider=provider,

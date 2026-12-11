@@ -10,6 +10,10 @@ import re
 from app.config.settings import settings
 from app.llms import create_configured_llm_provider
 from app.llms.types import LLMProvider
+from app.services.knowledge_gap_recovery import (
+    KnowledgeGapDecision, decide_knowledge_gap_recovery,
+    has_knowledge_gap as is_knowledge_gap,
+)
 from app.services.public_office_guard import (
     is_ambiguous_public_officeholder_question,
     is_public_officeholder_question,
@@ -131,19 +135,11 @@ _PROFILE_PRIVATE = re.compile(
     re.IGNORECASE,
 )
 _NAME_WORD = re.compile(r"[A-Z][a-z]+(?:[-'][A-Z]?[a-z]+)?$")
-# Match only a complete short admission of missing factual knowledge, not
-# arbitrary words like "cannot" in a valid answer, safety refusal, or advice.
-_KNOWLEDGE_GAP = re.compile(
-    r"^(?:(?:i['’]m sorry|sorry|unfortunately)[,.:]?\s+"
-    r"(?:(?:but)\s+)?)?"
-    r"(?:i (?:do not|don['’]t) (?:have (?:enough |any |reliable )?"
-    r"(?:information|knowledge)(?:\s+(?:on|about|regarding)\s+[^,.!?;:\n]{1,100})?"
-    r"|know(?:\s+(?:anything\s+)?about\s+[^,.!?;:\n]{1,100})?)"
-    r"|i (?:am not|['’]m not) familiar with [^,.!?;:\n]{1,100})[.!]?$"
-    r"|^(?:申し訳ありませんが[、。]?)?(?:その人物|その人|その件|その情報)"
-    r"(?:について)?(?:の)?(?:情報がありません|情報を持っていません|分かりません)[。]?$"
-    r"|^(?:দুঃখিত[,\s]*)?(?:এই ব্যক্তি|ওই ব্যক্তি|এই বিষয়|এই বিষয়)"
-    r"(?: সম্পর্কে)?(?: আমার)? (?:কোনো তথ্য নেই|তথ্য জানা নেই)[।.]?$",
+# Conservative eligibility guard, pending structured semantic evaluation.
+_SUBJECTIVE_PROFILE = re.compile(
+    r"\b(?:meaning of life|purpose of life|best way to live|happiness|"
+    r"love|beauty|morality|good and evil|right or wrong)\b"
+    r"|人生の意味|生きる意味|幸せとは|জীবনের অর্থ|জীবনের উদ্দেশ্য",
     re.IGNORECASE,
 )
 
@@ -165,7 +161,7 @@ def _profile_subject(question: str) -> str | None:
     if not match:
         return None
     subject = next(value for value in match.groups() if value is not None).strip()
-    if _PROFILE_PRIVATE.search(subject):
+    if _PROFILE_PRIVATE.search(subject) or _SUBJECTIVE_PROFILE.search(subject):
         return None
     if not 2 <= len(subject) <= 80 or not 1 <= len(subject.split()) <= 6:
         return None
@@ -193,10 +189,20 @@ def can_recover_public_profile(question: str, mode: str) -> bool:
                 and _profile_subject(question) and _has_public_search_provider())
 
 
-def is_knowledge_gap(answer: str) -> bool:
-    """Narrow recovery trigger; never interpret all refusals as knowledge gaps."""
-    return bool(isinstance(answer, str) and len(answer) <= 220
-                and _KNOWLEDGE_GAP.fullmatch(" ".join(answer.strip().split())))
+def decide_public_profile_recovery(
+    question: str, mode: str, draft_answer: str, private_context_used: bool,
+) -> KnowledgeGapDecision:
+    return decide_knowledge_gap_recovery(
+        draft_answer=draft_answer,
+        web_available=settings.WEB_RESEARCH_ENABLED and _has_public_search_provider(),
+        user_disabled_web=mode == "off" or bool(_NO_WEB.search(question)),
+        already_searched=False,  # caller returns from the initial search lane
+        private_or_sensitive=bool(_PRIVATE_ONLY.search(question)
+                                  or _PERSONAL_CONTEXT.search(question)
+                                  or _SENSITIVE.search(question)),
+        private_context_used=private_context_used,
+        public_factual_lookup=mode == "auto" and bool(_profile_subject(question)),
+    )
 
 
 def _clear_named_profile(question: str) -> bool:

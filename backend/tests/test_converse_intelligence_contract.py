@@ -143,7 +143,7 @@ def test_knowledge_gap_is_narrow_not_a_generic_safety_refusal(text, expected):
 def test_local_knowledge_gap_recovers_once_with_original_question_only(monkeypatch, question):
     calls = []
     monkeypatch.setattr(chat_service, "generate_normal_chat_reply",
-                        lambda **kw: SimpleNamespace(content="I'm sorry, but I don't have information on that person."))
+                        lambda **kw: SimpleNamespace(content="I'm sorry, but I don't have information on that person.", private_context_used=False))
     def research(**kw):
         calls.append(kw)
         return SimpleNamespace(content="Verified public profile [W1].")
@@ -200,6 +200,7 @@ def test_authenticated_stream_recovers_public_profile_before_display(client, mon
             provider_name="synthetic", model_name="synthetic", response_id=None,
             citations=(), is_refusal=False, input_tokens=None,
             output_tokens=None, total_tokens=None, evidence_tokens=None,
+            private_context_used=False,
         )
     def research(question, **kwargs):
         calls.append(question)
@@ -231,3 +232,22 @@ def test_authenticated_stream_recovers_public_profile_before_display(client, mon
     assert "A verified public profile" in result.text
     assert "I don't have information" not in result.text
     assert calls == [question]
+
+
+@pytest.mark.parametrize("question,private_context_used", [
+    ("tell me about nahid islam", True),
+    ("What is the meaning of life?", False),
+])
+def test_recovery_requires_public_factual_intent_and_context_provenance(monkeypatch, question, private_context_used):
+    monkeypatch.setattr(chat_service, "generate_normal_chat_reply",
+                        lambda **kw: SimpleNamespace(content="I don't know.",
+                                                     private_context_used=private_context_used))
+    monkeypatch.setattr(chat_service, "generate_web_chat_reply",
+                        lambda **kw: pytest.fail("Unexpected external lookup"))
+    db = Mock()
+    db.scalars.return_value.all.return_value = []
+    result = chat_service.execute_chat_turn(
+        db=db, conversation=SimpleNamespace(mode="normal", id="c", user_id="u"),
+        message=question, routed_web_mode="", web_mode="auto",
+    )
+    assert result.content == "I don't know."
