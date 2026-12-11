@@ -79,6 +79,12 @@ def test_signed_tenant_assertion_denies_forgery_and_role_escape():
             )).scalar_one() is False
             catalog = connection.execute(text(audit)).mappings().one()
             assert catalog["expected_api_login_name"] is True
+            assert catalog["login_noinherit"] is True
+            assert catalog["explicit_tenant_role_available"] is True
+            assert catalog["unexpected_reachable_roles"] == 0
+            assert catalog["direct_login_public_data_grants"] == 0
+            assert catalog["unexpected_user_read_columns"] == 0
+            assert catalog["unexpected_user_write_columns"] == 0
             assert catalog["signed_policy_candidates"] == 20, dict(catalog)
             assert catalog["verifier_privilege_shape_ok"] is True
             assert catalog["readable_user_secret_columns"] == 0
@@ -368,6 +374,33 @@ def test_signed_runtime_real_login_pool_reuse_and_concurrency(monkeypatch):
                     session.commit()
                 return pid, assertion
 
+        # Detect real membership drift before a single tenant query is allowed.
+        with owner_engine.begin() as raw:
+            raw.exec_driver_sql("GRANT pg_read_all_data TO aqlyra_api_login")
+        try:
+            with pytest.raises(RuntimeError, match="isolated API login"):
+                inspect(one)
+            with tenant_engine.connect() as raw:
+                drift = raw.execute(text((RLS / "tenant_isolation_catalog_audit.sql").read_text())).mappings().one()
+                assert drift["unexpected_reachable_roles"] > 0
+                assert drift["trusted_catalog_shape_met"] is False
+        finally:
+            with owner_engine.begin() as raw:
+                raw.exec_driver_sql("REVOKE pg_read_all_data FROM aqlyra_api_login")
+        with owner_engine.begin() as raw:
+            raw.exec_driver_sql("GRANT SELECT (email) ON public.users TO aqlyra_api_login")
+            raw.exec_driver_sql("GRANT UPDATE (email) ON public.users TO aqlyra_tenant_runtime")
+        try:
+            with tenant_engine.connect() as raw:
+                drift = raw.execute(text((RLS / "tenant_isolation_catalog_audit.sql").read_text())).mappings().one()
+                assert drift["direct_login_public_data_grants"] > 0
+                assert drift["unexpected_user_write_columns"] > 0
+                assert drift["trusted_catalog_shape_met"] is False
+        finally:
+            with owner_engine.begin() as raw:
+                raw.exec_driver_sql("REVOKE SELECT (email) ON public.users FROM aqlyra_api_login")
+                raw.exec_driver_sql("REVOKE UPDATE (email) ON public.users FROM aqlyra_tenant_runtime")
+
         # Single active connection: QueuePool must return the same backend.
         first_pid, first_assertion = inspect(one)
         with tenant_engine.connect() as raw:
@@ -501,6 +534,17 @@ def test_signed_runtime_real_login_pool_reuse_and_concurrency(monkeypatch):
         audit_sql = (RLS / "tenant_isolation_catalog_audit.sql").read_text()
         with tenant_engine.connect() as raw:
             prior = raw.execute(text(audit_sql)).mappings().one()
+            assert prior["trusted_catalog_shape_met"] is True, dict(prior)
+            assert prior["production_approved"] is False
+            # Candidate fingerprints for independent review, not self-approved manifest.
+            print("RLS_CATALOG_CANDIDATE " + json.dumps({
+                "server_major":prior["server_major"],
+                "policies":prior["policy_fingerprints"],
+                "verifier_sha256":prior["verifier_definition_sha256"],
+                "trusted_catalog_shape_met":prior["trusted_catalog_shape_met"],
+                "reviewed_definition_match_proven":False,
+                "production_approved":False,
+            },sort_keys=True),flush=True)
         migration_engine = create_engine(
             url.set(database=dbname, username="aqlyra_migration_login",
                     password=service_passwords["aqlyra_migration_login"]),

@@ -67,6 +67,25 @@ WITH scoped(name) AS (VALUES
                 has_table_privilege(r.oid,t.oid,'SELECT')
                 OR has_any_column_privilege(r.oid,t.oid,'SELECT'))) AS readable_private_tables,
         session_user='aqlyra_api_login' AS expected_api_login_name,
+        (SELECT NOT rolinherit FROM pg_roles WHERE rolname=session_user) AS login_noinherit,
+        (SELECT count(*) FROM reachable WHERE rolname NOT IN
+            ('aqlyra_api_login','aqlyra_tenant_runtime')) AS unexpected_reachable_roles,
+        COALESCE((SELECT NOT rolcanlogin AND pg_has_role(session_user,oid,'SET')
+            FROM pg_roles WHERE rolname='aqlyra_tenant_runtime'),false) AS explicit_tenant_role_available,
+        (SELECT count(*) FROM tables t WHERE
+            has_table_privilege(session_user,t.oid,'SELECT,INSERT,UPDATE,DELETE,TRUNCATE,REFERENCES,TRIGGER')
+            OR has_any_column_privilege(session_user,t.oid,'SELECT,INSERT,UPDATE,REFERENCES'))
+            AS direct_login_public_data_grants,
+        (SELECT count(*) FROM tables t JOIN pg_attribute a ON a.attrelid=t.oid
+            WHERE t.name='users' AND a.attnum>0 AND NOT a.attisdropped
+              AND a.attname NOT IN ('id','email','username','email_verified_at','auth_epoch','is_active','created_at','updated_at')
+              AND EXISTS (SELECT 1 FROM reachable r WHERE has_column_privilege(r.oid,t.oid,a.attnum,'SELECT')))
+            AS unexpected_user_read_columns,
+        (SELECT count(*) FROM tables t JOIN pg_attribute a ON a.attrelid=t.oid
+            WHERE t.name='users' AND a.attnum>0 AND NOT a.attisdropped
+              AND a.attname NOT IN ('username','updated_at')
+              AND EXISTS (SELECT 1 FROM reachable r WHERE has_column_privilege(r.oid,t.oid,a.attnum,'UPDATE')))
+            AS unexpected_user_write_columns,
         (SELECT count(*) FROM reachable r WHERE has_database_privilege(r.oid,current_database(),'CREATE'))
             AS reachable_database_create_roles,
         (SELECT count(*) FROM pg_namespace n WHERE left(n.nspname,3)<>'pg_'
@@ -177,7 +196,10 @@ SELECT result.*,
      AND accessible_sensitive_tables=0 AND unsafe_private_table_grants=0
     ) AS catalog_prerequisites_met,
     (server_major >= 16 AND unswitched_login AND login_capable
-     AND expected_api_login_name AND signed_policy_candidates=expected_private_tables
+     AND expected_api_login_name AND login_noinherit AND explicit_tenant_role_available
+     AND unexpected_reachable_roles=0 AND direct_login_public_data_grants=0
+     AND unexpected_user_read_columns=0 AND unexpected_user_write_columns=0
+     AND signed_policy_candidates=expected_private_tables
      AND expected_private_tables=rls_private_tables
      AND expected_private_tables=forced_private_tables
      AND expected_private_tables=private_tables_with_policy

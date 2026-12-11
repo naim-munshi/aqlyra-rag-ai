@@ -149,13 +149,12 @@ def _install_scoped_tenant_role(
         # decision or a signed assertion across pooled transactions.
         safe_login, xid, pid, epoch = connection.execute(text(
             "SELECT session_user = 'aqlyra_api_login' AND current_user = session_user "
-            "AND EXISTS (SELECT 1 FROM pg_roles WHERE rolname=session_user AND rolcanlogin) "
+            "AND EXISTS (SELECT 1 FROM pg_roles WHERE rolname=session_user AND rolcanlogin AND NOT rolinherit) "
             "AND NOT EXISTS (SELECT 1 FROM pg_roles r WHERE pg_has_role(session_user,r.oid,'MEMBER') "
             "AND (r.rolsuper OR r.rolbypassrls OR r.rolcreaterole OR r.rolcreatedb "
-            "OR r.rolreplication OR r.rolname IN ('aqlyra_identity_verifier', "
-            "'aqlyra_auth_runtime','aqlyra_admin_runtime','aqlyra_worker_runtime', "
-            "'aqlyra_auth_login','aqlyra_admin_login','aqlyra_worker_login', "
-            "'aqlyra_migration_owner','aqlyra_migration_login'))) "
+            "OR r.rolreplication OR r.rolname NOT IN ('aqlyra_api_login','aqlyra_tenant_runtime'))) "
+            "AND EXISTS (SELECT 1 FROM pg_roles WHERE rolname='aqlyra_tenant_runtime' "
+            "AND NOT rolcanlogin AND pg_has_role(session_user,oid,'SET')) "
             "AND NOT EXISTS (SELECT 1 FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace "
             "WHERE n.nspname='public' AND pg_has_role(session_user,c.relowner,'MEMBER')), "
             "pg_current_xact_id()::text, pg_backend_pid(), "
