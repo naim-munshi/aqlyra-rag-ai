@@ -129,6 +129,15 @@ jobs:
             }
           })().catch(() => { console.error("Aqlyra offline Chromium launch failed"); process.exitCode = 1; });
           JS
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        if: github.event_name != 'pull_request'
+        with:
+          persist-credentials: false
+      - name: Recheck budget before delayed browser traffic
+        if: github.event_name != 'pull_request'
+        env:
+          WATCHCAT_BUDGET: ${{ vars.WATCHCAT_BUDGET }}
+        run: python3 scripts/ops/watchcat_budget.py
       - name: Verify public home and sign-in screen
         if: github.event_name != 'pull_request'
         env:

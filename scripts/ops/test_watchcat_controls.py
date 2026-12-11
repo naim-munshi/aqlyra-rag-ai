@@ -24,7 +24,7 @@ class ControlTests(unittest.TestCase):
     def test_budget_expiry_missing_and_tail(self):
         self.assertFalse(check_budget("",self.now))
         self.assertFalse(check_budget(json.dumps(self.config),self.now+timedelta(days=7)))
-        self.assertFalse(check_budget(json.dumps(self.config),self.now+timedelta(days=7,minutes=-10)))
+        self.assertFalse(check_budget(json.dumps(self.config),self.now+timedelta(days=7,minutes=-20)))
 
     def test_no_request_evidence_fails_coverage(self):
         report=report_evidence([],self.now)

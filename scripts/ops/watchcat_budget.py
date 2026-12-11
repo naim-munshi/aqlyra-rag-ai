@@ -31,7 +31,8 @@ def check_budget(raw, now):
         # window plus final idle tail and 24h headroom. No live quota promise.
         if (start.year, start.month) != (end.year, end.month):
             return False
-        if now + timedelta(minutes=15) >= end:
+        # Leave room for the 10-minute outer probe job and 15-minute idle tail.
+        if now + timedelta(minutes=25) >= end:
             return False
         worst = count * ((end - start).total_seconds() / 3600 + .25) + RESERVE_HOURS
         return worst <= hours

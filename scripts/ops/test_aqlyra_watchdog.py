@@ -111,6 +111,25 @@ class WatchdogTests(unittest.TestCase):
         sleeper.assert_not_called()
         self.assertEqual(records[0]["first_outcome"], "http_503")
 
+    def test_initial_frontend_terminal_does_not_repeat(self):
+        def terminal(*args, evidence, **kwargs):
+            if not evidence:
+                evidence.append({"terminal": True, "outcome": "http_403"})
+                return False
+            evidence.append({"terminal": False, "outcome": "first_attempt_ready"})
+            return True
+        with patch.object(watchdog, "probe", side_effect=terminal) as probe, patch.dict(watchdog.os.environ, {"GITHUB_STEP_SUMMARY": ""}):
+            self.assertEqual(watchdog.main(), 1)
+        self.assertEqual(probe.call_count, 2)
+
+    def test_initial_frontend_rate_limit_skips_origin(self):
+        def limited(*args, evidence, **kwargs):
+            evidence.append({"terminal": True, "outcome": "http_429"})
+            return False
+        with patch.object(watchdog, "probe", side_effect=limited) as probe, patch.dict(watchdog.os.environ, {"GITHUB_STEP_SUMMARY": ""}):
+            self.assertEqual(watchdog.main(), 1)
+        self.assertEqual(probe.call_count, 1)
+
     def test_redirect_is_not_followed(self):
         self.assertIsNone(watchdog.NoRedirect().redirect_request(None, None, 302, "", {}, "https://example.invalid"))
 

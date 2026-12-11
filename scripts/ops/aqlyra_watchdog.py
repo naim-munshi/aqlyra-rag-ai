@@ -103,7 +103,10 @@ def main():
     evidence = []
     initial = probe("Frontend initial user path", FRONTEND + "/api/health", frontend_ready,
                     evidence=evidence, max_attempts=1)
-    if evidence and evidence[0]["outcome"] == "http_429":
+    initial_record = evidence[0] if evidence else {}
+    terminal_initial = bool(initial_record.get("terminal"))
+    if initial_record.get("outcome") == "http_429":
+        print("WATCHCAT initial frontend rate limited; origin probe skipped", flush=True)
         return 1
     direct_index = len(evidence)
     direct = probe("API dependency readiness", API + "/readiness", api_ready, evidence=evidence)
@@ -112,7 +115,7 @@ def main():
     # The frontend readiness proxy also calls the API. Do not amplify a 429.
     rate_limited = direct_record.get("outcome") == "http_429"
     frontend = False if rate_limited else (initial if direct else False)
-    if not frontend and not terminal_direct and not rate_limited:
+    if not frontend and not terminal_initial and not terminal_direct and not rate_limited:
         frontend = probe("Frontend post-origin recovery", FRONTEND + "/api/health", frontend_ready, evidence=evidence)
     # A free instance can finish waking during the frontend probe.
     # One bounded final direct check avoids a false outage in that case.
