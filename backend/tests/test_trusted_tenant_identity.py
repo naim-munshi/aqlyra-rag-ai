@@ -204,8 +204,14 @@ def test_signed_runtime_real_login_pool_reuse_and_concurrency(monkeypatch):
     assert url.host in ("localhost", "127.0.0.1", "::1")
     assert url.database == "aqlyra_rag_ai_test" and url.username == "postgres"
     dbname = "aqlyra_rls_pool_" + uuid4().hex
-    roles = ("aqlyra_api_login", "aqlyra_tenant_runtime", "aqlyra_identity_verifier",
-             "aqlyra_auth_runtime", "aqlyra_admin_runtime", "aqlyra_worker_runtime")
+    service_roles = {
+        "aqlyra_auth_login": "aqlyra_auth_runtime",
+        "aqlyra_admin_login": "aqlyra_admin_runtime",
+        "aqlyra_worker_login": "aqlyra_worker_runtime",
+        "aqlyra_migration_login": "aqlyra_migration_owner",
+    }
+    roles = ("aqlyra_api_login", *service_roles, "aqlyra_tenant_runtime",
+             "aqlyra_identity_verifier", *service_roles.values())
     one, two = str(uuid4()), str(uuid4())
     key = secrets.token_bytes(32)
     password = secrets.token_hex(32)
@@ -227,7 +233,56 @@ def test_signed_runtime_real_login_pool_reuse_and_concurrency(monkeypatch):
             install_signed_fixture(owner, one, two, key=key)
             # Generated hex has a restricted alphabet; never log this test credential.
             owner.exec_driver_sql("ALTER ROLE aqlyra_api_login PASSWORD '" + password + "'")
+            service_passwords = {login: secrets.token_hex(32) for login in service_roles}
+            for login, secret in service_passwords.items():
+                owner.exec_driver_sql("ALTER ROLE " + login + " PASSWORD '" + secret + "'")
+            # Migration ownership is rehearsed only on this random disposable DB.
+            # No application-service login may assume the owner role.
+            owner.exec_driver_sql("ALTER SCHEMA public OWNER TO aqlyra_migration_owner")
+            for table in Base.metadata.sorted_tables:
+                name = owner.dialect.identifier_preparer.quote(table.name)
+                owner.exec_driver_sql("ALTER TABLE public." + name + " OWNER TO aqlyra_migration_owner")
+            owner.exec_driver_sql("ALTER TABLE public.alembic_version OWNER TO aqlyra_migration_owner")
         installed = True
+        # Each service authenticates independently. It can SET only its
+        # own role, and has no unreviewed access to tenant rows or signing keys.
+        for login, own_role in service_roles.items():
+            service_engine = create_engine(
+                url.set(database=dbname, username=login, password=service_passwords[login]),
+                pool_size=1, max_overflow=0, hide_parameters=True,
+            )
+            try:
+                with service_engine.connect() as service:
+                    assert service.execute(text("SELECT session_user")).scalar_one() == login
+                    assert service.execute(text(
+                        "SELECT count(*) FROM pg_roles WHERE pg_has_role(session_user,oid,'MEMBER') "
+                        "AND (rolsuper OR rolbypassrls OR rolcreaterole OR rolcreatedb OR rolreplication)"
+                    )).scalar_one() == 0
+                    assert service.execute(text(
+                        "SELECT pg_has_role(session_user,'aqlyra_tenant_runtime','MEMBER')"
+                    )).scalar_one() is False
+                    service.exec_driver_sql("SET LOCAL ROLE " + own_role)
+                    assert service.execute(text("SELECT current_user")).scalar_one() == own_role
+                    if login != "aqlyra_migration_login":
+                        assert service.execute(text(
+                            "SELECT has_table_privilege(current_user,'public.documents','SELECT')"
+                        )).scalar_one() is False
+                        assert service.execute(text(
+                            "SELECT has_schema_privilege(current_user,'public','CREATE')"
+                        )).scalar_one() is False
+                        assert service.execute(text(
+                            "SELECT pg_has_role(session_user,'aqlyra_migration_owner','MEMBER')"
+                        )).scalar_one() is False
+                    else:
+                        assert service.execute(text(
+                            "SELECT pg_has_role(current_user,c.relowner,'MEMBER') "
+                            "FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace "
+                            "WHERE n.nspname='public' AND c.relname='documents'"
+                        )).scalar_one() is True
+                    service.rollback()
+            finally:
+                service_engine.dispose()
+
         tenant_engine = create_engine(
             url.set(database=dbname, username="aqlyra_api_login", password=password),
             pool_size=2, max_overflow=0, pool_timeout=5, hide_parameters=True,
@@ -241,6 +296,12 @@ def test_signed_runtime_real_login_pool_reuse_and_concurrency(monkeypatch):
                 bind_authenticated_tenant(session, subject)
                 pid = session.execute(text("SELECT pg_backend_pid()")).scalar_one()
                 assert session.execute(text("SELECT session_user")).scalar_one() == "aqlyra_api_login"
+                assert session.execute(text(
+                    "SELECT pg_has_role(session_user,'aqlyra_migration_owner','MEMBER')"
+                )).scalar_one() is False
+                assert session.execute(text(
+                    "SELECT has_schema_privilege(current_user,'public','CREATE')"
+                )).scalar_one() is False
                 assert session.execute(text("SELECT aqlyra_identity.current_tenant()")).scalar_one() == subject
                 assert session.execute(text("SELECT id FROM public.users")).scalars().all() == [subject]
                 assert get_tenant_user_by_id(session, subject).id == subject

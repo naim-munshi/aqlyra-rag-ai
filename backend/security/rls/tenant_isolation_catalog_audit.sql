@@ -103,7 +103,9 @@ WITH scoped(name) AS (VALUES
                 OR has_any_column_privilege(r.oid,c.oid,'SELECT,INSERT,UPDATE,REFERENCES')))
             AS reachable_nonpublic_data_tables,
         (SELECT count(*) FROM reachable r WHERE r.rolname IN
-            ('aqlyra_identity_verifier','aqlyra_auth_runtime','aqlyra_admin_runtime','aqlyra_worker_runtime'))
+            ('aqlyra_identity_verifier','aqlyra_auth_runtime','aqlyra_admin_runtime','aqlyra_worker_runtime',
+             'aqlyra_auth_login','aqlyra_admin_login','aqlyra_worker_login',
+             'aqlyra_migration_owner','aqlyra_migration_login'))
             AS reachable_separated_roles,
         (SELECT count(*) FROM tables t JOIN pg_attribute a ON a.attrelid=t.oid
             WHERE t.name='users' AND a.attnum>0 AND NOT a.attisdropped
