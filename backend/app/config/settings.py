@@ -6,6 +6,7 @@ from typing import Self, Literal
 
 from pydantic import (
     Field,
+    SecretStr,
     field_validator,
     model_validator,
 )
@@ -89,6 +90,9 @@ class Settings(BaseSettings):
     DATABASE_URL: str
     # Staging experiment only. Production requires separate runtime/auth/worker roles.
     TENANT_RLS_ENABLED: bool = False
+    # Staging-only signed binding. Never use a JWT key as the assertion key.
+    TENANT_RLS_SIGNED_ASSERTIONS: bool = False
+    TENANT_ASSERTION_KEY_HEX: SecretStr = SecretStr("")
     DATABASE_POOL_SIZE: int = Field(default=5, ge=1, le=32)
     DATABASE_MAX_OVERFLOW: int = Field(default=10, ge=0, le=32)
     DATABASE_POOL_TIMEOUT_SECONDS: float = Field(default=30, gt=0, le=60)
@@ -627,8 +631,16 @@ class Settings(BaseSettings):
     def validate_provider_configuration(
         self,
     ) -> Self:
-        if self.TENANT_RLS_ENABLED and self.APP_ENV.strip().lower() == "production":
+        if (self.TENANT_RLS_ENABLED or self.TENANT_RLS_SIGNED_ASSERTIONS) and self.APP_ENV.strip().lower() == "production":
             raise ValueError("Tenant RLS is staged only; production activation is blocked")
+        if self.TENANT_RLS_SIGNED_ASSERTIONS:
+            if not self.TENANT_RLS_ENABLED:
+                raise ValueError("Signed tenant assertions require staged RLS")
+            key = self.TENANT_ASSERTION_KEY_HEX.get_secret_value()
+            if (not re.fullmatch(r"[0-9a-fA-F]{64}", key)
+                    or key.casefold() == self.SECRET_KEY.casefold()
+                    or bytes.fromhex(key) == self.SECRET_KEY.encode("utf-8")):
+                raise ValueError("Signed tenant assertions require an independent 32-byte hex key")
 
         # Only disposable local SMTP sinks may use plain SMTP.
         # Production always requires an encrypted SMTP transport.

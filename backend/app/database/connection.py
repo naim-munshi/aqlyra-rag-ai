@@ -1,7 +1,10 @@
+from uuid import UUID
+
 from sqlalchemy import create_engine, event, text
 from sqlalchemy.orm import Session, sessionmaker
 
 from app.config.settings import settings
+from app.database.tenant_assertion import sign_tenant_assertion
 
 
 def connection_pool_kwargs() -> dict:
@@ -17,6 +20,8 @@ def connection_pool_kwargs() -> dict:
 
 engine = create_engine(
     settings.DATABASE_URL,
+    # SQLAlchemy must not include signed assertions in exception parameters.
+    hide_parameters=settings.TENANT_RLS_SIGNED_ASSERTIONS,
     **connection_pool_kwargs(),
 )
 
@@ -52,6 +57,12 @@ def bind_authenticated_tenant(session: Session, user_id: str) -> None:
         return
     if not isinstance(user_id, str) or not user_id:
         raise ValueError("Tenant identity must be nonempty")
+    if settings.TENANT_RLS_SIGNED_ASSERTIONS:
+        try:
+            if str(UUID(user_id)) != user_id:
+                raise ValueError("noncanonical")
+        except (ValueError, AttributeError) as exc:
+            raise ValueError("Signed tenant identity must be a canonical UUID") from exc
     existing = session.info.get(_TENANT_INFO_KEY)
     if existing == user_id:
         return
@@ -69,6 +80,52 @@ def _install_scoped_tenant_role(
     if not settings.TENANT_RLS_ENABLED:
         return
     user_id = session.info.get(_TENANT_INFO_KEY)
+    if settings.TENANT_RLS_SIGNED_ASSERTIONS:
+        # Until dedicated service pools are wired, this mode is limited to
+        # authenticated tenant-path rehearsal. Unscoped or admin SQL is denied
+        # rather than falling back to the shared owner connection.
+        if user_id is None or session.info.get(_ADMIN_INFO_KEY):
+            raise RuntimeError("Signed tenant transaction requires a verified subject")
+        if transaction is not None and transaction.nested:
+            verified = connection.execute(text("SELECT aqlyra_identity.current_tenant()")).scalar_one_or_none()
+            if verified != user_id:
+                raise RuntimeError("Nested transaction tenant assertion verification failed")
+            return
+        safe_login = connection.execute(text(
+            "SELECT session_user = 'aqlyra_api_login' AND current_user = session_user "
+            "AND EXISTS (SELECT 1 FROM pg_roles WHERE rolname=session_user AND rolcanlogin) "
+            "AND NOT EXISTS (SELECT 1 FROM pg_roles r WHERE pg_has_role(session_user,r.oid,'MEMBER') "
+            "AND (r.rolsuper OR r.rolbypassrls OR r.rolcreaterole OR r.rolcreatedb "
+            "OR r.rolreplication OR r.rolname IN ('aqlyra_identity_verifier', "
+            "'aqlyra_auth_runtime','aqlyra_admin_runtime','aqlyra_worker_runtime'))) "
+            "AND NOT EXISTS (SELECT 1 FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace "
+            "WHERE n.nspname='public' AND pg_has_role(session_user,c.relowner,'MEMBER'))"
+        )).scalar_one_or_none()
+        if safe_login is not True:
+            raise RuntimeError("Signed tenant RLS requires the isolated API login")
+        key_hex = settings.TENANT_ASSERTION_KEY_HEX.get_secret_value()
+        try:
+            key = bytes.fromhex(key_hex)
+        except ValueError as exc:
+            raise RuntimeError("Invalid staged assertion key") from exc
+        if (len(key) != 32 or key_hex.casefold() == settings.SECRET_KEY.casefold()
+                or key == settings.SECRET_KEY.encode("utf-8")):
+            raise RuntimeError("Missing independent staged assertion key")
+        xid, pid, epoch = connection.execute(text(
+            "SELECT pg_current_xact_id()::text, pg_backend_pid(), "
+            "floor(extract(epoch FROM statement_timestamp()))::bigint"
+        )).one()
+        assertion = sign_tenant_assertion(key=key, tenant_id=user_id,
+                                         transaction_id=xid, backend_pid=pid,
+                                         expires_at=epoch + 90)
+        connection.exec_driver_sql("SET LOCAL ROLE aqlyra_tenant_runtime")
+        connection.execute(text("SELECT set_config('aqlyra.tenant_assertion', :assertion, true)"),
+                           {"assertion": assertion})
+        # A missing/mismatched DB verifier is an error, not an unsigned fallback.
+        verified = connection.execute(text("SELECT aqlyra_identity.current_tenant()")).scalar_one_or_none()
+        if verified != user_id:
+            raise RuntimeError("Database tenant assertion verification failed")
+        return
     if user_id is None or session.info.get(_ADMIN_INFO_KEY):
         return
     # A privileged login can RESET ROLE and bypass PostgreSQL RLS even
@@ -92,6 +149,8 @@ def permit_verified_admin_scope(session: Session) -> None:
     """Only call after the existing admin-user allowlist has passed."""
     if not settings.TENANT_RLS_ENABLED:
         return
+    if settings.TENANT_RLS_SIGNED_ASSERTIONS:
+        raise RuntimeError("Signed tenant sessions cannot switch to admin scope")
     if not session.info.get(_TENANT_INFO_KEY):
         raise RuntimeError("Admin override requires verified user identity")
     session.info[_ADMIN_INFO_KEY] = True
