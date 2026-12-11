@@ -25,7 +25,7 @@ from app.core.rate_limit import (
     limit_verify_request,
 )
 from app.config.settings import settings
-from app.database.connection import get_auth_db, get_db, get_recovery_db, get_enrollment_db
+from app.database.connection import get_auth_db, get_db, get_recovery_db, get_enrollment_db, get_google_db
 from app.schemas.auth import (
     EmailVerificationRequest,
     EmailVerificationResendRequest,
@@ -75,6 +75,7 @@ from app.services.user_service import (
     create_user,
     discard_new_registration_after_email_failure,
     get_or_create_google_user,
+    get_or_create_staged_google_user,
     get_user_by_email,
 )
 
@@ -411,17 +412,22 @@ def resend_verification(
 )
 def google_login(
     request_data: GoogleCredentialRequest,
-    db: Session = Depends(get_db),
+    db: Session = Depends(get_google_db),
+    auth_db: Session = Depends(get_auth_db),
 ) -> TokenResponse:
     try:
         identity = verify_google_credential(
             request_data.credential
         )
-        user = get_or_create_google_user(
-            db,
-            google_subject=identity.subject,
-            email=identity.email,
-        )
+        if settings.TENANT_RLS_SIGNED_ASSERTIONS:
+            user = get_or_create_staged_google_user(
+                db, google_subject=identity.subject, email=identity.email,
+                email_authoritative=identity.email_authoritative,
+            )
+        else:
+            user = get_or_create_google_user(
+                db, google_subject=identity.subject, email=identity.email,
+            )
     except InvalidGoogleCredentialError as exc:
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
@@ -439,7 +445,7 @@ def google_login(
             detail="User account is inactive",
         )
 
-    return _issued_session(db, user)
+    return _issued_session(auth_db, user)
 
 
 @router.post(

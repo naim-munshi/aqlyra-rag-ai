@@ -81,6 +81,28 @@ CREATE POLICY aqlyra_enrollment_challenges ON public.email_verification_codes FO
     WITH CHECK (session_user = 'aqlyra_enrollment_login'::name);
 ALTER TABLE public.email_verification_codes ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.email_verification_codes FORCE ROW LEVEL SECURITY;
+-- Google account lifecycle, independent of password auth and enrollment.
+-- No existing password reads; only pending accounts may be claimed.
+CREATE ROLE aqlyra_google_runtime NOLOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS;
+CREATE ROLE aqlyra_google_login LOGIN NOINHERIT NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS;
+GRANT aqlyra_google_runtime TO aqlyra_google_login WITH INHERIT FALSE, SET TRUE;
+GRANT USAGE ON SCHEMA public TO aqlyra_google_runtime;
+GRANT SELECT (id,email,username,email_verified_at,google_subject,auth_epoch,is_active,created_at,updated_at)
+    ON public.users TO aqlyra_google_runtime;
+GRANT INSERT (id,email,username,hashed_password,email_verified_at,google_subject,auth_epoch,is_active,created_at,updated_at)
+    ON public.users TO aqlyra_google_runtime;
+GRANT UPDATE (username,hashed_password,email_verified_at,google_subject,auth_epoch,updated_at)
+    ON public.users TO aqlyra_google_runtime;
+CREATE POLICY aqlyra_google_read ON public.users FOR SELECT TO aqlyra_google_runtime
+    USING (session_user = 'aqlyra_google_login'::name);
+CREATE POLICY aqlyra_google_insert ON public.users FOR INSERT TO aqlyra_google_runtime
+    WITH CHECK (session_user = 'aqlyra_google_login'::name AND email_verified_at IS NOT NULL
+                AND google_subject IS NOT NULL AND is_active AND auth_epoch=0);
+CREATE POLICY aqlyra_google_update ON public.users FOR UPDATE TO aqlyra_google_runtime
+    USING (session_user = 'aqlyra_google_login'::name AND email_verified_at IS NULL
+           AND google_subject IS NULL AND is_active)
+    WITH CHECK (session_user = 'aqlyra_google_login'::name AND email_verified_at IS NOT NULL
+                AND google_subject IS NOT NULL AND is_active);
 -- Auth secrets and security-state writes are not available to the tenant role.
 REVOKE SELECT, UPDATE ON public.users FROM aqlyra_tenant_runtime;
 GRANT SELECT (id, email, username, email_verified_at, auth_epoch, is_active, created_at, updated_at) ON public.users TO aqlyra_tenant_runtime;

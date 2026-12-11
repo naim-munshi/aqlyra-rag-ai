@@ -204,7 +204,7 @@ def _google_username(
             + ending
         )
 
-        if get_user_by_username(db, candidate) is None:
+        if db.scalar(select(User.id).where(User.username == candidate)) is None:
             return candidate
 
     raise RuntimeError(
@@ -288,6 +288,64 @@ def get_or_create_google_user(
             "email or Google account"
         ) from exc
 
+    return user
+
+
+def get_or_create_staged_google_user(
+    db: Session, *, google_subject: str, email: str, email_authoritative: bool,
+) -> User:
+    """Use immutable provider subject; never silently link a verified account.
+
+    Requires the dedicated staged Google session (expire_on_commit=False).
+    The projection cannot read existing password hashes.
+    """
+    columns = (User.id, User.email, User.username, User.email_verified_at,
+               User.google_subject, User.auth_epoch, User.is_active,
+               User.created_at, User.updated_at)
+    lookup = select(User).options(load_only(*columns, raiseload=True))
+    linked = db.scalar(lookup.where(User.google_subject == google_subject))
+    if linked is not None:
+        if linked.email_verified_at is None:
+            raise DuplicateUserError("Google account")
+        return linked
+
+    # New enrollment or a pending-account claim needs authoritative email
+    # proof. Existing verified account linking needs its own authenticated flow.
+    if not email_authoritative:
+        raise DuplicateUserError("Google email; additional verification required")
+    existing = db.scalar(lookup.where(User.email == email))
+    if existing is not None:
+        if (existing.email_verified_at is not None or existing.google_subject is not None
+                or not existing.is_active):
+            raise DuplicateUserError("Google account; sign in with your existing method")
+        # Lock the still-pending account. Concurrent verification/linking must
+        # not be overwritten, including a stale object in the identity map.
+        user = db.scalar(lookup.where(
+            User.id == existing.id, User.email_verified_at.is_(None),
+            User.google_subject.is_(None), User.is_active.is_(True),
+        ).with_for_update().execution_options(populate_existing=True))
+        if user is None:
+            raise DuplicateUserError("Google account")
+        user.username = _google_username(db, email=email, subject=google_subject)
+        user.hashed_password = hash_password(secrets.token_urlsafe(48))
+        user.auth_epoch += 1
+        user.google_subject = google_subject
+        user.email_verified_at = utc_now_naive()
+    else:
+        user = User(
+            username=_google_username(db, email=email, subject=google_subject),
+            email=email, hashed_password=hash_password(secrets.token_urlsafe(48)),
+            email_verified_at=utc_now_naive(), google_subject=google_subject,
+        )
+        db.add(user)
+    try:
+        db.flush()
+        # Refresh just the public response and identity fields before commit.
+        db.refresh(user, attribute_names=[column.key for column in columns])
+        db.commit()
+    except IntegrityError as exc:
+        db.rollback()
+        raise DuplicateUserError("Google account") from exc
     return user
 
 

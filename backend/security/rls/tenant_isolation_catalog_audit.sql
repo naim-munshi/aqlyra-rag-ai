@@ -139,6 +139,7 @@ WITH scoped(name) AS (VALUES
              'aqlyra_auth_login','aqlyra_admin_login','aqlyra_worker_login',
              'aqlyra_recovery_login','aqlyra_recovery_runtime',
              'aqlyra_enrollment_login','aqlyra_enrollment_runtime',
+             'aqlyra_google_login','aqlyra_google_runtime',
              'aqlyra_migration_owner','aqlyra_migration_login'))
             AS reachable_separated_roles,
         (SELECT count(*) FROM tables t JOIN pg_attribute a ON a.attrelid=t.oid
@@ -190,6 +191,18 @@ WITH scoped(name) AS (VALUES
                AND lower(qual)='((session_user = ''aqlyra_enrollment_login''::name) and (email_verified_at is null) and (google_subject is null) and is_active)'
                AND lower(with_check)='((session_user = ''aqlyra_enrollment_login''::name) and (google_subject is null) and is_active)')))
             AS isolated_enrollment_policy_candidates,
+        (SELECT count(*) FROM policy_inventory WHERE name='users'
+            AND roles=ARRAY['aqlyra_google_runtime']::name[]
+            AND NOT EXISTS (SELECT 1 FROM reachable r WHERE r.rolname=ANY(policy_inventory.roles))
+            AND (
+              (policyname='aqlyra_google_read' AND cmd='SELECT'
+               AND lower(qual)='(session_user = ''aqlyra_google_login''::name)' AND with_check IS NULL)
+              OR (policyname='aqlyra_google_insert' AND cmd='INSERT' AND qual IS NULL
+               AND lower(with_check)='((session_user = ''aqlyra_google_login''::name) and (email_verified_at is not null) and (google_subject is not null) and is_active and (auth_epoch = 0))')
+              OR (policyname='aqlyra_google_update' AND cmd='UPDATE'
+               AND lower(qual)='((session_user = ''aqlyra_google_login''::name) and (email_verified_at is null) and (google_subject is null) and is_active)'
+               AND lower(with_check)='((session_user = ''aqlyra_google_login''::name) and (email_verified_at is not null) and (google_subject is not null) and is_active)')))
+            AS isolated_google_policy_candidates,
         (SELECT count(*) FROM tables WHERE name IN ('password_reset_codes','refresh_sessions','email_verification_codes') AND rls AND forced)
             AS forced_account_challenge_tables,
         (SELECT count(*) FROM pg_policies WHERE schemaname='public'
@@ -241,7 +254,7 @@ SELECT result.*,
      AND expected_private_tables=rls_private_tables
      AND expected_private_tables=forced_private_tables
      AND expected_private_tables=private_tables_with_policy
-     AND expected_private_tables+isolated_auth_policy_candidates+isolated_recovery_policy_candidates+isolated_enrollment_policy_candidates=total_private_policies
+     AND expected_private_tables+isolated_auth_policy_candidates+isolated_recovery_policy_candidates+isolated_enrollment_policy_candidates+isolated_google_policy_candidates=total_private_policies
      AND expected_private_tables=readable_private_tables
      AND unclassified_tables=0 AND sensitive_tables_present=4
      AND privileged_reachable_roles=0 AND reachable_owned_tables=0
@@ -253,14 +266,14 @@ SELECT result.*,
      AND unexpected_user_read_columns=0 AND unexpected_user_write_columns=0
      AND same_document_parent_fk_validated
      AND isolated_auth_policy_candidates=1 AND isolated_recovery_policy_candidates=1
-     AND isolated_enrollment_policy_candidates=3
+     AND isolated_enrollment_policy_candidates=3 AND isolated_google_policy_candidates=3
      AND forced_account_challenge_tables=3 AND total_account_challenge_policies=3
      AND isolated_account_challenge_policies=3
      AND signed_policy_candidates=expected_private_tables
      AND expected_private_tables=rls_private_tables
      AND expected_private_tables=forced_private_tables
      AND expected_private_tables=private_tables_with_policy
-     AND expected_private_tables+isolated_auth_policy_candidates+isolated_recovery_policy_candidates+isolated_enrollment_policy_candidates=total_private_policies
+     AND expected_private_tables+isolated_auth_policy_candidates+isolated_recovery_policy_candidates+isolated_enrollment_policy_candidates+isolated_google_policy_candidates=total_private_policies
      AND expected_private_tables=readable_private_tables
      AND unclassified_tables=0 AND sensitive_tables_present=4
      AND privileged_reachable_roles=0 AND reachable_owned_tables=0

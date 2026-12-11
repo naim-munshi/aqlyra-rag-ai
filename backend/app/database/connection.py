@@ -55,6 +55,7 @@ _ADMIN_INFO_KEY = "aqlyra_rls_verified_admin"
 _AUTH_INFO_KEY = "aqlyra_rls_auth_service"
 _RECOVERY_INFO_KEY = "aqlyra_rls_recovery_service"
 _ENROLLMENT_INFO_KEY = "aqlyra_rls_enrollment_service"
+_GOOGLE_INFO_KEY = "aqlyra_rls_google_service"
 
 
 @lru_cache(maxsize=1)
@@ -135,6 +136,35 @@ def get_enrollment_db(db: Session = Depends(get_db)):
         yield enrollment_db
 
 
+@lru_cache(maxsize=1)
+def _google_session_factory():
+    url = settings.TENANT_RLS_GOOGLE_DATABASE_URL.get_secret_value()
+    if not url:
+        raise RuntimeError("Dedicated Google database is not configured")
+    google_engine = create_engine(
+        url, pool_pre_ping=True, pool_size=1, max_overflow=0,
+        pool_timeout=settings.DATABASE_POOL_TIMEOUT_SECONDS,
+        pool_recycle=settings.DATABASE_POOL_RECYCLE_SECONDS,
+        hide_parameters=True,
+    )
+    # Only this scoped pool retains the explicitly projected response after
+    # commit. No implicit full-user reload or additional credential reads.
+    return sessionmaker(bind=google_engine, autoflush=False, autocommit=False,
+                        expire_on_commit=False)
+
+
+def get_google_db(db: Session = Depends(get_db)):
+    if not settings.TENANT_RLS_SIGNED_ASSERTIONS:
+        yield db
+        return
+    if (not settings.EMAIL_VERIFICATION_REQUIRED
+            or not settings.TENANT_RLS_GOOGLE_DATABASE_URL.get_secret_value()):
+        raise HTTPException(status_code=503, detail="Staged Google service unavailable")
+    with _google_session_factory()() as google_db:
+        google_db.info[_GOOGLE_INFO_KEY] = True
+        yield google_db
+
+
 def _install_auth_service_role(session, transaction, connection, *, service="auth"):
     if session.info.get(_TENANT_INFO_KEY) or session.info.get(_ADMIN_INFO_KEY):
         raise RuntimeError("Auth service session cannot carry tenant/admin scope")
@@ -143,6 +173,7 @@ def _install_auth_service_role(session, transaction, connection, *, service="aut
         "auth": ("aqlyra_auth_login", "aqlyra_auth_runtime", "SET LOCAL ROLE aqlyra_auth_runtime"),
         "recovery": ("aqlyra_recovery_login", "aqlyra_recovery_runtime", "SET LOCAL ROLE aqlyra_recovery_runtime"),
         "enrollment": ("aqlyra_enrollment_login", "aqlyra_enrollment_runtime", "SET LOCAL ROLE aqlyra_enrollment_runtime"),
+        "google": ("aqlyra_google_login", "aqlyra_google_runtime", "SET LOCAL ROLE aqlyra_google_runtime"),
     }[service]
     expected = role if nested else login
     safe = connection.execute(text(
@@ -191,6 +222,7 @@ def require_bound_tenant(session: Session, user_id: str) -> None:
         or session.info.get(_AUTH_INFO_KEY)
         or session.info.get(_RECOVERY_INFO_KEY)
         or session.info.get(_ENROLLMENT_INFO_KEY)
+        or session.info.get(_GOOGLE_INFO_KEY)
         or session.info.get(_ADMIN_INFO_KEY)
     ):
         raise PermissionError("Retrieval requires the authenticated tenant scope")
@@ -207,7 +239,7 @@ def _install_scoped_tenant_role(
     if settings.TENANT_RLS_SIGNED_ASSERTIONS:
         services = [name for key, name in (
             (_AUTH_INFO_KEY, "auth"), (_RECOVERY_INFO_KEY, "recovery"),
-            (_ENROLLMENT_INFO_KEY, "enrollment"),
+            (_ENROLLMENT_INFO_KEY, "enrollment"), (_GOOGLE_INFO_KEY, "google"),
         ) if session.info.get(key)]
         if len(services) > 1:
             raise RuntimeError("Conflicting account service scopes")
