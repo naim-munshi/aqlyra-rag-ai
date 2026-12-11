@@ -353,7 +353,9 @@ CREATE TABLE aqlyra_quota.usage_events (
 );
 ALTER TABLE aqlyra_quota.usage_events OWNER TO aqlyra_quota_owner;
 REVOKE ALL ON aqlyra_quota.usage_events FROM PUBLIC, aqlyra_quota_runtime, aqlyra_quota_login;
-GRANT SELECT (user_id,usage_date,request_count,input_tokens,output_tokens,cost_usd)
+-- ON CONFLICT reads excluded.updated_at; grant only that additional column
+-- to the non-login function owner, never to the quota caller or tenant.
+GRANT SELECT (user_id,usage_date,request_count,input_tokens,output_tokens,cost_usd,updated_at)
     ON public.agent_daily_usage TO aqlyra_quota_owner;
 GRANT INSERT (id,user_id,usage_date,request_count,input_tokens,output_tokens,cost_usd,updated_at)
     ON public.agent_daily_usage TO aqlyra_quota_owner;
