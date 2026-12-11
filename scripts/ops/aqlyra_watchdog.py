@@ -53,11 +53,14 @@ def api_ready(body):
     )
 
 
-def probe(label, url, validate, *, fetch=get, sleep=time.sleep, clock=time.monotonic, evidence=None):
+def probe(label, url, validate, *, fetch=get, sleep=time.sleep, clock=time.monotonic, evidence=None, max_attempts=ATTEMPTS):
+    if not 1 <= max_attempts <= ATTEMPTS:
+        raise ValueError("invalid attempt budget")
     start = clock()
     outcome = "unavailable"
     first_latency = None
-    for attempt in range(1, ATTEMPTS + 1):
+    first_outcome = None
+    for attempt in range(1, max_attempts + 1):
         before = clock()
         terminal = False
         try:
@@ -74,11 +77,12 @@ def probe(label, url, validate, *, fetch=get, sleep=time.sleep, clock=time.monot
             print(f"ERROR {label} type={type(exc).__name__}", flush=True)
         if attempt == 1:
             first_latency = round((clock() - before) * 1000)
+            first_outcome = outcome
         ready = outcome in {"first_attempt_ready", "recovered"}
-        if ready or terminal or attempt == ATTEMPTS:
+        if ready or terminal or attempt == max_attempts:
             elapsed = round((clock() - start) * 1000)
             record = {"label": label, "ready": ready, "first_attempt_ready": attempt == 1 and ready,
-                      "attempts": attempt, "outcome": outcome, "terminal": terminal, "first_latency_ms": first_latency,
+                      "attempts": attempt, "outcome": outcome, "first_outcome": first_outcome, "terminal": terminal, "first_latency_ms": first_latency,
                       "elapsed_ms": elapsed}
             if evidence is not None:
                 evidence.append(record)
@@ -102,7 +106,7 @@ def main():
     # A free instance can finish waking during the frontend probe.
     # One bounded final direct check avoids a false outage in that case.
     if not direct and frontend and not terminal_direct:
-        direct = probe("API dependency readiness after warmup", API + "/readiness", api_ready, evidence=evidence)
+        direct = probe("API dependency readiness after warmup", API + "/readiness", api_ready, evidence=evidence, max_attempts=1)
     ready = direct and frontend
     summary = os.environ.get("GITHUB_STEP_SUMMARY")
     if summary:
@@ -112,6 +116,7 @@ def main():
             output.write(f"- Frontend readiness: {'PASS' if frontend else 'FAIL'}\n")
             for item in evidence:
                 output.write(f"- {item['label']}: {item['outcome']}; "
+                             f"first={item.get('first_outcome', 'unknown')}; "
                              f"{item['attempts']} attempts; {item['elapsed_ms']} ms total.\n")
             if rate_limited:
                 output.write("- Frontend probe skipped to respect backend rate limit.\n")

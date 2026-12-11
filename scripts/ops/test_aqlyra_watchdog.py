@@ -97,6 +97,16 @@ class WatchdogTests(unittest.TestCase):
         self.assertEqual(len(watchdog.RETRY_DELAYS), watchdog.ATTEMPTS - 1)
         self.assertLess(watchdog.ATTEMPTS * watchdog.TIMEOUT + sum(watchdog.RETRY_DELAYS), 150)
 
+    def test_single_recheck_does_not_repeat(self):
+        records = []
+        fetch = Mock(side_effect=HTTPError("https://example.invalid", 503, "busy", {}, None))
+        sleeper = Mock()
+        self.assertFalse(watchdog.probe("fake", "https://example.invalid", watchdog.frontend_ready,
+                                       fetch=fetch, sleep=sleeper, evidence=records, max_attempts=1))
+        self.assertEqual(fetch.call_count, 1)
+        sleeper.assert_not_called()
+        self.assertEqual(records[0]["first_outcome"], "http_503")
+
     def test_redirect_is_not_followed(self):
         self.assertIsNone(watchdog.NoRedirect().redirect_request(None, None, 302, "", {}, "https://example.invalid"))
 
