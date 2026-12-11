@@ -100,6 +100,7 @@ class Settings(BaseSettings):
     TENANT_RLS_GOOGLE_DATABASE_URL: SecretStr = SecretStr("")
     TENANT_RLS_ADMIN_DATABASE_URL: SecretStr = SecretStr("")
     TENANT_RLS_WORKER_DATABASE_URL: SecretStr = SecretStr("")
+    TENANT_RLS_QUOTA_DATABASE_URL: SecretStr = SecretStr("")
     DATABASE_POOL_SIZE: int = Field(default=5, ge=1, le=32)
     DATABASE_MAX_OVERFLOW: int = Field(default=10, ge=0, le=32)
     DATABASE_POOL_TIMEOUT_SECONDS: float = Field(default=30, gt=0, le=60)
@@ -656,6 +657,7 @@ class Settings(BaseSettings):
             (self.TENANT_RLS_GOOGLE_DATABASE_URL.get_secret_value(), "aqlyra_google_login"),
             (self.TENANT_RLS_ADMIN_DATABASE_URL.get_secret_value(), "aqlyra_admin_login"),
             (self.TENANT_RLS_WORKER_DATABASE_URL.get_secret_value(), "aqlyra_worker_login"),
+            (self.TENANT_RLS_QUOTA_DATABASE_URL.get_secret_value(), "aqlyra_quota_login"),
         ):
             if not auth_url:
                 continue

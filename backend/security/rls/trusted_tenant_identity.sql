@@ -303,7 +303,7 @@ SET search_path = pg_catalog, pg_temp
 AS $queue$
 WITH candidate AS (
     SELECT id FROM public.documents
-    WHERE status='queued' AND storage_path LIKE 'cloud://%'
+    WHERE status='queued' AND left(storage_path,8)='cloud://'
       AND file_extension IN ('.pdf','.docx','.xlsx','.pptx','.txt','.md','.csv','.png','.jpg','.jpeg','.webp')
     ORDER BY created_at,id LIMIT 1 FOR UPDATE SKIP LOCKED
 )
@@ -318,7 +318,7 @@ SET search_path = pg_catalog, pg_temp
 AS $queue$
 WITH candidates AS (
     SELECT id FROM public.documents
-    WHERE status='processing' AND storage_path LIKE 'cloud://%'
+    WHERE status='processing' AND left(storage_path,8)='cloud://'
       AND updated_at < (statement_timestamp() AT TIME ZONE 'UTC')-interval '30 minutes'
       AND file_extension IN ('.pdf','.docx','.xlsx','.pptx','.txt','.md','.csv','.png','.jpg','.jpeg','.webp')
     ORDER BY updated_at,id LIMIT 25 FOR UPDATE SKIP LOCKED
@@ -332,3 +332,74 @@ ALTER FUNCTION aqlyra_worker_queue.claim_next() OWNER TO aqlyra_queue_owner;
 ALTER FUNCTION aqlyra_worker_queue.reclaim_stale() OWNER TO aqlyra_queue_owner;
 REVOKE ALL ON FUNCTION aqlyra_worker_queue.claim_next(), aqlyra_worker_queue.reclaim_stale() FROM PUBLIC;
 GRANT EXECUTE ON FUNCTION aqlyra_worker_queue.claim_next(), aqlyra_worker_queue.reclaim_stale() TO aqlyra_worker_runtime;
+
+-- Dedicated append-only settlement interface. The credential may increment
+-- accounting, never debit negative values, read customer content or erase usage.
+CREATE ROLE aqlyra_quota_runtime NOLOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS;
+CREATE ROLE aqlyra_quota_login LOGIN NOINHERIT NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS;
+CREATE ROLE aqlyra_quota_owner NOLOGIN NOINHERIT NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS;
+GRANT aqlyra_quota_runtime TO aqlyra_quota_login WITH INHERIT FALSE, SET TRUE;
+CREATE SCHEMA aqlyra_quota AUTHORIZATION aqlyra_quota_owner;
+REVOKE ALL ON SCHEMA aqlyra_quota FROM PUBLIC;
+GRANT USAGE ON SCHEMA aqlyra_quota TO aqlyra_quota_runtime;
+GRANT USAGE ON SCHEMA public TO aqlyra_quota_owner;
+CREATE TABLE aqlyra_quota.usage_events (
+    run_id uuid PRIMARY KEY,
+    user_id varchar NOT NULL REFERENCES public.users(id) ON DELETE CASCADE,
+    usage_date date NOT NULL,
+    input_tokens integer NOT NULL CHECK (input_tokens BETWEEN 0 AND 1000000),
+    output_tokens integer NOT NULL CHECK (output_tokens BETWEEN 0 AND 1000000),
+    cost_usd numeric(16,8) NOT NULL CHECK (cost_usd BETWEEN 0 AND 10000)
+);
+ALTER TABLE aqlyra_quota.usage_events OWNER TO aqlyra_quota_owner;
+REVOKE ALL ON aqlyra_quota.usage_events FROM PUBLIC, aqlyra_quota_runtime, aqlyra_quota_login;
+GRANT SELECT (user_id,usage_date,request_count,input_tokens,output_tokens,cost_usd)
+    ON public.agent_daily_usage TO aqlyra_quota_owner;
+GRANT INSERT (id,user_id,usage_date,request_count,input_tokens,output_tokens,cost_usd,updated_at)
+    ON public.agent_daily_usage TO aqlyra_quota_owner;
+GRANT UPDATE (request_count,input_tokens,output_tokens,cost_usd,updated_at)
+    ON public.agent_daily_usage TO aqlyra_quota_owner;
+CREATE POLICY aqlyra_quota_record ON public.agent_daily_usage FOR ALL TO aqlyra_quota_owner
+    USING (session_user = 'aqlyra_quota_login'::name)
+    WITH CHECK (session_user = 'aqlyra_quota_login'::name);
+CREATE FUNCTION aqlyra_quota.record_usage(
+    event_id uuid, owner_id uuid, day date, in_tokens integer, out_tokens integer, cost numeric
+) RETURNS boolean
+LANGUAGE plpgsql VOLATILE SECURITY DEFINER
+SET search_path = pg_catalog, pg_temp
+AS $quota$
+DECLARE
+    today date := (statement_timestamp() AT TIME ZONE 'UTC')::date;
+    previous aqlyra_quota.usage_events;
+BEGIN
+    IF session_user <> 'aqlyra_quota_login' OR event_id IS NULL OR owner_id IS NULL
+        OR day IS NULL OR day NOT BETWEEN today-1 AND today
+        OR in_tokens IS NULL OR in_tokens NOT BETWEEN 0 AND 1000000
+        OR out_tokens IS NULL OR out_tokens NOT BETWEEN 0 AND 1000000
+        OR cost IS NULL OR cost NOT BETWEEN 0 AND 10000 OR cost <> round(cost,8)
+    THEN RAISE EXCEPTION 'Invalid usage event' USING ERRCODE='22023'; END IF;
+    INSERT INTO aqlyra_quota.usage_events(run_id,user_id,usage_date,input_tokens,output_tokens,cost_usd)
+    VALUES(event_id,owner_id::text,day,in_tokens,out_tokens,cost)
+    ON CONFLICT (run_id) DO NOTHING;
+    IF NOT FOUND THEN
+        SELECT * INTO STRICT previous FROM aqlyra_quota.usage_events WHERE run_id=event_id;
+        IF previous.user_id <> owner_id::text OR previous.usage_date <> day
+            OR previous.input_tokens <> in_tokens OR previous.output_tokens <> out_tokens
+            OR previous.cost_usd <> cost
+        THEN RAISE EXCEPTION 'Conflicting usage event' USING ERRCODE='22023'; END IF;
+        RETURN false;
+    END IF;
+    INSERT INTO public.agent_daily_usage(id,user_id,usage_date,request_count,input_tokens,output_tokens,cost_usd,updated_at)
+    VALUES(event_id::text,owner_id::text,day,1,in_tokens,out_tokens,cost,clock_timestamp() AT TIME ZONE 'UTC')
+    ON CONFLICT ON CONSTRAINT uq_agent_daily_usage_user_date DO UPDATE SET
+        request_count=agent_daily_usage.request_count+1,
+        input_tokens=agent_daily_usage.input_tokens+excluded.input_tokens,
+        output_tokens=agent_daily_usage.output_tokens+excluded.output_tokens,
+        cost_usd=agent_daily_usage.cost_usd+excluded.cost_usd,
+        updated_at=excluded.updated_at;
+    RETURN true;
+END;
+$quota$;
+ALTER FUNCTION aqlyra_quota.record_usage(uuid,uuid,date,integer,integer,numeric) OWNER TO aqlyra_quota_owner;
+REVOKE ALL ON FUNCTION aqlyra_quota.record_usage(uuid,uuid,date,integer,integer,numeric) FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION aqlyra_quota.record_usage(uuid,uuid,date,integer,integer,numeric) TO aqlyra_quota_runtime;

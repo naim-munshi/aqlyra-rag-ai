@@ -14,13 +14,15 @@ from math import floor
 from typing import Any
 
 from redis.exceptions import RedisError
-from sqlalchemy import select
+from sqlalchemy import select, text
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.orm import Session
 
 from app.config.settings import settings
 from app.core.datetime_utils import utc_now_naive
 from app.core.rate_limit import get_rate_limit_redis
+from app.database import connection as connection_module
+from app.database.connection import require_bound_tenant
 from app.llms import create_configured_llm_provider
 from app.llms.groq_provider import GroqLLMProvider
 from app.llms.request_deadline import AgentRunDeadlineExceeded, research_attempt_deadline
@@ -310,8 +312,27 @@ def _settle_daily_budget(key: str, ttl: int, delta: Decimal) -> None:
 def _record_daily_usage(
     db: Session, *, user_id: str, usage_date: str,
     input_tokens: int, output_tokens: int, cost: Decimal,
+    run_id: str | None = None,
 ) -> None:
     from datetime import date
+
+    if settings.TENANT_RLS_SIGNED_ASSERTIONS:
+        require_bound_tenant(db, user_id)
+        if not run_id:
+            raise AgentBudgetUnavailable("A durable usage event identity is required.")
+        # Separate trusted credential. No user-supplied HTTP meter values.
+        # An idempotent retry may not release a Redis reservation twice.
+        with connection_module._quota_session_factory()() as quota:
+            quota.info[connection_module._QUOTA_INFO_KEY] = True
+            inserted = quota.execute(text(
+                "SELECT aqlyra_quota.record_usage(CAST(:run_id AS uuid),CAST(:owner AS uuid),"
+                "CAST(:day AS date),:input_tokens,:output_tokens,CAST(:cost AS numeric))"
+            ), {"run_id":run_id,"owner":user_id,"day":usage_date,
+                "input_tokens":input_tokens,"output_tokens":output_tokens,"cost":cost}).scalar_one()
+            quota.commit()
+        if inserted is not True:
+            raise AgentBudgetUnavailable("Usage event already settled.")
+        return
 
     now = utc_now_naive()
     statement = pg_insert(AgentDailyUsage).values(
@@ -357,6 +378,23 @@ def run_research_agent(
 ) -> AgentExecutionResult:
     if not settings.AGENT_HARNESS_ENABLED:
         raise AgentBudgetUnavailable("The research agent is not enabled.")
+    require_bound_tenant(db, user_id)
+    if settings.TENANT_RLS_SIGNED_ASSERTIONS:
+        if not settings.TENANT_RLS_QUOTA_DATABASE_URL.get_secret_value():
+            raise AgentBudgetUnavailable("Dedicated quota service unavailable.")
+        # Fail closed before provider calls if the configured quota identity
+        # cannot connect or execute the approved interface.
+        try:
+            with connection_module._quota_session_factory()() as quota:
+                quota.info[connection_module._QUOTA_INFO_KEY] = True
+                if quota.execute(text(
+                    "SELECT has_function_privilege(current_user,"
+                    "'aqlyra_quota.record_usage(uuid,uuid,date,integer,integer,numeric)',"
+                    "'EXECUTE')"
+                )).scalar_one() is not True:
+                    raise AgentBudgetUnavailable("Dedicated quota service unavailable.")
+        except Exception as exc:
+            raise AgentBudgetUnavailable("Dedicated quota service unavailable.") from exc
     safe_question = validate_agent_input(question)
     input_rate, output_rate = _pricing()
     reserve = _maximum_reservation(input_rate, output_rate)
@@ -581,6 +619,7 @@ def run_research_agent(
         _record_daily_usage(
             db, user_id=user_id, usage_date=usage_date,
             input_tokens=input_tokens, output_tokens=output_tokens, cost=actual_cost,
+            run_id=run_id,
         )
         db.commit()
         # Never credit unused budget before the usage record is durable.

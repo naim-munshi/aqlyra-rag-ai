@@ -102,7 +102,10 @@ def test_signed_tenant_assertion_denies_forgery_and_role_escape():
             assert catalog["isolated_queue_policy_candidates"] == 1
             assert catalog["isolated_queue_function_candidates"] == 2
             assert len(catalog["queue_function_fingerprints"]) == 2
-            assert len(catalog["policy_fingerprints"]) == 36
+            assert catalog["isolated_quota_policy_candidates"] == 1
+            assert catalog["isolated_quota_function_candidates"] == 1
+            assert len(catalog["quota_function_fingerprints"]) == 1
+            assert len(catalog["policy_fingerprints"]) == 37
             assert catalog["verifier_definition_sha256"]
             assert catalog["reviewed_definition_match_proven"] is False
             assert catalog["production_approved"] is False
@@ -252,15 +255,16 @@ def test_signed_runtime_real_login_pool_reuse_and_concurrency(monkeypatch):
         "aqlyra_google_login": "aqlyra_google_runtime",
         "aqlyra_admin_login": "aqlyra_admin_runtime",
         "aqlyra_worker_login": "aqlyra_worker_runtime",
+        "aqlyra_quota_login": "aqlyra_quota_runtime",
         "aqlyra_migration_login": "aqlyra_migration_owner",
     }
     roles = ("aqlyra_api_login", *service_roles, "aqlyra_tenant_runtime",
-             "aqlyra_identity_verifier", "aqlyra_metrics_owner", "aqlyra_queue_owner", *service_roles.values())
+             "aqlyra_identity_verifier", "aqlyra_metrics_owner", "aqlyra_queue_owner", "aqlyra_quota_owner", *service_roles.values())
     one, two = str(uuid4()), str(uuid4())
     key = secrets.token_bytes(32)
     password = secrets.token_hex(32)
     quoted = test_engine.dialect.identifier_preparer.quote(dbname)
-    owner_engine = tenant_engine = auth_engine = recovery_engine = enrollment_engine = google_engine = admin_engine = worker_engine = None
+    owner_engine = tenant_engine = auth_engine = recovery_engine = enrollment_engine = google_engine = admin_engine = worker_engine = quota_engine = None
     created = installed = False
     try:
         with test_engine.connect().execution_options(isolation_level="AUTOCOMMIT") as admin:
@@ -876,6 +880,71 @@ def test_signed_runtime_real_login_pool_reuse_and_concurrency(monkeypatch):
             raw.execute(text("UPDATE public.documents SET status='ready',file_extension='txt',storage_path='synthetic/path' "
                              "WHERE id IN (:a,:b)"),{"a":one+"-doc-1","b":two+"-doc-1"})
 
+        # Real quota service: positive, idempotent, atomic usage events.
+        from decimal import Decimal
+        from datetime import datetime, timezone
+        from app.services.agent_harness_service import _record_daily_usage, AgentBudgetUnavailable
+        quota_url = url.set(database=dbname,username="aqlyra_quota_login",
+                            password=service_passwords["aqlyra_quota_login"])
+        quota_engine = create_engine(quota_url,pool_size=2,max_overflow=0,hide_parameters=True)
+        monkeypatch.setattr(settings,"TENANT_RLS_QUOTA_DATABASE_URL",
+                            SecretStr(quota_url.render_as_string(hide_password=False)))
+        monkeypatch.setattr(connection_module,"_quota_session_factory",
+                            lambda: sessionmaker(bind=quota_engine,autoflush=False))
+        day = datetime.now(timezone.utc).date()
+        event = str(uuid4())
+        event_sql = text("SELECT aqlyra_quota.record_usage(CAST(:run AS uuid),CAST(:owner AS uuid),"
+                         "CAST(:day AS date),:in_tokens,:out_tokens,CAST(:cost AS numeric))")
+        values={"run":event,"owner":one,"day":day,"in_tokens":10,"out_tokens":5,"cost":Decimal("0.00001000")}
+        def submit_usage(_):
+            with quota_engine.begin() as quota:
+                quota.exec_driver_sql("SET LOCAL ROLE aqlyra_quota_runtime")
+                return quota.execute(event_sql,values).scalar_one()
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            assert sorted(pool.map(submit_usage,range(2)))==[False,True]
+        with quota_engine.connect() as quota:
+            quota.exec_driver_sql("SET LOCAL ROLE aqlyra_quota_runtime")
+            for bad in ({**values,"owner":two},
+                        {**values,"run":str(uuid4()),"cost":Decimal("-1")},
+                        {**values,"run":str(uuid4()),"in_tokens":-1},
+                        {**values,"run":str(uuid4()),"day":day+timedelta(days=1)}):
+                with pytest.raises(DBAPIError) as error:
+                    with quota.begin_nested():
+                        quota.execute(event_sql,bad)
+                assert error.value.orig.sqlstate=="22023"
+            for forbidden in ("SELECT * FROM public.agent_daily_usage",
+                              "DELETE FROM aqlyra_quota.usage_events",
+                              "UPDATE public.agent_daily_usage SET cost_usd=0",
+                              "SELECT content FROM public.document_chunks",
+                              "SET ROLE aqlyra_quota_owner"):
+                with pytest.raises(DBAPIError) as error:
+                    with quota.begin_nested():
+                        quota.exec_driver_sql(forbidden)
+                assert error.value.orig.sqlstate=="42501"
+            quota.rollback()
+        second_event = str(uuid4())
+        with Session(tenant_engine) as db:
+            bind_authenticated_tenant(db,two)
+            with pytest.raises(PermissionError):
+                _record_daily_usage(db,user_id=one,usage_date=day.isoformat(),
+                                    input_tokens=10,output_tokens=5,cost=Decimal("0.01"),run_id=second_event)
+            _record_daily_usage(db,user_id=two,usage_date=day.isoformat(),
+                                input_tokens=10,output_tokens=5,cost=Decimal("0.01"),run_id=second_event)
+            with pytest.raises(AgentBudgetUnavailable,match="already settled"):
+                _record_daily_usage(db,user_id=two,usage_date=day.isoformat(),
+                                    input_tokens=10,output_tokens=5,cost=Decimal("0.01"),run_id=second_event)
+            usage=db.execute(text("SELECT user_id,request_count,cost_usd FROM public.agent_daily_usage")).all()
+            assert usage==[(two,1,Decimal("0.01"))]
+            for forbidden in (event_sql, text("UPDATE public.agent_daily_usage SET cost_usd=0")):
+                with pytest.raises(DBAPIError) as error:
+                    with db.begin_nested():
+                        db.execute(forbidden,values if forbidden is event_sql else {})
+                assert error.value.orig.sqlstate=="42501"
+        with owner_engine.connect() as raw:
+            usage=dict(raw.execute(text("SELECT user_id,request_count FROM public.agent_daily_usage")).all())
+            assert usage=={one:1,two:1}
+            assert raw.execute(text("SELECT count(*) FROM aqlyra_quota.usage_events")).scalar_one()==2
+
         # Paired warmed local queries on the same synthetic dataset. Baseline
         # is owner-filtered application SQL; restricted samples include the
         # real signed transaction hook. This is a diagnostic, not provider SLA.
@@ -967,6 +1036,7 @@ def test_signed_runtime_real_login_pool_reuse_and_concurrency(monkeypatch):
             assert after["policy_fingerprints"] == prior["policy_fingerprints"]
             assert after["metrics_function_fingerprints"] == prior["metrics_function_fingerprints"]
             assert after["queue_function_fingerprints"] == prior["queue_function_fingerprints"]
+            assert after["quota_function_fingerprints"] == prior["quota_function_fingerprints"]
             assert after["verifier_definition_sha256"] == prior["verifier_definition_sha256"]
             inspect(one)
             inspect(two)
@@ -980,6 +1050,8 @@ def test_signed_runtime_real_login_pool_reuse_and_concurrency(monkeypatch):
         print("RLS_REHEARSAL_EVIDENCE " + json.dumps(report,sort_keys=True),flush=True)
     finally:
         # Only the explicitly created, random disposable database is removed.
+        if quota_engine is not None:
+            quota_engine.dispose()
         if worker_engine is not None:
             worker_engine.dispose()
         if admin_engine is not None:
