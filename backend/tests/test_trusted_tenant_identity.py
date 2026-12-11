@@ -92,9 +92,10 @@ def test_signed_tenant_assertion_denies_forgery_and_role_escape():
             assert catalog["writable_metering_tables"] == 0
             assert catalog["isolated_auth_policy_candidates"] == 1, dict(catalog)
             assert catalog["isolated_recovery_policy_candidates"] == 1, dict(catalog)
-            assert catalog["forced_account_challenge_tables"] == 2
-            assert catalog["isolated_account_challenge_policies"] == 2
-            assert len(catalog["policy_fingerprints"]) == 22
+            assert catalog["isolated_enrollment_policy_candidates"] == 3, dict(catalog)
+            assert catalog["forced_account_challenge_tables"] == 3
+            assert catalog["isolated_account_challenge_policies"] == 3
+            assert len(catalog["policy_fingerprints"]) == 25
             assert catalog["verifier_definition_sha256"]
             assert catalog["reviewed_definition_match_proven"] is False
             assert catalog["production_approved"] is False
@@ -240,6 +241,7 @@ def test_signed_runtime_real_login_pool_reuse_and_concurrency(monkeypatch):
     service_roles = {
         "aqlyra_auth_login": "aqlyra_auth_runtime",
         "aqlyra_recovery_login": "aqlyra_recovery_runtime",
+        "aqlyra_enrollment_login": "aqlyra_enrollment_runtime",
         "aqlyra_admin_login": "aqlyra_admin_runtime",
         "aqlyra_worker_login": "aqlyra_worker_runtime",
         "aqlyra_migration_login": "aqlyra_migration_owner",
@@ -250,7 +252,7 @@ def test_signed_runtime_real_login_pool_reuse_and_concurrency(monkeypatch):
     key = secrets.token_bytes(32)
     password = secrets.token_hex(32)
     quoted = test_engine.dialect.identifier_preparer.quote(dbname)
-    owner_engine = tenant_engine = auth_engine = recovery_engine = None
+    owner_engine = tenant_engine = auth_engine = recovery_engine = enrollment_engine = None
     created = installed = False
     try:
         with test_engine.connect().execution_options(isolation_level="AUTOCOMMIT") as admin:
@@ -536,6 +538,16 @@ def test_signed_runtime_real_login_pool_reuse_and_concurrency(monkeypatch):
         reset_codes = {}
         monkeypatch.setattr(auth_api,"send_password_reset_email",
                             lambda recipient_email,code: reset_codes.update({recipient_email:code}))
+        enrollment_url = url.set(database=dbname, username="aqlyra_enrollment_login",
+                                 password=service_passwords["aqlyra_enrollment_login"])
+        enrollment_engine = create_engine(enrollment_url,pool_size=1,max_overflow=0,hide_parameters=True)
+        monkeypatch.setattr(settings,"TENANT_RLS_ENROLLMENT_DATABASE_URL",
+                            SecretStr(enrollment_url.render_as_string(hide_password=False)))
+        monkeypatch.setattr(connection_module,"_enrollment_session_factory",
+                            lambda: sessionmaker(bind=enrollment_engine,autoflush=False))
+        verification_codes = {}
+        monkeypatch.setattr(auth_api,"send_verification_email",
+                            lambda recipient_email,code: verification_codes.update({recipient_email:code}))
         test_app = FastAPI()
         test_app.include_router(document_router, prefix="/api/v1")
         test_app.include_router(auth_router, prefix="/api/v1")
@@ -593,6 +605,60 @@ def test_signed_runtime_real_login_pool_reuse_and_concurrency(monkeypatch):
             assert client.post("/api/v1/auth/login",json={"email":email,"password":synthetic_password}).status_code==401
             assert client.post("/api/v1/auth/login",json={"email":email,"password":new_password}).status_code==200
             assert client.post("/api/v1/auth/login",json={"email":other_email,"password":synthetic_password}).status_code==200
+            # Signup remains pending until mailbox OTP and password proof.
+            monkeypatch.setattr(settings,"EMAIL_VERIFICATION_REQUIRED",True)
+            signup_email="enroll-"+uuid4().hex+"@example.com"
+            signup_password=secrets.token_urlsafe(24)
+            signup={"email":signup_email,"username":"enroll_"+uuid4().hex[:12],"password":signup_password}
+            registered=client.post("/api/v1/auth/register",json=signup)
+            assert registered.status_code==201
+            assert registered.json()["email_verified_at"] is None
+            assert signup_email in verification_codes
+            assert client.post("/api/v1/auth/login",json={"email":signup_email,"password":signup_password}).status_code==403
+            payload={"verification_token":registered.json()["verification_token"],
+                     "code":verification_codes[signup_email],"password":signup_password}
+            wrong_proof={**payload,"password":"incorrect-synthetic-password"}
+            assert client.post("/api/v1/auth/verify-email",json=wrong_proof).status_code==400
+            verified=client.post("/api/v1/auth/verify-email",json=payload)
+            assert verified.status_code==200
+            assert verified.json()["user"]["email_verified_at"] is not None
+            assert client.post("/api/v1/auth/verify-email",json=payload).status_code==400
+            enrolled_headers={"Authorization":"Bearer "+verified.json()["access_token"]}
+            empty=client.get("/api/v1/documents",headers=enrolled_headers)
+            assert empty.status_code==200 and empty.json()["total"]==0
+            assert client.post("/api/v1/auth/refresh",json={
+                "refresh_token":verified.json()["refresh_token"]}).status_code==200
+            # Mail delivery failure leaves only a recoverable, unverified account.
+            failure_email="pending-"+uuid4().hex+"@example.com"
+            failure_signup={"email":failure_email,"username":"pending_"+uuid4().hex[:12],"password":signup_password}
+            def fail_mail(**kwargs):
+                raise auth_api.EmailDeliveryError("synthetic")
+            monkeypatch.setattr(auth_api,"send_verification_email",fail_mail)
+            assert client.post("/api/v1/auth/register",json=failure_signup).status_code==503
+            monkeypatch.setattr(auth_api,"send_verification_email",
+                                lambda recipient_email,code: verification_codes.update({recipient_email:code}))
+            resend=client.post("/api/v1/auth/resend-verification",json={"email":failure_email})
+            assert resend.status_code==200 and resend.json()["verification_token"]
+            claimed=client.post("/api/v1/auth/claim-pending-email",json={
+                "verification_token":resend.json()["verification_token"],
+                "code":verification_codes[failure_email],"username":"claim_"+uuid4().hex[:12],
+                "new_password":secrets.token_urlsafe(24)})
+            assert claimed.status_code==200
+        with enrollment_engine.connect() as enrollment:
+            enrollment.exec_driver_sql("SET LOCAL ROLE aqlyra_enrollment_runtime")
+            # Existing verified accounts are outside UPDATE policy, including
+            # attempted password/epoch changes; no user deletion or token table reads.
+            assert enrollment.execute(text(
+                "UPDATE public.users SET auth_epoch=auth_epoch+1 WHERE id=:id"
+            ),{"id":one}).rowcount==0
+            for forbidden in ("DELETE FROM public.users","SELECT id FROM public.documents",
+                              "SELECT session_id FROM public.refresh_sessions",
+                              "SELECT user_id FROM public.password_reset_codes"):
+                with pytest.raises(DBAPIError) as error:
+                    with enrollment.begin_nested():
+                        enrollment.exec_driver_sql(forbidden)
+                assert error.value.orig.sqlstate=="42501"
+            enrollment.rollback()
         with recovery_engine.connect() as recovery:
             recovery.exec_driver_sql("SET LOCAL ROLE aqlyra_recovery_runtime")
             for table in ("public.documents","public.refresh_sessions","public.email_verification_codes"):
@@ -728,6 +794,8 @@ def test_signed_runtime_real_login_pool_reuse_and_concurrency(monkeypatch):
         print("RLS_REHEARSAL_EVIDENCE " + json.dumps(report,sort_keys=True),flush=True)
     finally:
         # Only the explicitly created, random disposable database is removed.
+        if enrollment_engine is not None:
+            enrollment_engine.dispose()
         if recovery_engine is not None:
             recovery_engine.dispose()
         if auth_engine is not None:

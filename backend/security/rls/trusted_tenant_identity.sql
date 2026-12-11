@@ -52,6 +52,35 @@ CREATE POLICY aqlyra_auth_refresh ON public.refresh_sessions FOR ALL TO aqlyra_a
     WITH CHECK (session_user = 'aqlyra_auth_login'::name);
 ALTER TABLE public.refresh_sessions ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.refresh_sessions FORCE ROW LEVEL SECURITY;
+-- Separate enrollment credential. Verified accounts are immutable to this
+-- role; it cannot DELETE a user or access refresh/recovery/document data.
+CREATE ROLE aqlyra_enrollment_runtime NOLOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS;
+CREATE ROLE aqlyra_enrollment_login LOGIN NOINHERIT NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS;
+GRANT aqlyra_enrollment_runtime TO aqlyra_enrollment_login WITH INHERIT FALSE, SET TRUE;
+GRANT USAGE ON SCHEMA public TO aqlyra_enrollment_runtime;
+-- Existing ORM account lookup/password proof needs the full user projection.
+-- A separate read-restricted credential interface is a future hardening gate.
+GRANT SELECT ON public.users TO aqlyra_enrollment_runtime;
+GRANT INSERT (id,email,username,hashed_password,email_verified_at,google_subject,auth_epoch,is_active,created_at,updated_at)
+    ON public.users TO aqlyra_enrollment_runtime;
+GRANT UPDATE (username,hashed_password,email_verified_at,auth_epoch,updated_at)
+    ON public.users TO aqlyra_enrollment_runtime;
+CREATE POLICY aqlyra_enrollment_read ON public.users FOR SELECT TO aqlyra_enrollment_runtime
+    USING (session_user = 'aqlyra_enrollment_login'::name);
+CREATE POLICY aqlyra_enrollment_insert ON public.users FOR INSERT TO aqlyra_enrollment_runtime
+    WITH CHECK (session_user = 'aqlyra_enrollment_login'::name AND email_verified_at IS NULL
+                AND google_subject IS NULL AND is_active AND auth_epoch=0);
+CREATE POLICY aqlyra_enrollment_update ON public.users FOR UPDATE TO aqlyra_enrollment_runtime
+    USING (session_user = 'aqlyra_enrollment_login'::name AND email_verified_at IS NULL
+           AND google_subject IS NULL AND is_active)
+    WITH CHECK (session_user = 'aqlyra_enrollment_login'::name AND google_subject IS NULL AND is_active);
+GRANT SELECT, INSERT, DELETE ON public.email_verification_codes TO aqlyra_enrollment_runtime;
+GRANT UPDATE (failed_attempts,consumed_at) ON public.email_verification_codes TO aqlyra_enrollment_runtime;
+CREATE POLICY aqlyra_enrollment_challenges ON public.email_verification_codes FOR ALL TO aqlyra_enrollment_runtime
+    USING (session_user = 'aqlyra_enrollment_login'::name)
+    WITH CHECK (session_user = 'aqlyra_enrollment_login'::name);
+ALTER TABLE public.email_verification_codes ENABLE ROW LEVEL SECURITY;
+ALTER TABLE public.email_verification_codes FORCE ROW LEVEL SECURITY;
 -- Auth secrets and security-state writes are not available to the tenant role.
 REVOKE SELECT, UPDATE ON public.users FROM aqlyra_tenant_runtime;
 GRANT SELECT (id, email, username, email_verified_at, auth_epoch, is_active, created_at, updated_at) ON public.users TO aqlyra_tenant_runtime;

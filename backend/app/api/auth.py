@@ -25,7 +25,7 @@ from app.core.rate_limit import (
     limit_verify_request,
 )
 from app.config.settings import settings
-from app.database.connection import get_auth_db, get_db, get_recovery_db
+from app.database.connection import get_auth_db, get_db, get_recovery_db, get_enrollment_db
 from app.schemas.auth import (
     EmailVerificationRequest,
     EmailVerificationResendRequest,
@@ -117,7 +117,7 @@ def _issued_session(db: Session, user: User) -> TokenResponse:
 )
 def register_user(
     user_data: UserCreate,
-    db: Session = Depends(get_db),
+    db: Session = Depends(get_enrollment_db),
 ) -> RegistrationResponse:
     try:
         user = create_user(
@@ -156,9 +156,14 @@ def register_user(
                     db,
                     challenge_id=issued_code.challenge_id,
                 )
-                cleaned_up = discard_new_registration_after_email_failure(
-                    db, user_id=str(user.id)
-                )
+                # The restricted enrollment role must never DELETE users:
+                # cascading deletes could affect private tenant data. Keep an
+                # unverified row recoverable via the existing mailbox proof flow.
+                cleaned_up = False
+                if not settings.TENANT_RLS_SIGNED_ASSERTIONS:
+                    cleaned_up = discard_new_registration_after_email_failure(
+                        db, user_id=str(user.id)
+                    )
                 raise HTTPException(
                     status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
                     detail=(
@@ -264,7 +269,8 @@ def login_user(
 )
 def verify_email(
     request_data: EmailVerificationRequest,
-    db: Session = Depends(get_db),
+    db: Session = Depends(get_enrollment_db),
+    auth_db: Session = Depends(get_auth_db),
 ) -> TokenResponse:
     try:
         user_id, challenge_id = (
@@ -294,7 +300,7 @@ def verify_email(
             detail="User account is inactive",
         )
 
-    return _issued_session(db, user)
+    return _issued_session(auth_db, user)
 
 
 @router.post(
@@ -304,7 +310,8 @@ def verify_email(
 )
 def claim_pending_email(
     request_data: PendingEmailClaimRequest,
-    db: Session = Depends(get_db),
+    db: Session = Depends(get_enrollment_db),
+    auth_db: Session = Depends(get_auth_db),
 ) -> TokenResponse:
     """The mailbox holder replaces untrusted pending credentials after OTP proof."""
     try:
@@ -324,7 +331,7 @@ def claim_pending_email(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail=str(exc),
         ) from exc
-    return _issued_session(db, user)
+    return _issued_session(auth_db, user)
 
 
 @router.post(
@@ -337,7 +344,7 @@ def claim_pending_email(
 )
 def resend_verification(
     request_data: EmailVerificationResendRequest,
-    db: Session = Depends(get_db),
+    db: Session = Depends(get_enrollment_db),
 ) -> VerificationDispatchResponse:
     generic_message = (
         "If the account is awaiting verification, "
