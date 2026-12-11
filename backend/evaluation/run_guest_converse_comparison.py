@@ -61,7 +61,9 @@ def main() -> None:
                     instructions=variants[version],
                     input_text=json.dumps(question.model_dump(), ensure_ascii=False),
                 )
-                responses[slot] = {"answer": generation.text.strip()}
+                responses[slot] = {"answer": generation.text.strip(), "is_complete": generation.is_complete}
+                if generation.is_complete is False:
+                    responses[slot]["provider_error_type"] = "ExplicitlyIncompleteResponse"
             except LLMError as exc:
                 responses[slot] = {"provider_error_type": type(exc).__name__}
         review.append({**case, "responses": responses})

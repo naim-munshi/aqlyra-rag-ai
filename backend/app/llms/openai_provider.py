@@ -32,6 +32,13 @@ def _read_value(
     )
 
 
+def _response_completed(response: Any) -> bool | None:
+    status = _read_value(response, "status")
+    if not isinstance(status, str) or not status:
+        return None
+    return status == "completed"
+
+
 def _optional_integer(
     value: Any,
 ) -> int | None:
@@ -432,6 +439,7 @@ class OpenAILLMProvider:
 
         generation = LLMGeneration(
             text=text,
+            is_complete=_response_completed(final_response),
             provider_name=(
                 self.info.provider_name
             ),
@@ -548,6 +556,7 @@ class OpenAILLMProvider:
 
         return LLMGeneration(
             text=text,
+            is_complete=_response_completed(response),
             provider_name=(
                 self.info.provider_name
             ),

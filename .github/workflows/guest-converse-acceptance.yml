@@ -32,6 +32,7 @@ jobs:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
         with:
           persist-credentials: false
+          ref: ${{ github.event_name == 'pull_request' && github.sha || '39ffc4d1566a9cd72e25e51a0ed19356e44e5ea2' }} # PR dry-run tests proposed merge; manual acceptance stays pinned
       - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1
         with:
           python-version: '3.13'
@@ -40,7 +41,7 @@ jobs:
           python -m pip check
           python evaluation/run_guest_converse_comparison.py
   real-model:
-    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/fix/public-converse-response-voice' && inputs.free_tier_confirmed
+    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && inputs.free_tier_confirmed
     needs: dry-run
     environment: guest-converse-isolated
     runs-on: ubuntu-latest
@@ -57,6 +58,7 @@ jobs:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
         with:
           persist-credentials: false
+          ref: 39ffc4d1566a9cd72e25e51a0ed19356e44e5ea2 # immutable #289 acceptance candidate
       - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1
         with:
           python-version: '3.13'
@@ -84,3 +86,14 @@ jobs:
           path: ${{ runner.temp }}/guest-review/unblind.json
           retention-days: 7
           if-no-files-found: error
+      - name: Fail if any provider response is missing or unsuccessful
+        run: |
+          python - <<'PY'
+          import json, os
+          from pathlib import Path
+          rows = json.loads((Path(os.environ["RUNNER_TEMP"]) / "guest-review/review.json").read_text())
+          assert len(rows) == 8 and len({r["id"] for r in rows}) == 8, "Expected eight distinct pairs"
+          assert all(set(r["responses"]) == {"A", "B"} for r in rows), "Missing comparison slots"
+          assert all(isinstance(v.get("answer"), str) and v["answer"].strip() and "provider_error_type" not in v for r in rows for v in r["responses"].values()), "Provider response missing or failed; inspect blinded artifact"
+          print("16 nonempty provider responses collected; human quality review still required")
+          PY
