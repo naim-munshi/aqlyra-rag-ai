@@ -474,13 +474,40 @@ def test_signed_runtime_real_login_pool_reuse_and_concurrency(monkeypatch):
                     session.commit()
                 return pid, assertion
 
-        # Detect real membership drift before a single tenant query is allowed.
+        # Detect real direct and transitive membership drift before a single
+        # tenant query is allowed. Even non-SET/non-INHERIT edges count as
+        # MEMBER; do not narrow the security check to effective privileges.
+        graph_sql = text(
+            "WITH RECURSIVE reach(oid) AS (SELECT oid FROM pg_roles WHERE rolname=session_user "
+            "UNION SELECT m.roleid FROM pg_auth_members m JOIN reach r ON r.oid=m.member) "
+            "SELECT (SELECT array_agg(oid ORDER BY oid) FROM reach) = "
+            "(SELECT array_agg(oid ORDER BY oid) FROM pg_roles "
+            "WHERE pg_has_role(session_user,oid,'MEMBER'))"
+        )
+        with tenant_engine.connect() as raw:
+            assert raw.execute(graph_sql).scalar_one() is True
+        with owner_engine.begin() as raw:
+            raw.exec_driver_sql(
+                "GRANT pg_read_all_data TO aqlyra_tenant_runtime WITH INHERIT FALSE, SET FALSE"
+            )
+        try:
+            with tenant_engine.connect() as raw:
+                assert raw.execute(graph_sql).scalar_one() is True
+                assert raw.execute(text(
+                    "SELECT pg_has_role(session_user,'pg_read_all_data','MEMBER')"
+                )).scalar_one() is True
+            with pytest.raises(RuntimeError,match="isolated API login"):
+                inspect(one)
+        finally:
+            with owner_engine.begin() as raw:
+                raw.exec_driver_sql("REVOKE pg_read_all_data FROM aqlyra_tenant_runtime")
         with owner_engine.begin() as raw:
             raw.exec_driver_sql("GRANT pg_read_all_data TO aqlyra_api_login")
         try:
             with pytest.raises(RuntimeError, match="isolated API login"):
                 inspect(one)
             with tenant_engine.connect() as raw:
+                assert raw.execute(graph_sql).scalar_one() is True
                 drift = raw.execute(text((RLS / "tenant_isolation_catalog_audit.sql").read_text())).mappings().one()
                 assert drift["unexpected_reachable_roles"] > 0
                 assert drift["trusted_catalog_shape_met"] is False

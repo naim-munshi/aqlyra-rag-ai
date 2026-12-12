@@ -313,9 +313,16 @@ def _install_scoped_tenant_role(
         # signing coordinates in the same round trip, without caching a role
         # decision or a signed assertion across pooled transactions.
         safe_login, xid, pid, epoch, installed_role = connection.execute(text(
-            "WITH reachable AS MATERIALIZED (SELECT oid,rolname,rolsuper,rolbypassrls,"
-            "rolcreaterole,rolcreatedb,rolreplication FROM pg_roles "
-            "WHERE pg_has_role(session_user,oid,'MEMBER')) "
+            # MEMBER includes all direct and indirect memberships, even
+            # edges without INHERIT or SET. Follow all edges, not just usable
+            # ones. UNION deduplicates convergent paths and terminates cycles.
+            "WITH RECURSIVE reachable_ids(oid) AS ("
+            "SELECT oid FROM pg_roles WHERE rolname=session_user "
+            "UNION SELECT m.roleid FROM pg_auth_members m "
+            "JOIN reachable_ids r ON r.oid=m.member), "
+            "reachable AS MATERIALIZED (SELECT p.oid,p.rolname,p.rolsuper,p.rolbypassrls,"
+            "p.rolcreaterole,p.rolcreatedb,p.rolreplication FROM pg_roles p "
+            "JOIN reachable_ids r ON r.oid=p.oid) "
             ", checked AS MATERIALIZED (SELECT session_user = 'aqlyra_api_login' AND current_user = session_user "
             "AND EXISTS (SELECT 1 FROM pg_roles WHERE rolname=session_user AND rolcanlogin AND NOT rolinherit) "
             "AND NOT EXISTS (SELECT 1 FROM reachable r WHERE "
