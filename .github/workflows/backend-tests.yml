@@ -335,6 +335,8 @@ jobs:
 
       - name: Run staged RLS acceptance in a dedicated pytest process (PG16)
         working-directory: backend
+        env:
+          AQ_RLS_CI_POSTGRES_CONTAINER: ${{ job.services.postgres.id }}
         run: |
           # Run transactional role/policy DDL before the full app suite, which
           # can start asynchronous indexing workers on the same test database.
@@ -498,6 +500,7 @@ jobs:
       - name: Assert disposable PostgreSQL 18 and execute staged policy tests
         working-directory: backend
         env:
+          AQ_RLS_CI_POSTGRES_CONTAINER: ${{ job.services.postgres.id }}
           PGPASSWORD: postgres
         run: |
           set -Eeuo pipefail

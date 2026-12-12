@@ -1057,6 +1057,137 @@ def test_signed_runtime_real_login_pool_reuse_and_concurrency(monkeypatch):
         finally:
             migration_engine.dispose()
         print("RLS_REHEARSAL_EVIDENCE " + json.dumps(report,sort_keys=True),flush=True)
+
+        # Actual logical restore into a second new database. Use the client
+        # inside this job's service container so its major matches PG16/18.
+        # Preserve ownership and ACLs; the legacy backup script intentionally
+        # strips them and is NOT a signed-RLS recovery procedure.
+        import hashlib
+        import re
+        import subprocess
+        import tempfile
+        from app.services.user_service import authenticate_user
+
+        container_id = os.environ.get("AQ_RLS_CI_POSTGRES_CONTAINER", "")
+        assert re.fullmatch(r"[0-9a-f]{64}", container_id), "CI service container required"
+        assert re.fullmatch(r"aqlyra_rls_pool_[0-9a-f]{32}", dbname)
+        restore_name = "aqlyra_rls_restore_" + uuid4().hex
+        restore_quoted = test_engine.dialect.identifier_preparer.quote(restore_name)
+        restore_created = False
+        restored_owner = restored_tenant = restored_auth = restored_quota = None
+
+        def service_command(args, **kwargs):
+            # Do not include command output in failures: a dump/restore error
+            # may contain synthetic credential or document material.
+            result = subprocess.run(
+                ["docker", "exec", "-i", container_id, *args],
+                stderr=subprocess.DEVNULL, timeout=180, check=False, **kwargs,
+            )
+            assert result.returncode == 0, "disposable PostgreSQL utility failed"
+            return result
+
+        try:
+            # Prove the selected service sees the uniquely generated source,
+            # not some other PostgreSQL cluster on the runner.
+            identity = service_command([
+                "psql", "-XAt", "-v", "ON_ERROR_STOP=1", "-U", "postgres",
+                "-d", dbname, "-c", "SELECT count(*) FROM public.documents"
+            ], stdout=subprocess.PIPE).stdout.strip()
+            assert identity == b"40"
+            started_restore = perf_counter()
+            with tempfile.TemporaryDirectory(prefix="aqlyra-rls-restore-") as directory:
+                archive = Path(directory) / "database.dump"
+                # Private ephemeral directory; never upload this archive.
+                with archive.open("xb") as output:
+                    archive.chmod(0o600)
+                    service_command(["pg_dump", "-U", "postgres", "-d", dbname,
+                                     "--format=custom"], stdout=output)
+                archive_size = archive.stat().st_size
+                assert archive_size > 0
+                with archive.open("rb") as source:
+                    archive_digest = hashlib.file_digest(source, "sha256").hexdigest()
+                with test_engine.connect().execution_options(isolation_level="AUTOCOMMIT") as admin:
+                    admin.exec_driver_sql("CREATE DATABASE " + restore_quoted + " TEMPLATE template0")
+                    restore_created = True
+                with archive.open("rb") as source:
+                    service_command(["pg_restore", "-U", "postgres", "-d", restore_name,
+                                     "--exit-on-error", "--single-transaction"],
+                                    stdin=source, stdout=subprocess.DEVNULL)
+                with archive.open("rb") as source:
+                    assert hashlib.file_digest(source, "sha256").hexdigest() == archive_digest
+
+            restored_owner = create_engine(url.set(database=restore_name),hide_parameters=True)
+            restored_tenant = create_engine(
+                url.set(database=restore_name,username="aqlyra_api_login",password=password),
+                pool_size=1,max_overflow=0,hide_parameters=True)
+            restored_auth = create_engine(auth_url.set(database=restore_name),
+                                          pool_size=1,max_overflow=0,hide_parameters=True)
+            restored_quota = create_engine(quota_url.set(database=restore_name),
+                                           pool_size=1,max_overflow=0,hide_parameters=True)
+            with restored_tenant.connect() as raw:
+                restored = raw.execute(text(audit_sql)).mappings().one()
+                assert restored["trusted_catalog_shape_met"] is True
+                assert restored["production_approved"] is False
+                for field in (
+                    "policy_fingerprints","verifier_definition_sha256",
+                    "assertion_installer_sha256","metrics_function_fingerprints",
+                    "queue_function_fingerprints","quota_function_fingerprints",
+                    "same_document_parent_fk_validated","forced_private_tables",
+                    "forced_account_challenge_tables",
+                ):
+                    assert restored[field] == prior[field], field
+            with restored_owner.connect() as raw, owner_engine.connect() as source:
+                # Compare bounded synthetic row counts and actual data, not
+                # just pg_restore's exit code or a successful health check.
+                for statement in (
+                    "SELECT id,user_id,checksum_sha256,status FROM public.documents ORDER BY id",
+                    "SELECT id,document_id,content_hash FROM public.document_chunks ORDER BY id",
+                    "SELECT id,chunk_id,content_hash FROM public.embedding_records ORDER BY id",
+                    "SELECT user_id,usage_date,request_count,input_tokens,output_tokens,cost_usd FROM public.agent_daily_usage ORDER BY user_id,usage_date",
+                    "SELECT run_id,user_id,usage_date,input_tokens,output_tokens,cost_usd FROM aqlyra_quota.usage_events ORDER BY run_id",
+                    "SELECT id,auth_epoch,email_verified_at FROM public.users ORDER BY id",
+                    "SELECT session_id,generation,user_id,consumed_at,revoked_at FROM public.refresh_sessions ORDER BY session_id,generation",
+                ):
+                    assert raw.execute(text(statement)).all() == source.execute(text(statement)).all()
+            # Restored credentials, signing key and RLS must actually work
+            # together through real restricted logins.
+            with Session(restored_auth) as auth:
+                auth.info[connection_module._AUTH_INFO_KEY] = True
+                assert authenticate_user(db=auth,email=two+"@example.com",password=synthetic_password).id == two
+            for subject,other in ((one,two),(two,one)):
+                with Session(restored_tenant) as session:
+                    bind_authenticated_tenant(session,subject)
+                    assert session.execute(text("SELECT id FROM public.users")).scalars().all() == [subject]
+                    assert session.execute(text("SELECT count(*) FROM public.documents")).scalar_one() == 20
+                    assert session.execute(query,{"subject":subject}).scalar_one() == 500
+                    assert session.execute(query,{"subject":other}).scalar_one() == 0
+                    assert session.execute(text("SELECT count(*) FROM public.agent_daily_usage")).scalar_one() == 1
+                    with pytest.raises(DBAPIError) as error:
+                        with session.begin_nested():
+                            session.execute(text("SELECT hashed_password FROM public.users"))
+                    assert error.value.orig.sqlstate == "42501"
+            with restored_quota.begin() as quota:
+                quota.exec_driver_sql("SET LOCAL ROLE aqlyra_quota_runtime")
+                assert quota.execute(event_sql,values).scalar_one() is False
+            restore_seconds = round(perf_counter()-started_restore,3)
+            assert restore_seconds < 900
+            print("RLS_LOGICAL_RESTORE_EVIDENCE " + json.dumps({
+                "environment":"disposable_same_cluster_not_provider",
+                "server_major":prior["server_major"],
+                "archive_bytes":archive_size,"restore_seconds":restore_seconds,
+                "policy_and_function_fingerprints_match":True,
+                "synthetic_rows_match":True,"restricted_login_and_isolation_pass":True,
+                "quota_replay_denied":True,
+                "cluster_roles_reused_not_restored":True,
+                "offsite_backup_verified":False,"production_approved":False,
+            },sort_keys=True),flush=True)
+        finally:
+            for restored_engine in (restored_quota,restored_auth,restored_tenant,restored_owner):
+                if restored_engine is not None:
+                    restored_engine.dispose()
+            if restore_created:
+                with test_engine.connect().execution_options(isolation_level="AUTOCOMMIT") as admin:
+                    admin.exec_driver_sql("DROP DATABASE " + restore_quoted)
     finally:
         # Only the explicitly created, random disposable database is removed.
         if quota_engine is not None:
