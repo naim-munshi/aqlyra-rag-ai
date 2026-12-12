@@ -106,6 +106,8 @@ def test_signed_tenant_assertion_denies_forgery_and_role_escape():
             assert catalog["isolated_quota_function_candidates"] == 1
             assert len(catalog["quota_function_fingerprints"]) == 1
             assert len(catalog["policy_fingerprints"]) == 37
+            assert catalog["assertion_installer_candidates"] == 1
+            assert catalog["assertion_installer_sha256"]
             assert catalog["verifier_definition_sha256"]
             assert catalog["reviewed_definition_match_proven"] is False
             assert catalog["production_approved"] is False
@@ -155,8 +157,13 @@ def test_signed_tenant_assertion_denies_forgery_and_role_escape():
             ), {"id": two})
             assert visible() == []
             valid = assertion()
-            install(valid)
+            assert connection.execute(text("SELECT aqlyra_identity.install_assertion(:token)"),
+                                      {"token":valid}).scalar_one() == one
             assert visible() == [one]
+            assert connection.execute(text("SELECT aqlyra_identity.install_assertion(:token)"),
+                                      {"token":valid+".extra"}).scalar_one_or_none() is None
+            assert visible() == []
+            install(valid)
             # An existing prepared statement must resolve the identity on
             # each execution, not bake in the first verified tenant.
             connection.exec_driver_sql("PREPARE aqlyra_scope_read AS SELECT id FROM public.users ORDER BY id")
@@ -987,7 +994,7 @@ def test_signed_runtime_real_login_pool_reuse_and_concurrency(monkeypatch):
         }
         report["samples_per_arm"] = 30
         report["signed_policy_expression"] = "statement_initplan_candidate"
-        report["transaction_setup_sql_calls"] = 3
+        report["transaction_setup_sql_calls"] = 2
         # Keep original end-to-end comparison and >20% warning unchanged.
         report["performance_gate_met"] = not report["regression_over_20_pct"]
         report["synthetic_documents"] = 40
@@ -1008,6 +1015,7 @@ def test_signed_runtime_real_login_pool_reuse_and_concurrency(monkeypatch):
                 "server_major":prior["server_major"],
                 "policies":prior["policy_fingerprints"],
                 "verifier_sha256":prior["verifier_definition_sha256"],
+                "assertion_installer_sha256":prior["assertion_installer_sha256"],
                 "trusted_catalog_shape_met":prior["trusted_catalog_shape_met"],
                 "reviewed_definition_match_proven":False,
                 "production_approved":False,
@@ -1034,6 +1042,7 @@ def test_signed_runtime_real_login_pool_reuse_and_concurrency(monkeypatch):
             assert after["forced_private_tables"] == 20
             assert after["same_document_parent_fk_validated"] is True
             assert after["policy_fingerprints"] == prior["policy_fingerprints"]
+            assert after["assertion_installer_sha256"] == prior["assertion_installer_sha256"]
             assert after["metrics_function_fingerprints"] == prior["metrics_function_fingerprints"]
             assert after["queue_function_fingerprints"] == prior["queue_function_fingerprints"]
             assert after["quota_function_fingerprints"] == prior["quota_function_fingerprints"]

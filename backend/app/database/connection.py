@@ -312,20 +312,25 @@ def _install_scoped_tenant_role(
         # Keep the privilege check on every real transaction. Fetch its
         # signing coordinates in the same round trip, without caching a role
         # decision or a signed assertion across pooled transactions.
-        safe_login, xid, pid, epoch = connection.execute(text(
-            "SELECT session_user = 'aqlyra_api_login' AND current_user = session_user "
+        safe_login, xid, pid, epoch, installed_role = connection.execute(text(
+            "WITH reachable AS MATERIALIZED (SELECT oid,rolname,rolsuper,rolbypassrls,"
+            "rolcreaterole,rolcreatedb,rolreplication FROM pg_roles "
+            "WHERE pg_has_role(session_user,oid,'MEMBER')) "
+            ", checked AS MATERIALIZED (SELECT session_user = 'aqlyra_api_login' AND current_user = session_user "
             "AND EXISTS (SELECT 1 FROM pg_roles WHERE rolname=session_user AND rolcanlogin AND NOT rolinherit) "
-            "AND NOT EXISTS (SELECT 1 FROM pg_roles r WHERE pg_has_role(session_user,r.oid,'MEMBER') "
-            "AND (r.rolsuper OR r.rolbypassrls OR r.rolcreaterole OR r.rolcreatedb "
-            "OR r.rolreplication OR r.rolname NOT IN ('aqlyra_api_login','aqlyra_tenant_runtime'))) "
+            "AND NOT EXISTS (SELECT 1 FROM reachable r WHERE "
+            "r.rolsuper OR r.rolbypassrls OR r.rolcreaterole OR r.rolcreatedb "
+            "OR r.rolreplication OR r.rolname NOT IN ('aqlyra_api_login','aqlyra_tenant_runtime')) "
             "AND EXISTS (SELECT 1 FROM pg_roles WHERE rolname='aqlyra_tenant_runtime' "
             "AND NOT rolcanlogin AND pg_has_role(session_user,oid,'SET')) "
             "AND NOT EXISTS (SELECT 1 FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace "
-            "WHERE n.nspname='public' AND pg_has_role(session_user,c.relowner,'MEMBER')), "
-            "pg_current_xact_id()::text, pg_backend_pid(), "
-            "floor(extract(epoch FROM statement_timestamp()))::bigint"
+            "JOIN reachable r ON r.oid=c.relowner WHERE n.nspname='public') AS safe, "
+            "pg_current_xact_id()::text AS xid, pg_backend_pid() AS pid, "
+            "floor(extract(epoch FROM statement_timestamp()))::bigint AS epoch) "
+            "SELECT safe,xid,pid,epoch,CASE WHEN safe THEN "
+            "set_config('role','aqlyra_tenant_runtime',true) ELSE NULL END FROM checked"
         )).one()
-        if safe_login is not True:
+        if safe_login is not True or installed_role != _TENANT_ROLE:
             raise RuntimeError("Signed tenant RLS requires the isolated API login")
         key_hex = settings.TENANT_ASSERTION_KEY_HEX.get_secret_value()
         try:
@@ -338,14 +343,12 @@ def _install_scoped_tenant_role(
         assertion = sign_tenant_assertion(key=key, tenant_id=user_id,
                                          transaction_id=xid, backend_pid=pid,
                                          expires_at=epoch + 90)
-        # Both settings are transaction-local. Role assignment is checked by
-        # PostgreSQL itself; the verifier is evaluated in the following statement.
-        connection.execute(text(
-            "SELECT set_config('role','aqlyra_tenant_runtime',true), "
-            "set_config('aqlyra.tenant_assertion', :assertion, true)"
-        ), {"assertion": assertion})
-        # A missing/mismatched DB verifier is an error, not an unsigned fallback.
-        verified = connection.execute(text("SELECT aqlyra_identity.current_tenant()")).scalar_one_or_none()
+        # Role is switched only after the materialized privilege check.
+        # The invoker helper installs the local assertion and calls the existing
+        # verifier in a subsequent internal SQL statement, not the same expression.
+        verified = connection.execute(text(
+            "SELECT aqlyra_identity.install_assertion(:assertion)"
+        ), {"assertion": assertion}).scalar_one_or_none()
         if verified != user_id:
             raise RuntimeError("Database tenant assertion verification failed")
         return

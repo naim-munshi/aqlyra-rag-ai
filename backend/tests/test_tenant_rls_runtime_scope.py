@@ -142,8 +142,9 @@ class SignedConnection(FakeConnection):
         self.calls.append(("query", sql, parameters))
         if "session_user = 'aqlyra_api_login'" in sql:
             assert "pg_current_xact_id()" in sql and "pg_backend_pid()" in sql
-            return SimpleNamespace(one=lambda: (self.safe, "123", 456, 1800000000))
-        if "current_tenant()" in sql:
+            return SimpleNamespace(one=lambda: (self.safe, "123", 456, 1800000000,
+                                                "aqlyra_tenant_runtime" if self.safe else None))
+        if "current_tenant()" in sql or "install_assertion(" in sql:
             return SimpleNamespace(scalar_one_or_none=lambda: self.subject if self.verified else None)
         return None
 
@@ -154,18 +155,19 @@ def test_signed_hook_binds_real_transaction_and_never_sets_unsigned_guc(signed_m
     connection = SignedConnection(signed_mode)
     bind_authenticated_tenant(session, signed_mode)
     _install_scoped_tenant_role(session, None, connection)
-    installed = [c for c in connection.calls if c[0] == "query" and "set_config" in c[1]]
+    installed = [c for c in connection.calls if c[0] == "query" and "install_assertion" in c[1]]
     assert len(installed) == 1
-    assert len(connection.calls) == 3  # role+coordinates, role+assertion, verify
-    assert "aqlyra.tenant_assertion" in installed[0][1]
+    assert len(connection.calls) == 2  # checked role+coordinates, assertion+verify
+    assert "CASE WHEN safe THEN" in connection.calls[0][1]
+    assert "set_config('role','aqlyra_tenant_runtime',true)" in connection.calls[0][1]
+    assert "install_assertion(:assertion)" in installed[0][1]
     assert installed[0][2]["assertion"] == sign_tenant_assertion(
         key=bytes.fromhex("a1" * 32), tenant_id=signed_mode,
         transaction_id="123", backend_pid=456, expires_at=1800000090,
     )
-    assert "set_config('role','aqlyra_tenant_runtime',true)" in installed[0][1]
     assert not any("tenant_user_id" in str(c) for c in connection.calls)
     _install_scoped_tenant_role(session, SimpleNamespace(nested=True), connection)
-    assert len([c for c in connection.calls if c[0] == "query" and "set_config" in c[1]]) == 1
+    assert len([c for c in connection.calls if c[0] == "query" and "install_assertion" in c[1]]) == 1
 
 
 def test_signed_hook_denies_unscoped_admin_and_noncanonical(signed_mode):

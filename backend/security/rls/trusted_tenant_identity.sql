@@ -186,6 +186,24 @@ ALTER FUNCTION aqlyra_identity.current_tenant() OWNER TO aqlyra_identity_verifie
 REVOKE ALL ON FUNCTION aqlyra_identity.current_tenant() FROM PUBLIC;
 GRANT EXECUTE ON FUNCTION aqlyra_identity.current_tenant() TO aqlyra_tenant_runtime;
 
+-- No additional authority: invoker, no key access, no role switch, no
+-- persistent settings. VOLATILE ensures separate internal statement snapshots.
+CREATE FUNCTION aqlyra_identity.install_assertion(assertion text)
+RETURNS text
+LANGUAGE plpgsql VOLATILE SECURITY INVOKER
+SET search_path = pg_catalog, pg_temp
+AS $install$
+BEGIN
+    IF session_user <> 'aqlyra_api_login' OR current_user <> 'aqlyra_tenant_runtime'
+    THEN RETURN NULL; END IF;
+    PERFORM pg_catalog.set_config('aqlyra.tenant_assertion', assertion, true);
+    RETURN aqlyra_identity.current_tenant();
+END;
+$install$;
+ALTER FUNCTION aqlyra_identity.install_assertion(text) OWNER TO aqlyra_identity_verifier;
+REVOKE ALL ON FUNCTION aqlyra_identity.install_assertion(text) FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION aqlyra_identity.install_assertion(text) TO aqlyra_tenant_runtime;
+
 -- Aggregate-only admin interface. No login may assume the function owner.
 CREATE ROLE aqlyra_metrics_owner NOLOGIN NOINHERIT NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS;
 CREATE SCHEMA aqlyra_admin_metrics AUTHORIZATION aqlyra_metrics_owner;

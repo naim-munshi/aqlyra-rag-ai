@@ -46,6 +46,20 @@ WITH scoped(name) AS (VALUES
         session_user = current_user AS unswitched_login,
         (SELECT rolcanlogin FROM pg_roles WHERE rolname=session_user) AS login_capable,
         (SELECT count(*) FROM scoped) AS expected_private_tables,
+        (SELECT count(*) FROM pg_proc p JOIN pg_namespace n ON n.oid=p.pronamespace
+            JOIN pg_roles o ON o.oid=p.proowner
+            WHERE n.nspname='aqlyra_identity' AND p.proname='install_assertion'
+              AND oidvectortypes(p.proargtypes)='text' AND p.prorettype='text'::regtype
+              AND NOT p.prosecdef AND p.provolatile='v'
+              AND p.proconfig=ARRAY['search_path=pg_catalog, pg_temp']
+              AND o.rolname='aqlyra_identity_verifier' AND NOT o.rolcanlogin
+              AND NOT EXISTS (SELECT 1 FROM aclexplode(COALESCE(p.proacl,acldefault('f',p.proowner))) a
+                  WHERE a.grantee=0 AND a.privilege_type='EXECUTE'))
+            AS assertion_installer_candidates,
+        (SELECT encode(sha256(convert_to(pg_get_functiondef(p.oid),'UTF8')),'hex')
+            FROM pg_proc p JOIN pg_namespace n ON n.oid=p.pronamespace
+            WHERE n.nspname='aqlyra_identity' AND p.proname='install_assertion'
+              AND oidvectortypes(p.proargtypes)='text') AS assertion_installer_sha256,
         (SELECT count(*) FROM tables JOIN scoped USING(name) WHERE rls) AS rls_private_tables,
         (SELECT count(*) FROM tables JOIN scoped USING(name) WHERE forced) AS forced_private_tables,
         (SELECT count(*) FROM tables t WHERE NOT EXISTS
@@ -336,6 +350,7 @@ SELECT result.*,
      AND unexpected_reachable_roles=0 AND direct_login_public_data_grants=0
      AND unexpected_user_read_columns=0 AND unexpected_user_write_columns=0
      AND same_document_parent_fk_validated
+     AND assertion_installer_candidates=1 AND assertion_installer_sha256 IS NOT NULL
      AND isolated_auth_policy_candidates=1 AND isolated_recovery_policy_candidates=1
      AND isolated_enrollment_policy_candidates=3 AND isolated_google_policy_candidates=3
      AND isolated_metrics_policy_candidates=7 AND isolated_metrics_function_candidates=2
