@@ -29,6 +29,9 @@ def obs(case_id="case", language="en", **overrides):
         oracle_correct=True,
     )
     values.update(overrides)
+    values.setdefault('final_correct', values['draft_correct'])
+    values.setdefault('final_citations_supported', values['citations_supported'])
+    values.setdefault('refusal_correct', not values['answerable'] and not values['final_answered'])
     return PipelineObservation(**values)
 
 
@@ -46,7 +49,7 @@ def test_correct_answer_with_unsupported_citation_is_citation_failure():
 
 def test_unlabeled_citation_is_flagged_not_silently_trusted():
     diagnosis = diagnose(obs(citations_supported=None), k=5)
-    assert diagnosis.stage is FailureStage.SUCCESS
+    assert diagnosis.stage is FailureStage.UNRESOLVED
     assert diagnosis.citations_unlabeled is True
 
 
@@ -85,13 +88,13 @@ def test_failure_even_with_gold_evidence_is_generation_failure():
 
 
 def test_oracle_ok_but_pipeline_wrong_is_context_failure():
-    result = stage(draft_correct=False, oracle_correct=True)
+    result = stage(draft_correct=False, oracle_correct=True, packed_chunk_ids=('c2',))
     assert result is FailureStage.CONTEXT_FAILURE
 
 
-def test_oracle_not_run_falls_back_to_context_failure():
+def test_oracle_not_run_is_unresolved():
     result = stage(draft_correct=False, oracle_correct=None)
-    assert result is FailureStage.CONTEXT_FAILURE
+    assert result is FailureStage.UNRESOLVED
 
 
 def test_wrong_answer_accepted_by_verifier_is_marked_missed():
@@ -193,3 +196,28 @@ def test_validation_rejects_bad_inputs():
         summarize_decomposition((), k=5)
     with pytest.raises(ValueError, match="at least 1"):
         diagnose(obs(), k=0)
+
+
+def test_multipart_needs_all_groups_not_any_hit():
+    assert stage(gold_chunk_ids=frozenset({'c1','c3'}), draft_correct=False) is FailureStage.RETRIEVAL_MISS
+
+
+def test_alternative_evidence_within_group_is_allowed():
+    assert stage(gold_chunk_ids=frozenset({'c1','c3'}), required_evidence_groups=(frozenset({'c1','c3'}),), draft_correct=False, packed_chunk_ids=('c1',), oracle_correct=None) is FailureStage.UNRESOLVED
+
+
+def test_final_repair_is_scored_not_initial_draft():
+    assert stage(draft_correct=False, final_correct=True, final_citations_supported=True) is FailureStage.SUCCESS
+    assert stage(draft_correct=True, final_correct=False) is FailureStage.UNRESOLVED
+    assert stage(final_correct=None) is FailureStage.UNRESOLVED
+
+
+def test_unobserved_refusal_not_success():
+    assert stage(answerable=False, gold_chunk_ids=frozenset(), final_answered=False, draft_correct=None, refusal_correct=None) is FailureStage.UNRESOLVED
+
+
+def test_invalid_group_and_unretrieved_packed_ids_rejected():
+    with pytest.raises(ValueError, match="groups"):
+        obs(required_evidence_groups=(frozenset({'other'}),))
+    with pytest.raises(ValueError, match="Packed IDs"):
+        obs(packed_chunk_ids=('other',))

@@ -35,6 +35,7 @@ class FailureStage(str, Enum):
     VERIFIER_FALSE_REJECT = "verifier_false_reject"
     ANSWERED_UNANSWERABLE = "answered_unanswerable"
     PIPELINE_ERROR = "pipeline_error"
+    UNRESOLVED = "unresolved_attribution"
 
 
 _SUCCESS_STAGES = frozenset(
@@ -68,6 +69,11 @@ class PipelineObservation:
     verifier_accepted: bool | None = None
     oracle_correct: bool | None = None
     error: str | None = None
+    required_evidence_groups: tuple[frozenset[str], ...] = ()
+    packed_chunk_ids: tuple[str, ...] | None = None
+    final_correct: bool | None = None
+    final_citations_supported: bool | None = None
+    refusal_correct: bool | None = None
 
     def __post_init__(self) -> None:
         if not self.case_id.strip() or not self.language.strip():
@@ -81,6 +87,9 @@ class PipelineObservation:
             "citations_supported",
             "verifier_accepted",
             "oracle_correct",
+            "final_correct",
+            "final_citations_supported",
+            "refusal_correct",
         ):
             _check_tristate(name, getattr(self, name))
         if any(not chunk_id.strip() for chunk_id in self.gold_chunk_ids):
@@ -89,6 +98,13 @@ class PipelineObservation:
             raise ValueError("An answerable case needs gold evidence")
         if not self.answerable and self.gold_chunk_ids:
             raise ValueError("An unanswerable case cannot have gold evidence")
+        if self.required_evidence_groups and (
+            any(not g for g in self.required_evidence_groups)
+            or frozenset().union(*self.required_evidence_groups) != self.gold_chunk_ids
+        ):
+            raise ValueError("Required evidence groups must cover exactly the gold IDs")
+        if self.packed_chunk_ids is not None and not set(self.packed_chunk_ids) <= set(self.retrieved_chunk_ids):
+            raise ValueError("Packed IDs must be observed in retrieved candidates")
         if (
             self.error is None
             and self.answerable
@@ -158,15 +174,26 @@ def _top_k_unique(chunk_ids: tuple[str, ...], k: int) -> tuple[str, ...]:
     return tuple(unique[:k])
 
 
-def _upstream_stage(
-    obs: PipelineObservation,
-    retrieved_ok: bool,
-) -> FailureStage:
+def _coverage(obs: PipelineObservation, ids) -> bool:
+    # Default is conservative: every labeled ID is required. Alternative
+    # sources must be explicitly grouped rather than assumed interchangeable.
+    groups = obs.required_evidence_groups or tuple(
+        frozenset({i}) for i in obs.gold_chunk_ids
+    )
+    seen = set(ids)
+    return all(group & seen for group in groups)
+
+
+def _upstream_stage(obs: PipelineObservation, retrieved_ok: bool) -> FailureStage:
     if not retrieved_ok:
         return FailureStage.RETRIEVAL_MISS
+    if obs.packed_chunk_ids is not None and not _coverage(obs, obs.packed_chunk_ids):
+        return FailureStage.CONTEXT_FAILURE
     if obs.oracle_correct is False:
         return FailureStage.GENERATION_FAILURE
-    return FailureStage.CONTEXT_FAILURE
+    # Oracle success alone cannot isolate packing vs synthesis when all
+    # evidence fits (or actual packed IDs are missing).
+    return FailureStage.UNRESOLVED
 
 
 def diagnose(obs: PipelineObservation, k: int) -> Diagnosis:
@@ -197,26 +224,30 @@ def diagnose(obs: PipelineObservation, k: int) -> Diagnosis:
                 FailureStage.ANSWERED_UNANSWERABLE,
                 verifier_missed=obs.verifier_accepted is True,
             )
-        return result(FailureStage.CORRECT_REFUSAL)
+        return result(FailureStage.CORRECT_REFUSAL if obs.refusal_correct is True
+                      else FailureStage.UNRESOLVED)
 
-    retrieved_ok = bool(
-        obs.gold_chunk_ids.intersection(
-            _top_k_unique(obs.retrieved_chunk_ids, k)
-        )
-    )
+    retrieved_ok = _coverage(obs, _top_k_unique(obs.retrieved_chunk_ids, k))
 
     if obs.final_answered:
-        if obs.draft_correct is True:
-            if obs.citations_supported is False:
-                return result(FailureStage.CITATION_FAILURE)
-            return result(
-                FailureStage.SUCCESS,
-                citations_unlabeled=obs.citations_supported is None,
-            )
-        return result(
-            _upstream_stage(obs, retrieved_ok),
-            verifier_missed=obs.verifier_accepted is True,
+        verifier_missed = obs.verifier_accepted is True and (
+            obs.draft_correct is False or obs.citations_supported is False
         )
+        if obs.final_correct is None:
+            return result(FailureStage.UNRESOLVED, verifier_missed=verifier_missed,
+                          citations_unlabeled=obs.final_citations_supported is None)
+        if obs.final_correct:
+            if obs.final_citations_supported is False:
+                return result(FailureStage.CITATION_FAILURE, verifier_missed=verifier_missed)
+            if obs.final_citations_supported is None:
+                return result(FailureStage.UNRESOLVED, verifier_missed=verifier_missed,
+                              citations_unlabeled=True)
+            return result(FailureStage.SUCCESS, verifier_missed=verifier_missed)
+        # A previously correct draft can be corrupted in repair or later
+        # processing; do not blame retrieval for that downstream regression.
+        if obs.draft_correct is True:
+            return result(FailureStage.UNRESOLVED, verifier_missed=verifier_missed)
+        return result(_upstream_stage(obs, retrieved_ok), verifier_missed=verifier_missed)
 
     if obs.draft_correct is True and obs.verifier_accepted is False:
         return result(FailureStage.VERIFIER_FALSE_REJECT)
