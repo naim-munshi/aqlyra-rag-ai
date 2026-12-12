@@ -28,14 +28,22 @@ jobs:
         with:
           persist-credentials: false
       - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1
+        id: model-python
         with:
           python-version: '3.11'
+      - name: Set up backend Python separately
+        id: backend-python
+        uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1
+        with:
+          python-version: '3.13'
       - name: Install isolated model and backend environments
         run: |
-          python -m venv /tmp/agent-model
-          python -m venv /tmp/agent-backend
+          '${{ steps.model-python.outputs.python-path }}' -m venv /tmp/agent-model
+          '${{ steps.backend-python.outputs.python-path }}' -m venv /tmp/agent-backend
           /tmp/agent-model/bin/pip install --extra-index-url https://download.pytorch.org/whl/cpu -r backend/evaluation/requirements-granite-ci.txt
           /tmp/agent-backend/bin/pip install -r backend/requirements.txt
+          /tmp/agent-backend/bin/pip check
+          /tmp/agent-model/bin/pip check
       - name: Real CPU model comparison on frozen smoke cases
         working-directory: backend
         run: |

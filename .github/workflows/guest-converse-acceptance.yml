@@ -1,0 +1,99 @@
+name: Guest Converse isolated acceptance
+on:
+  workflow_dispatch:
+    inputs:
+      free_tier_confirmed:
+        description: 'Dedicated free-tier key and model verified by owner'
+        required: true
+        type: boolean
+        default: false
+  pull_request:
+    paths:
+      - '.github/workflows/guest-converse-acceptance.yml'
+      - 'backend/evaluation/**'
+permissions:
+  contents: read
+concurrency:
+  group: guest-converse-acceptance-${{ github.ref }}
+  cancel-in-progress: false
+jobs:
+  dry-run:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      APP_ENV: test
+      SECRET_KEY: synthetic-test-only-not-production
+      DATABASE_URL: postgresql+psycopg://test:test@127.0.0.1:1/test
+      PYTHONPATH: .
+    defaults:
+      run:
+        working-directory: backend
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+          ref: 39ffc4d1566a9cd72e25e51a0ed19356e44e5ea2 # immutable #289 acceptance candidate
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1
+        with:
+          python-version: '3.13'
+      - run: |
+          python -m pip install -r requirements.txt
+          python -m pip check
+          python evaluation/run_guest_converse_comparison.py
+  real-model:
+    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && inputs.free_tier_confirmed
+    needs: dry-run
+    environment: guest-converse-isolated
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      APP_ENV: test
+      SECRET_KEY: synthetic-test-only-not-production
+      DATABASE_URL: postgresql+psycopg://test:test@127.0.0.1:1/test
+      PYTHONPATH: .
+    defaults:
+      run:
+        working-directory: backend
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+          ref: 39ffc4d1566a9cd72e25e51a0ed19356e44e5ea2 # immutable #289 acceptance candidate
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1
+        with:
+          python-version: '3.13'
+      - run: |
+          python -m pip install -r requirements.txt
+          python -m pip check
+      - name: Run sixteen bounded synthetic calls
+        env:
+          GUEST_GROQ_API_KEY: ${{ secrets.AQLYRA_GUEST_ACCEPTANCE_FREE_KEY }}
+          GUEST_GROQ_MODEL: ${{ vars.AQLYRA_GUEST_ACCEPTANCE_MODEL }}
+        run: |
+          test -n "$GUEST_GROQ_API_KEY"
+          test -n "$GUEST_GROQ_MODEL"
+          test -z "${GROQ_API_KEY:-}"
+          python evaluation/run_guest_converse_comparison.py --allow-provider-calls --output-dir "$RUNNER_TEMP/guest-review"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: blinded-guest-review
+          path: ${{ runner.temp }}/guest-review/review.json
+          retention-days: 7
+          if-no-files-found: error
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: guest-unblind-after-review
+          path: ${{ runner.temp }}/guest-review/unblind.json
+          retention-days: 7
+          if-no-files-found: error
+      - name: Fail if any provider response is missing or unsuccessful
+        run: |
+          python - <<'PY'
+          import json, os
+          from pathlib import Path
+          rows = json.loads((Path(os.environ["RUNNER_TEMP"]) / "guest-review/review.json").read_text())
+          assert len(rows) == 8 and len({r["id"] for r in rows}) == 8, "Expected eight distinct pairs"
+          assert all(set(r["responses"]) == {"A", "B"} for r in rows), "Missing comparison slots"
+          assert all(isinstance(v.get("answer"), str) and v["answer"].strip() and "provider_error_type" not in v for r in rows for v in r["responses"].values()), "Provider response missing or failed; inspect blinded artifact"
+          print("16 nonempty provider responses collected; human quality review still required")
+          PY
