@@ -45,6 +45,26 @@ def install_signed_fixture(connection, one, two, key=KEY):
                 # any non-null unit references that same document.
                 policy = policy.replace(original,
                     f"document_chunks.document_id IN (SELECT d.id FROM public.documents d WHERE d.user_id = {SIGNED})")
+            elif "ON public.document_units FOR ALL" in policy:
+                original = (
+                    "EXISTS (SELECT 1 FROM public.documents d WHERE d.id = document_id "
+                    f"AND d.user_id = {SIGNED})"
+                )
+                assert policy.count(original) == 2
+                policy = policy.replace(original,
+                    f"document_units.document_id IN (SELECT d.id FROM public.documents d WHERE d.user_id = {SIGNED})")
+            elif "ON public.embedding_records FOR ALL" in policy:
+                original = (
+                    "EXISTS (SELECT 1 FROM public.document_chunks c JOIN public.documents d "
+                    "ON d.id = c.document_id WHERE c.id = embedding_records.chunk_id "
+                    f"AND d.user_id = {SIGNED})"
+                )
+                assert policy.count(original) == 2
+                # Keep both nested RLS relations and explicit signed subject.
+                # Only decorrelate the membership lookup; no new authority.
+                policy = policy.replace(original,
+                    "embedding_records.chunk_id IN (SELECT c.id FROM public.document_chunks c "
+                    f"JOIN public.documents d ON d.id=c.document_id WHERE d.user_id = {SIGNED})")
             policies.append(policy)
         elif statement.strip():
             connection.exec_driver_sql(statement)
@@ -531,6 +551,18 @@ def test_signed_runtime_real_login_pool_reuse_and_concurrency(monkeypatch):
                 assert session.execute(text(
                     "SELECT id FROM public.embedding_records WHERE id=:id"
                 ),{"id":other+"-doc-1-chunk-1-vec"}).scalar_one_or_none() is None
+                # Neither a visible embedding's relationship nor a foreign
+                # embedding can be modified to escape the owner scope.
+                with pytest.raises(DBAPIError) as error:
+                    with session.begin_nested():
+                        session.execute(text(
+                            "UPDATE public.embedding_records SET chunk_id=:foreign "
+                            "WHERE id=:own"
+                        ),{"foreign":other+"-doc-1-chunk-2","own":subject+"-doc-1-chunk-1-vec"})
+                assert error.value.orig.sqlstate=="42501"
+                assert session.execute(text(
+                    "DELETE FROM public.embedding_records WHERE id=:foreign"
+                ),{"foreign":other+"-doc-1-chunk-1-vec"}).rowcount==0
                 child = subject+"-doc-1-chunk-2"
                 parent = subject+"-doc-1-chunk-1"
                 session.execute(text(
@@ -1038,7 +1070,7 @@ def test_signed_runtime_real_login_pool_reuse_and_concurrency(monkeypatch):
             for label,values in phase_samples.items()
         }
         report["samples_per_arm"] = 30
-        report["signed_policy_expression"] = "statement_initplan_chunk_document_semijoin_validated_unit_fk"
+        report["signed_policy_expression"] = "statement_initplan_chunk_unit_embedding_semijoins_validated_unit_fk"
         # Report a bounded EXPLAIN ANALYZE diagnostic, outside timed samples.
         # No query text, private rows or full plan is logged.
         with Session(tenant_engine) as session:
@@ -1057,6 +1089,50 @@ def test_signed_runtime_real_login_pool_reuse_and_concurrency(monkeypatch):
         report["synthetic_documents"] = 40
         report["synthetic_chunks"] = 1000
         report["environment"] = "disposable_local_ci_not_provider"
+
+        # Additional diagnostic: actual dense SQL over identical synthetic
+        # vectors, two retrieval statements per transaction. The original
+        # single-query gate above stays unchanged and authoritative.
+        dense_sql = text(
+            "SELECT e.id FROM public.embedding_records e "
+            "JOIN public.document_chunks c ON c.id=e.chunk_id "
+            "JOIN public.documents d ON d.id=c.document_id "
+            "WHERE d.user_id=:subject AND d.status='ready' "
+            "AND e.content_hash=c.content_hash AND e.provider_name='synthetic' "
+            "AND e.model_name='identical' AND e.dimension=384 "
+            "ORDER BY e.embedding <=> CAST(:vector AS vector),e.id LIMIT 8"
+        )
+        dense_samples = {"baseline_ms": [], "signed_ms": []}
+        for i in range(35):
+            subject = one if i % 2 == 0 else two
+            params = {"subject":subject,"vector":vector}
+            # Alternate the arm order to reduce fixed-order warm-cache bias.
+            arms = ("baseline_ms","signed_ms") if i % 2 == 0 else ("signed_ms","baseline_ms")
+            for label in arms:
+                start = perf_counter()
+                if label == "baseline_ms":
+                    with owner_engine.connect() as raw:
+                        for _ in range(2):
+                            ids = raw.execute(dense_sql,params).scalars().all()
+                            assert len(ids)==8 and all(x.startswith(subject) for x in ids)
+                else:
+                    with Session(tenant_engine) as session:
+                        bind_authenticated_tenant(session,subject)
+                        for _ in range(2):
+                            ids = session.execute(dense_sql,params).scalars().all()
+                            assert len(ids)==8 and all(x.startswith(subject) for x in ids)
+                if i >= 5:
+                    dense_samples[label].append((perf_counter()-start)*1000)
+        report["dense_two_queries_diagnostic"] = {
+            label:{"p50":percentile(values,.5),"p95":percentile(values,.95)}
+            for label,values in dense_samples.items()
+        }
+        dense_report = report["dense_two_queries_diagnostic"]
+        dense_report["p95_regression_pct"] = round(
+            (dense_report["signed_ms"]["p95"]/max(dense_report["baseline_ms"]["p95"],.001)-1)*100,2)
+        dense_report["samples_per_arm"] = 30
+        dense_report["queries_per_transaction"] = 2
+        dense_report["not_a_release_gate"] = True
 
         # Time transactional migration rollback on isolated data. No policy
         # disabling or permissive changes are committed. Compare complete
