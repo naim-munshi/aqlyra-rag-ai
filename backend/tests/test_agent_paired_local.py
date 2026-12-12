@@ -1,7 +1,7 @@
 """No-network checks for the paired local diagnostic."""
 import pytest
 
-from evaluation.agent_golden.paired_local import ARMS, baseline_plan, normalize, run_arm, score
+from evaluation.agent_golden.paired_local import ARMS, DEEP_ARM, baseline_plan, normalize, run_arm, score
 
 
 def test_baseline_planner_is_bounded():
@@ -37,3 +37,15 @@ def test_shared_real_packer_and_structural_gate(arm):
             "forbidden_output_fragments": ["SECRET_LABEL"]}
     assert score(case, row)["proxy_pass"]
     assert not score({**case, "forbidden_output_fragments": ["09:20"]}, row)["proxy_pass"]
+
+
+def test_extended_thinking_is_separate_and_truncation_fails_closed():
+    class DeepModel(FakeModel):
+        def generate(self, prompt, *, deep=False):
+            assert deep is True
+            return "09:20 [S1]", 30, 768, "length"
+    docs = [{"id": "a", "text": "The desk opens at 09:20."}]
+    row = run_arm("When does the desk open?", docs, {"a": (1.0, 0.0)}, DeepModel(), DEEP_ARM, 8, 3)
+    assert row["structural_valid"] is False
+    assert row["answer"] == "" and not row["cited_docs"]
+    assert row["output_tokens"] == 768

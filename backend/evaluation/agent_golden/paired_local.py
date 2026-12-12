@@ -31,7 +31,9 @@ from evaluation.replay_agent_evidence import prioritize_rank_coverage
 
 BASELINE_SHA = "5b21b6af70e3e05aabad1b531eb4c2b9190c0ce6"
 ARMS = ("plain_single_query", "baseline_agent_legacy", "candidate_agent_coverage")
+DEEP_ARM = "candidate_agent_extended_thinking"
 BASE = "http://127.0.0.1:11434"
+DEEP_OUTPUT_CAP = 768
 TOP_K = 5
 OUTPUT_CAP = 256
 
@@ -98,12 +100,12 @@ class LocalModel:
             raise ValueError("Embedding response shape mismatch")
         return vectors
 
-    def generate(self, prompt):
+    def generate(self, prompt, *, deep=False):
         result = self.call("/api/chat", {
-            "model": self.generation_model, "stream": False, "think": False,
+            "model": self.generation_model, "stream": False, "think": deep,
             "messages": [{"role": "system", "content": prompt.instructions},
                          {"role": "user", "content": prompt.input_text}],
-            "options": {"temperature": 0, "seed": 42, "num_predict": OUTPUT_CAP,
+            "options": {"temperature": 0, "seed": 42, "num_predict": DEEP_OUTPUT_CAP if deep else OUTPUT_CAP,
                         "num_ctx": 8192},
         })
         if result.get("done") is not True:
@@ -143,12 +145,12 @@ def run_arm(question, documents, vectors, model, arm, source_limit, max_queries)
         queries = (safe,)
     elif arm == ARMS[1]:
         queries = baseline_plan(safe, max_queries)
-    elif arm == ARMS[2]:
+    elif arm in (ARMS[2], DEEP_ARM):
         queries = build_research_plan(safe, max_queries)
     else:
         raise ValueError("Unknown arm")
     groups = [rank(q, documents, vectors, model) for q in queries]
-    if arm == ARMS[2]:
+    if arm in (ARMS[2], DEEP_ARM):
         hits = prioritize_rank_coverage(groups, limit=10)
     else:
         hits = order_research_evidence(groups, limit=10, use_rank_fusion=False)
@@ -159,7 +161,10 @@ def run_arm(question, documents, vectors, model, arm, source_limit, max_queries)
     raw, inp, out, reason, calls = INSUFFICIENT_EVIDENCE_SENTINEL, 0, 0, None, 0
     if context.has_evidence:
         prompt = build_grounded_prompt(question=safe, evidence_context=context)
-        raw, inp, out, reason = model.generate(prompt)
+        if arm == DEEP_ARM:
+            raw, inp, out, reason = model.generate(prompt, deep=True)
+        else:
+            raw, inp, out, reason = model.generate(prompt)
         calls = 1
     draft = GroundedAnswerDraft(
         question=safe, answer_text=raw, sources=context.sources,
@@ -170,8 +175,8 @@ def run_arm(question, documents, vectors, model, arm, source_limit, max_queries)
         evidence_was_truncated=context.was_truncated)
     try:
         checked = validate_grounded_answer_draft(draft)
-        valid, refusal = True, checked.is_refusal
-        cited = [s.document_id for s in checked.cited_sources]
+        valid, refusal = reason != "length", checked.is_refusal and reason != "length"
+        cited = [s.document_id for s in checked.cited_sources] if valid else []
     except CitationValidationError:
         valid, refusal, cited = False, False, []
     return {"answer": redact_pii(raw) if valid else "", "raw_answer": raw,
@@ -209,6 +214,7 @@ def main():
     p.add_argument("--generation-model", required=True)
     p.add_argument("--output", type=Path, required=True)
     p.add_argument("--full", action="store_true")
+    p.add_argument("--deep", action="store_true", help="add a separate higher-budget native-thinking arm")
     p.add_argument("--source-limit", type=int, choices=(2, 8), default=8)
     args = p.parse_args()
     if args.output.exists():
@@ -223,6 +229,7 @@ def main():
     start = time.perf_counter()
     vectors = dict(zip((d["id"] for d in docs), model.embed([d["text"] for d in docs])))
     indexing_ms = (time.perf_counter()-start)*1000
+    arms = ARMS + (DEEP_ARM,) if args.deep else ARMS
     rows = []
     for index, case in enumerate(selected):
         scope = set(case["document_ids"])
@@ -230,7 +237,7 @@ def main():
         scoped = [{"id": d["id"], "text": d["text"]} for d in docs if d["id"] in scope]
         max_queries = min(3, case["max_steps"]-4)
         # Counterbalance execution order to reduce systematic warm-model bias.
-        order = ARMS[index % len(ARMS):] + ARMS[:index % len(ARMS)]
+        order = arms[index % len(arms):] + arms[:index % len(arms)]
         for arm in order:
             row = run_arm(case["question"], scoped, vectors, model, arm,
                           args.source_limit, max_queries)
@@ -241,7 +248,7 @@ def main():
     if model.digests() != digests:
         raise ValueError("Model digests changed during experiment")
     summary = {}
-    for arm in ARMS:
+    for arm in arms:
         group = [r for r in rows if r["arm"] == arm]
         summary[arm] = {
             "cases": len(group), "proxy_passes": sum(r["proxy_pass"] for r in group),
@@ -260,6 +267,7 @@ def main():
               "baseline_sha": BASELINE_SHA, "corpus_sha256": corpus_hash,
               "cases_sha256": cases_hash, "model_digests": digests,
               "source_limit": args.source_limit, "top_k": TOP_K, "output_cap": OUTPUT_CAP,
+              "deep_output_cap": DEEP_OUTPUT_CAP if args.deep else None,
               "indexing_ms": indexing_ms, "local_compute_cost": None,
               "limitations": ["shared guard/prompt/packer; not full deployed pipelines",
                   "document-level local vector search; not production hybrid/DB retrieval",
