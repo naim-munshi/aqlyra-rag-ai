@@ -15,6 +15,14 @@ jobs:
     if: github.event.pull_request.head.repo.full_name == github.repository && github.head_ref == 'test/multilingual-agent-golden'
     runs-on: ubuntu-latest
     timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - size: small
+            model: Qwen/Qwen3-0.6B
+          - size: larger
+            model: Qwen/Qwen3-1.7B
     env:
       SECRET_KEY: offline-synthetic-agent-replay-only
       DATABASE_URL: postgresql+psycopg://offline:offline@127.0.0.1:1/offline
@@ -23,6 +31,8 @@ jobs:
       HF_HUB_DISABLE_TELEMETRY: '1'
       TOKENIZERS_PARALLELISM: 'false'
       PYTHONUNBUFFERED: '1'
+      AQLYRA_DIAGNOSTIC_MODEL: ${{ matrix.size }}
+      AQLYRA_DIAGNOSTIC_BF16: '1'
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
         with:
@@ -58,12 +68,12 @@ jobs:
           done
           curl -fsS http://127.0.0.1:11434/api/tags
           /tmp/agent-backend/bin/python -m pytest --noconftest -q tests/test_agent_paired_local.py
-          /tmp/agent-backend/bin/python -m evaluation.agent_golden.paired_local --embedding-model ibm-granite/granite-embedding-97m-multilingual-r2 --generation-model Qwen/Qwen3-0.6B --optimization --output /tmp/agent-paired.json
+          /tmp/agent-backend/bin/python -m evaluation.agent_golden.paired_local --embedding-model ibm-granite/granite-embedding-97m-multilingual-r2 --generation-model '${{ matrix.model }}' --capacity --output /tmp/agent-paired.json
           /tmp/agent-backend/bin/python -c 'import json; print(json.dumps(json.load(open("/tmp/agent-paired.json"))["summary"], indent=2))'
       - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
         if: success()
         with:
-          name: agent-real-model-smoke
+          name: agent-real-model-capacity-${{ matrix.size }}
           path: /tmp/agent-paired.json
           if-no-files-found: error
           retention-days: 14

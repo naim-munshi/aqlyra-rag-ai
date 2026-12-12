@@ -1,5 +1,6 @@
 """Isolated CPU model adapter for the paired diagnostic; no production runtime."""
 import json
+import os
 from http.server import BaseHTTPRequestHandler, HTTPServer
 import torch
 from sentence_transformers import SentenceTransformer
@@ -7,15 +8,17 @@ from transformers import AutoModelForCausalLM, AutoTokenizer
 
 EMBED = "ibm-granite/granite-embedding-97m-multilingual-r2"
 EMBED_REV = "835ad14087e140460703cf0fae09f97d469d65c2"
-GEN = "Qwen/Qwen3-0.6B"
-GEN_REV = "16706fc57485378d4ffaf54139b29ccc66ae08fa"
+MODELS = {"small": ("Qwen/Qwen3-0.6B", "16706fc57485378d4ffaf54139b29ccc66ae08fa"),
+          "larger": ("Qwen/Qwen3-1.7B", "0fa42c2d7d84b04fafae145d7c0263b77225bbc8")}
+GEN, GEN_REV = MODELS[os.environ.get("AQLYRA_DIAGNOSTIC_MODEL", "small")]
+DTYPE = torch.bfloat16 if os.environ.get("AQLYRA_DIAGNOSTIC_BF16") == "1" else torch.float32
 
 torch.set_num_threads(4)
 embedding = SentenceTransformer(EMBED, revision=EMBED_REV, device="cpu", trust_remote_code=False)
 tokenizer = AutoTokenizer.from_pretrained(GEN, revision=GEN_REV, trust_remote_code=False)
 generator = AutoModelForCausalLM.from_pretrained(
     GEN, revision=GEN_REV, trust_remote_code=False, use_safetensors=True,
-    torch_dtype=torch.float32).eval()
+    torch_dtype=DTYPE).eval()
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -55,7 +58,7 @@ class Handler(BaseHTTPRequestHandler):
             prompt = tokenizer.apply_chat_template(req["messages"], tokenize=False,
                                                    add_generation_prompt=True,
                                                    enable_thinking=deep)
-            inputs = tokenizer(prompt, return_tensors="pt")
+            inputs = tokenizer(prompt, return_tensors="pt", add_special_tokens=False)
             prompt_len = inputs.input_ids.shape[1]
             if prompt_len + cap > 8192 or cap < 1:
                 raise ValueError("context/output cap exceeded")

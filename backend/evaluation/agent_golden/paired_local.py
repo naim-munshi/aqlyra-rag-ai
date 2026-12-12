@@ -235,6 +235,7 @@ def main():
     p.add_argument("--full", action="store_true")
     p.add_argument("--deep", action="store_true", help="add a separate higher-budget native-thinking arm")
     p.add_argument("--optimization", action="store_true", help="controlled compact-prompt and medium-budget ablations")
+    p.add_argument("--capacity", action="store_true", help="compare fixed nonthinking prompts across model capacities")
     p.add_argument("--source-limit", type=int, choices=(2, 8), default=8)
     args = p.parse_args()
     if args.output.exists():
@@ -249,7 +250,9 @@ def main():
     start = time.perf_counter()
     vectors = dict(zip((d["id"] for d in docs), model.embed([d["text"] for d in docs])))
     indexing_ms = (time.perf_counter()-start)*1000
-    arms = OPTIMIZATION_ARMS if args.optimization else (ARMS + (DEEP_ARM,) if args.deep else ARMS)
+    if sum((args.capacity, args.optimization, args.deep)) > 1:
+        p.error("select at most one diagnostic mode")
+    arms = (ARMS[2], COMPACT_ARM) if args.capacity else (OPTIMIZATION_ARMS if args.optimization else (ARMS + (DEEP_ARM,) if args.deep else ARMS))
     rows = []
     for index, case in enumerate(selected):
         scope = set(case["document_ids"])
@@ -298,7 +301,7 @@ def main():
               "source_limit": args.source_limit, "top_k": TOP_K, "output_cap": OUTPUT_CAP,
               "deep_output_cap": DEEP_OUTPUT_CAP if args.deep or args.optimization else None,
               "medium_output_cap": MEDIUM_OUTPUT_CAP if args.optimization else None,
-              "optimization": args.optimization,
+              "optimization": args.optimization, "capacity": args.capacity,
               "indexing_ms": indexing_ms, "local_compute_cost": None,
               "limitations": ["shared guard/prompt/packer; not full deployed pipelines",
                   "document-level local vector search; not production hybrid/DB retrieval",
