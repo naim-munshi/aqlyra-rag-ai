@@ -14,6 +14,89 @@ RLS = Path(__file__).resolve().parents[1] / "security" / "rls"
 # Synthetic fixture key, never a production credential.
 KEY = b"disposable-ci-only-tenant-assertion-key-32"
 UNSIGNED = "NULLIF(current_setting('aqlyra.tenant_user_id', true), '')"
+# Uncorrelated scalar subquery: PostgreSQL can use an InitPlan for the
+# statement-stable verifier, rather than evaluating HMAC for each row.
+# Never cache identity outside a statement or trust an unsigned GUC.
+SIGNED = "(SELECT aqlyra_identity.current_tenant())"
+
+
+def install_signed_fixture(connection, one, two, key=KEY):
+    # Reuse the canonical 20 policies. Swap the identity expression and
+    # optimize the chunk policy only after its same-document unit FK is
+    # installed and validated by the signed fixture DDL below.
+    source = (RLS / "tenant_runtime_policies.sql").read_text()
+    assert source.count("CREATE POLICY aqlyra_tenant_scope") == 20
+    statements = source.split(";")
+    policies = []
+    for statement in statements:
+        if "CREATE POLICY aqlyra_tenant_scope" in statement:
+            assert UNSIGNED in statement
+            policy = statement.replace(UNSIGNED, SIGNED)
+            if "ON public.document_chunks FOR ALL" in policy:
+                original = (
+                    "EXISTS (SELECT 1 FROM public.documents d WHERE d.id = document_chunks.document_id "
+                    f"AND d.user_id = {SIGNED}) AND (document_unit_id IS NULL OR EXISTS "
+                    "(SELECT 1 FROM public.document_units u WHERE u.id = document_chunks.document_unit_id "
+                    "AND u.document_id = document_chunks.document_id))"
+                )
+                assert policy.count(original) == 2
+                # Non-null document_id; both predicates select exactly the
+                # authorized document set. The validated composite FK ensures
+                # any non-null unit references that same document.
+                policy = policy.replace(original,
+                    f"document_chunks.document_id IN (SELECT d.id FROM public.documents d WHERE d.user_id = {SIGNED})")
+            elif "ON public.document_units FOR ALL" in policy:
+                original = (
+                    "EXISTS (SELECT 1 FROM public.documents d WHERE d.id = document_id "
+                    f"AND d.user_id = {SIGNED})"
+                )
+                assert policy.count(original) == 2
+                policy = policy.replace(original,
+                    f"document_units.document_id IN (SELECT d.id FROM public.documents d WHERE d.user_id = {SIGNED})")
+            elif "ON public.embedding_records FOR ALL" in policy:
+                original = (
+                    "EXISTS (SELECT 1 FROM public.document_chunks c JOIN public.documents d "
+                    "ON d.id = c.document_id WHERE c.id = embedding_records.chunk_id "
+                    f"AND d.user_id = {SIGNED})"
+                )
+                assert policy.count(original) == 2
+                # Keep both nested RLS relations and explicit signed subject.
+                # Only decorrelate the membership lookup; no new authority.
+                policy = policy.replace(original,
+                    "embedding_records.chunk_id IN (SELECT c.id FROM public.document_chunks c "
+                    f"JOIN public.documents d ON d.id=c.document_id WHERE d.user_id = {SIGNED})")
+            policies.append(policy)
+        elif statement.strip():
+            connection.exec_driver_sql(statement)
+    connection.exec_driver_sql(
+        (RLS / "trusted_tenant_identity.sql").read_text()
+    )
+    connection.execute(text(
+        "INSERT INTO aqlyra_identity.signing_key(singleton,secret) VALUES(true,:key)"
+    ), {"key": key})
+    for statement in policies:
+        connection.exec_driver_sql(statement)
+    for user in (one, two):
+        connection.execute(text(
+            "INSERT INTO public.users (id,email,username,hashed_password,is_active,"
+            "auth_epoch,created_at,updated_at) VALUES "
+            "(:id,:email,:id,'synthetic',true,0,now(),now())"
+        ), {"id": user, "email": user + "@example.invalid"})
+        connection.execute(text(
+            "INSERT INTO public.conversations (id,user_id,title,mode,is_pinned,created_at,updated_at) "
+            "VALUES (:id,:owner,\'synthetic\',\'normal\',false,now(),now())"
+        ), {"id": "conversation-" + user, "owner": user})
+    connection.exec_driver_sql(
+        "CREATE TABLE IF NOT EXISTS public.alembic_version (version_num varchar(32) NOT NULL)"
+    )
+    tables = connection.execute(text(
+        "SELECT tablename FROM pg_policies WHERE schemaname='public' "
+        "AND policyname='aqlyra_tenant_scope'"
+    )).scalars().all()
+    assert len(tables) == 20
+    for table in tables:
+        identifier = connection.dialect.identifier_preparer.quote(table)
+        connection.exec_driver_sql("ALTER TABLE public." + identifier + " FORCE ROW LEVEL SECURITY")
 
 
 def test_signed_tenant_assertion_denies_forgery_and_role_escape():
@@ -22,36 +105,97 @@ def test_signed_tenant_assertion_denies_forgery_and_role_escape():
     with test_engine.connect() as connection:
         transaction = connection.begin()
         try:
-            # Reuse the canonical 20 policies. Only their identity expression
-            # is swapped for this isolated acceptance; no competing migration.
-            source = (RLS / "tenant_runtime_policies.sql").read_text()
-            assert source.count("CREATE POLICY aqlyra_tenant_scope") == 20
-            statements = source.split(";")
-            policies = []
-            for statement in statements:
-                if "CREATE POLICY aqlyra_tenant_scope" in statement:
-                    assert UNSIGNED in statement
-                    policies.append(statement.replace(UNSIGNED, "aqlyra_identity.current_tenant()"))
-                elif statement.strip():
-                    connection.exec_driver_sql(statement)
+            install_signed_fixture(connection, one, two)
+            audit = (RLS / "tenant_isolation_catalog_audit.sql").read_text()
+            connection.exec_driver_sql("SET LOCAL SESSION AUTHORIZATION aqlyra_api_login")
+            # Do not grant direct schema access just to make the audit pass.
+            assert connection.execute(text(
+                "SELECT has_schema_privilege(session_user,'aqlyra_identity','USAGE')"
+            )).scalar_one() is False
+            catalog = connection.execute(text(audit)).mappings().one()
+            assert catalog["expected_api_login_name"] is True
+            assert catalog["login_noinherit"] is True
+            assert catalog["explicit_tenant_role_available"] is True
+            assert catalog["unexpected_reachable_roles"] == 0
+            assert catalog["direct_login_public_data_grants"] == 0
+            assert catalog["unexpected_user_read_columns"] == 0
+            assert catalog["unexpected_user_write_columns"] == 0
+            assert catalog["signed_policy_candidates"] == 20, dict(catalog)
+            assert catalog["same_document_unit_fk_validated"] is True
+            assert catalog["verifier_privilege_shape_ok"] is True
+            assert catalog["readable_user_secret_columns"] == 0
+            assert catalog["writable_user_security_columns"] == 0
+            assert catalog["writable_metering_tables"] == 0
+            assert catalog["isolated_auth_policy_candidates"] == 1, dict(catalog)
+            assert catalog["isolated_recovery_policy_candidates"] == 1, dict(catalog)
+            assert catalog["isolated_enrollment_policy_candidates"] == 3, dict(catalog)
+            assert catalog["forced_account_challenge_tables"] == 3
+            assert catalog["isolated_account_challenge_policies"] == 3
+            assert len(catalog["account_challenge_policy_fingerprints"]) == 3
+            assert catalog["expected_service_roles"] == catalog["safe_service_roles"] == 22
+            assert catalog["exact_service_memberships"] == 9
+            assert catalog["unexpected_service_memberships"] == 0
+            assert len(catalog["service_role_fingerprints"]) == 22
+            assert len(catalog["service_membership_inventory"]) == 9
+            assert catalog["isolated_google_policy_candidates"] == 3, dict(catalog)
+            assert catalog["isolated_metrics_policy_candidates"] == 7
+            assert catalog["isolated_metrics_function_candidates"] == 2
+            assert len(catalog["metrics_function_fingerprints"]) == 2
+            assert catalog["isolated_queue_policy_candidates"] == 1
+            assert catalog["isolated_queue_function_candidates"] == 2
+            assert len(catalog["queue_function_fingerprints"]) == 2
+            assert catalog["isolated_quota_policy_candidates"] == 1
+            assert catalog["isolated_quota_function_candidates"] == 1
+            assert len(catalog["quota_function_fingerprints"]) == 1
+            assert len(catalog["policy_fingerprints"]) == 37
+            assert catalog["assertion_installer_candidates"] == 1
+            assert catalog["assertion_installer_sha256"]
+            assert catalog["verifier_definition_sha256"]
+            assert catalog["reviewed_definition_match_proven"] is False
+            assert catalog["production_approved"] is False
+            connection.exec_driver_sql("RESET SESSION AUTHORIZATION")
+            # Drift outside the API login's own reachable roles must also
+            # block catalog acceptance. No grant is committed.
+            connection.exec_driver_sql("GRANT pg_read_all_data TO aqlyra_worker_runtime")
+            connection.exec_driver_sql("SET LOCAL SESSION AUTHORIZATION aqlyra_api_login")
+            drift = connection.execute(text(audit)).mappings().one()
+            assert drift["unexpected_service_memberships"] == 1
+            assert drift["trusted_catalog_shape_met"] is False
+            assert drift["service_membership_inventory"] != catalog["service_membership_inventory"]
+            connection.exec_driver_sql("RESET SESSION AUTHORIZATION")
+            connection.exec_driver_sql("REVOKE pg_read_all_data FROM aqlyra_worker_runtime")
             connection.exec_driver_sql(
-                (RLS / "trusted_tenant_identity.sql").read_text()
+                "ALTER POLICY aqlyra_auth_refresh ON public.refresh_sessions "
+                "USING (true) WITH CHECK (true)"
             )
-            connection.execute(text(
-                "INSERT INTO aqlyra_identity.signing_key(singleton,secret) VALUES(true,:key)"
-            ), {"key": KEY})
-            for statement in policies:
-                connection.exec_driver_sql(statement)
-            for user in (one, two):
-                connection.execute(text(
-                    "INSERT INTO public.users (id,email,username,hashed_password,is_active,"
-                    "auth_epoch,created_at,updated_at) VALUES "
-                    "(:id,:email,:id,'synthetic',true,0,now(),now())"
-                ), {"id": user, "email": user + "@example.invalid"})
-                connection.execute(text(
-                    "INSERT INTO public.conversations (id,user_id,title,mode,is_pinned,created_at,updated_at) "
-                    "VALUES (:id,:owner,\'synthetic\',\'normal\',false,now(),now())"
-                ), {"id": "conversation-" + user, "owner": user})
+            connection.exec_driver_sql("SET LOCAL SESSION AUTHORIZATION aqlyra_api_login")
+            drift = connection.execute(text(audit)).mappings().one()
+            assert drift["trusted_catalog_shape_met"] is False
+            assert drift["account_challenge_policy_fingerprints"] != catalog["account_challenge_policy_fingerprints"]
+            connection.exec_driver_sql("RESET SESSION AUTHORIZATION")
+            connection.exec_driver_sql(
+                "ALTER POLICY aqlyra_auth_refresh ON public.refresh_sessions "
+                "USING (session_user = 'aqlyra_auth_login'::name) "
+                "WITH CHECK (session_user = 'aqlyra_auth_login'::name)"
+            )
+            connection.exec_driver_sql(
+                "ALTER POLICY aqlyra_tenant_scope ON public.documents "
+                "USING (user_id = aqlyra_identity.current_tenant() OR true) "
+                "WITH CHECK (user_id = aqlyra_identity.current_tenant() OR true)"
+            )
+            connection.exec_driver_sql("SET LOCAL SESSION AUTHORIZATION aqlyra_api_login")
+            drift = connection.execute(text(audit)).mappings().one()
+            assert drift["signed_policy_candidates"] < 20
+            assert drift["trusted_catalog_shape_met"] is False
+            before = {(p["table"],p["policy"]):p["sha256"] for p in catalog["policy_fingerprints"]}
+            after = {(p["table"],p["policy"]):p["sha256"] for p in drift["policy_fingerprints"]}
+            assert before[("documents","aqlyra_tenant_scope")] != after[("documents","aqlyra_tenant_scope")]
+            connection.exec_driver_sql("RESET SESSION AUTHORIZATION")
+            connection.exec_driver_sql(
+                "ALTER POLICY aqlyra_tenant_scope ON public.documents "
+                "USING (user_id = " + SIGNED + ") "
+                "WITH CHECK (user_id = " + SIGNED + ")"
+            )
             connection.exec_driver_sql("SET LOCAL SESSION AUTHORIZATION aqlyra_api_login")
             connection.exec_driver_sql("SET LOCAL ROLE aqlyra_tenant_runtime")
             xid, pid, now = connection.execute(text(
@@ -79,8 +223,22 @@ def test_signed_tenant_assertion_denies_forgery_and_role_escape():
             ), {"id": two})
             assert visible() == []
             valid = assertion()
-            install(valid)
+            assert connection.execute(text("SELECT aqlyra_identity.install_assertion(:token)"),
+                                      {"token":valid}).scalar_one() == one
             assert visible() == [one]
+            assert connection.execute(text("SELECT aqlyra_identity.install_assertion(:token)"),
+                                      {"token":valid+".extra"}).scalar_one_or_none() is None
+            assert visible() == []
+            install(valid)
+            # An existing prepared statement must resolve the identity on
+            # each execution, not bake in the first verified tenant.
+            connection.exec_driver_sql("PREPARE aqlyra_scope_read AS SELECT id FROM public.users ORDER BY id")
+            assert connection.exec_driver_sql("EXECUTE aqlyra_scope_read").scalars().all() == [one]
+            install(assertion(tenant=two))
+            assert connection.exec_driver_sql("EXECUTE aqlyra_scope_read").scalars().all() == [two]
+            install(valid)
+            assert connection.exec_driver_sql("EXECUTE aqlyra_scope_read").scalars().all() == [one]
+            connection.exec_driver_sql("DEALLOCATE aqlyra_scope_read")
 
             # Raw GUC writes cannot replace a signed subject.
             connection.execute(text(
@@ -129,3 +287,1146 @@ def test_signed_tenant_assertion_denies_forgery_and_role_escape():
             )).scalar_one() is True
         finally:
             transaction.rollback()
+
+
+def test_signed_runtime_real_login_pool_reuse_and_concurrency(monkeypatch):
+    """Separate disposable CI database; real password login, no impersonation."""
+    import os
+    import secrets
+    import json
+    import math
+    from time import perf_counter
+    from concurrent.futures import ThreadPoolExecutor
+    from threading import Barrier
+
+    from pydantic import SecretStr
+    from sqlalchemy import create_engine
+    from sqlalchemy.orm import Session
+
+    from app.config.settings import settings
+    from app.database.base import Base
+    from app.database.connection import bind_authenticated_tenant, get_db
+    from app.database import connection as connection_module
+    from app.auth.security import create_access_token, hash_password
+    from app.api.auth import router as auth_router
+    from sqlalchemy.orm import sessionmaker
+    from app.api.documents import router as document_router
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+    from app.services.user_service import get_tenant_user_by_id
+
+    if os.environ.get("GITHUB_ACTIONS") != "true":
+        pytest.skip("Dedicated committed role fixture requires isolated CI PostgreSQL")
+    url = test_engine.url
+    assert url.host in ("localhost", "127.0.0.1", "::1")
+    assert url.database == "aqlyra_rag_ai_test" and url.username == "postgres"
+    dbname = "aqlyra_rls_pool_" + uuid4().hex
+    service_roles = {
+        "aqlyra_auth_login": "aqlyra_auth_runtime",
+        "aqlyra_recovery_login": "aqlyra_recovery_runtime",
+        "aqlyra_enrollment_login": "aqlyra_enrollment_runtime",
+        "aqlyra_google_login": "aqlyra_google_runtime",
+        "aqlyra_admin_login": "aqlyra_admin_runtime",
+        "aqlyra_worker_login": "aqlyra_worker_runtime",
+        "aqlyra_quota_login": "aqlyra_quota_runtime",
+        "aqlyra_migration_login": "aqlyra_migration_owner",
+    }
+    roles = ("aqlyra_api_login", *service_roles, "aqlyra_tenant_runtime",
+             "aqlyra_identity_verifier", "aqlyra_metrics_owner", "aqlyra_queue_owner", "aqlyra_quota_owner", *service_roles.values())
+    one, two = str(uuid4()), str(uuid4())
+    key = secrets.token_bytes(32)
+    password = secrets.token_hex(32)
+    quoted = test_engine.dialect.identifier_preparer.quote(dbname)
+    owner_engine = tenant_engine = auth_engine = recovery_engine = enrollment_engine = google_engine = admin_engine = worker_engine = quota_engine = None
+    created = installed = False
+    try:
+        with test_engine.connect().execution_options(isolation_level="AUTOCOMMIT") as admin:
+            assert admin.execute(text("SELECT rolsuper FROM pg_roles WHERE rolname=session_user")).scalar_one()
+            assert admin.execute(text(
+                "SELECT count(*) FROM pg_roles WHERE rolname LIKE 'aqlyra_%'"
+            )).scalar_one() == 0, "CI fixture must not reuse pre-existing roles"
+            admin.exec_driver_sql("CREATE DATABASE " + quoted)
+            created = True
+        owner_engine = create_engine(url.set(database=dbname), hide_parameters=True)
+        with owner_engine.begin() as owner:
+            owner.exec_driver_sql("CREATE EXTENSION vector")
+            Base.metadata.create_all(bind=owner)
+            install_signed_fixture(owner, one, two, key=key)
+            synthetic_password = secrets.token_urlsafe(24)
+            for subject in (one,two):
+                owner.execute(text(
+                    "UPDATE public.users SET email=:email,hashed_password=:password,email_verified_at=now() WHERE id=:subject"
+                ), {"email":subject+"@example.com","password":hash_password(synthetic_password),"subject":subject})
+            # Synthetic document/chunk volume; no production content copied.
+            for subject in (one, two):
+                owner.execute(text(
+                    "INSERT INTO public.documents (id,user_id,original_filename,stored_filename,"
+                    "storage_path,content_type,file_extension,file_size,checksum_sha256,status,created_at,updated_at) "
+                    "SELECT :subject || '-doc-' || i,:subject,:subject || '-marker-' || i || '.txt',"
+                    "'synthetic.txt','synthetic/path','text/plain','txt',128,"
+                    "encode(sha256(convert_to(:subject || i::text,'UTF8')),'hex'),"
+                    "'ready',now(),now() FROM generate_series(1,20) AS i"
+                ), {"subject":subject})
+                owner.execute(text(
+                    "INSERT INTO public.document_chunks (id,document_id,chunk_index,source_label,"
+                    "content,embedding_content,content_hash,created_at,updated_at) "
+                    "SELECT d.id || '-chunk-' || i,d.id,i,'synthetic',:subject || '-marker',"
+                    ":subject || '-marker',encode(sha256(convert_to(d.id || i::text,'UTF8')),'hex'),"
+                    "now(),now() FROM public.documents d CROSS JOIN generate_series(1,25) AS i "
+                    "WHERE d.user_id=:subject"
+                ), {"subject":subject})
+            # Identical vectors across both tenants deliberately maximize
+            # retrieval overlap. No model call or production content is used.
+            vector = "[" + ",".join(["1"] + ["0"] * 383) + "]"
+            owner.execute(text(
+                "INSERT INTO public.embedding_records "
+                "(id,chunk_id,provider_name,model_name,embedding,content_hash,created_at,updated_at) "
+                "SELECT id || '-vec',id,'synthetic','identical',CAST(:vector AS vector),"
+                "content_hash,now(),now() FROM public.document_chunks WHERE chunk_index=1"
+            ), {"vector":vector})
+            owner.exec_driver_sql("ANALYZE public.documents")
+            owner.exec_driver_sql("ANALYZE public.document_chunks")
+            # Generated hex has a restricted alphabet; never log this test credential.
+            owner.exec_driver_sql("ALTER ROLE aqlyra_api_login PASSWORD '" + password + "'")
+            service_passwords = {login: secrets.token_hex(32) for login in service_roles}
+            for login, secret in service_passwords.items():
+                owner.exec_driver_sql("ALTER ROLE " + login + " PASSWORD '" + secret + "'")
+            # Migration ownership is rehearsed only on this random disposable DB.
+            # No application-service login may assume the owner role.
+            owner.exec_driver_sql("ALTER SCHEMA public OWNER TO aqlyra_migration_owner")
+            for table in Base.metadata.sorted_tables:
+                name = owner.dialect.identifier_preparer.quote(table.name)
+                owner.exec_driver_sql("ALTER TABLE public." + name + " OWNER TO aqlyra_migration_owner")
+            owner.exec_driver_sql("ALTER TABLE public.alembic_version OWNER TO aqlyra_migration_owner")
+        installed = True
+        # Each service authenticates independently. It can SET only its
+        # own role, and has no unreviewed access to tenant rows or signing keys.
+        for login, own_role in service_roles.items():
+            service_engine = create_engine(
+                url.set(database=dbname, username=login, password=service_passwords[login]),
+                pool_size=1, max_overflow=0, hide_parameters=True,
+            )
+            try:
+                with service_engine.connect() as service:
+                    assert service.execute(text("SELECT session_user")).scalar_one() == login
+                    assert service.execute(text(
+                        "SELECT count(*) FROM pg_roles WHERE pg_has_role(session_user,oid,'MEMBER') "
+                        "AND (rolsuper OR rolbypassrls OR rolcreaterole OR rolcreatedb OR rolreplication)"
+                    )).scalar_one() == 0
+                    assert service.execute(text(
+                        "SELECT pg_has_role(session_user,'aqlyra_tenant_runtime','MEMBER')"
+                    )).scalar_one() is False
+                    service.exec_driver_sql("SET LOCAL ROLE " + own_role)
+                    assert service.execute(text("SELECT current_user")).scalar_one() == own_role
+                    if login != "aqlyra_migration_login":
+                        assert service.execute(text(
+                            "SELECT has_table_privilege(current_user,'public.documents','SELECT')"
+                        )).scalar_one() is False
+                        assert service.execute(text(
+                            "SELECT has_schema_privilege(current_user,'public','CREATE')"
+                        )).scalar_one() is False
+                        assert service.execute(text(
+                            "SELECT pg_has_role(session_user,'aqlyra_migration_owner','MEMBER')"
+                        )).scalar_one() is False
+                    else:
+                        assert service.execute(text(
+                            "SELECT pg_has_role(current_user,c.relowner,'MEMBER') "
+                            "FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace "
+                            "WHERE n.nspname='public' AND c.relname='documents'"
+                        )).scalar_one() is True
+                    service.rollback()
+            finally:
+                service_engine.dispose()
+
+        tenant_engine = create_engine(
+            url.set(database=dbname, username="aqlyra_api_login", password=password),
+            pool_size=2, max_overflow=0, pool_timeout=5, hide_parameters=True,
+        )
+        monkeypatch.setattr(settings, "TENANT_RLS_ENABLED", True)
+        monkeypatch.setattr(settings, "TENANT_RLS_SIGNED_ASSERTIONS", True)
+        monkeypatch.setattr(settings, "TENANT_ASSERTION_KEY_HEX", SecretStr(key.hex()))
+
+        def inspect(subject, barrier=None, rollback=False):
+            with Session(tenant_engine) as session:
+                bind_authenticated_tenant(session, subject)
+                pid = session.execute(text("SELECT pg_backend_pid()")).scalar_one()
+                assert session.execute(text("SELECT session_user")).scalar_one() == "aqlyra_api_login"
+                assert session.execute(text(
+                    "SELECT pg_has_role(session_user,'aqlyra_migration_owner','MEMBER')"
+                )).scalar_one() is False
+                assert session.execute(text(
+                    "SELECT has_schema_privilege(current_user,'public','CREATE')"
+                )).scalar_one() is False
+                assert session.execute(text("SELECT aqlyra_identity.current_tenant()")).scalar_one() == subject
+                assert session.execute(text("SELECT id FROM public.users")).scalars().all() == [subject]
+                assert get_tenant_user_by_id(session, subject).id == subject
+                other = two if subject == one else one
+                assert get_tenant_user_by_id(session, other) is None
+                if barrier is not None:
+                    barrier.wait(timeout=10)
+                    assert session.execute(text("SELECT id FROM public.users")).scalars().all() == [subject]
+                assertion = session.execute(text(
+                    "SELECT current_setting('aqlyra.tenant_assertion',true)"
+                )).scalar_one()
+                if rollback:
+                    session.rollback()
+                else:
+                    session.commit()
+                return pid, assertion
+
+        # Detect real direct and transitive membership drift before a single
+        # tenant query is allowed. Even non-SET/non-INHERIT edges count as
+        # MEMBER; do not narrow the security check to effective privileges.
+        graph_sql = text(
+            "WITH RECURSIVE reach(oid) AS (SELECT oid FROM pg_roles WHERE rolname=session_user "
+            "UNION SELECT m.roleid FROM pg_auth_members m JOIN reach r ON r.oid=m.member) "
+            "SELECT (SELECT array_agg(oid ORDER BY oid) FROM reach) = "
+            "(SELECT array_agg(oid ORDER BY oid) FROM pg_roles "
+            "WHERE pg_has_role(session_user,oid,'MEMBER'))"
+        )
+        with tenant_engine.connect() as raw:
+            assert raw.execute(graph_sql).scalar_one() is True
+        # The database owner has implicit pg_database_owner membership.
+        # This is not recorded as an ordinary pg_auth_members edge.
+        with owner_engine.begin() as raw:
+            raw.exec_driver_sql("ALTER DATABASE "+quoted+" OWNER TO aqlyra_api_login")
+        try:
+            with tenant_engine.connect() as raw:
+                assert raw.execute(text(
+                    "SELECT pg_has_role(session_user,'pg_database_owner','MEMBER')"
+                )).scalar_one() is True
+            with pytest.raises(RuntimeError,match="isolated API login"):
+                inspect(one)
+        finally:
+            with owner_engine.begin() as raw:
+                raw.exec_driver_sql("ALTER DATABASE "+quoted+" OWNER TO postgres")
+        with owner_engine.begin() as raw:
+            raw.exec_driver_sql(
+                "GRANT pg_read_all_data TO aqlyra_tenant_runtime WITH INHERIT FALSE, SET FALSE"
+            )
+        try:
+            with tenant_engine.connect() as raw:
+                assert raw.execute(graph_sql).scalar_one() is True
+                assert raw.execute(text(
+                    "SELECT pg_has_role(session_user,'pg_read_all_data','MEMBER')"
+                )).scalar_one() is True
+            with pytest.raises(RuntimeError,match="isolated API login"):
+                inspect(one)
+        finally:
+            with owner_engine.begin() as raw:
+                raw.exec_driver_sql("REVOKE pg_read_all_data FROM aqlyra_tenant_runtime")
+        with owner_engine.begin() as raw:
+            raw.exec_driver_sql("GRANT pg_read_all_data TO aqlyra_api_login")
+        try:
+            with pytest.raises(RuntimeError, match="isolated API login"):
+                inspect(one)
+            with tenant_engine.connect() as raw:
+                assert raw.execute(graph_sql).scalar_one() is True
+                drift = raw.execute(text((RLS / "tenant_isolation_catalog_audit.sql").read_text())).mappings().one()
+                assert drift["unexpected_reachable_roles"] > 0
+                assert drift["trusted_catalog_shape_met"] is False
+        finally:
+            with owner_engine.begin() as raw:
+                raw.exec_driver_sql("REVOKE pg_read_all_data FROM aqlyra_api_login")
+        with owner_engine.begin() as raw:
+            raw.exec_driver_sql("GRANT SELECT (email) ON public.users TO aqlyra_api_login")
+            raw.exec_driver_sql("GRANT UPDATE (email) ON public.users TO aqlyra_tenant_runtime")
+        try:
+            with tenant_engine.connect() as raw:
+                drift = raw.execute(text((RLS / "tenant_isolation_catalog_audit.sql").read_text())).mappings().one()
+                assert drift["direct_login_public_data_grants"] > 0
+                assert drift["unexpected_user_write_columns"] > 0
+                assert drift["trusted_catalog_shape_met"] is False
+        finally:
+            with owner_engine.begin() as raw:
+                raw.exec_driver_sql("REVOKE SELECT (email) ON public.users FROM aqlyra_api_login")
+                raw.exec_driver_sql("REVOKE UPDATE (email) ON public.users FROM aqlyra_tenant_runtime")
+
+        # Single active connection: QueuePool must return the same backend.
+        first_pid, first_assertion = inspect(one)
+        with tenant_engine.connect() as raw:
+            assert raw.execute(text("SELECT pg_backend_pid()")).scalar_one() == first_pid
+            assert raw.execute(text("SELECT current_user=session_user")).scalar_one()
+            assert raw.execute(text(
+                "SELECT NULLIF(current_setting('aqlyra.tenant_assertion',true),'') IS NULL"
+            )).scalar_one()
+        second_pid, _ = inspect(two, rollback=True)
+        assert second_pid == first_pid
+        with tenant_engine.connect() as raw:
+            assert raw.execute(text("SELECT current_user=session_user")).scalar_one()
+            assert raw.execute(text(
+                "SELECT NULLIF(current_setting('aqlyra.tenant_assertion',true),'') IS NULL"
+            )).scalar_one()
+        with Session(tenant_engine) as session:
+            bind_authenticated_tenant(session, two)
+            session.execute(text("SELECT set_config('aqlyra.tenant_assertion', :token, true)"),
+                            {"token": first_assertion})
+            assert session.execute(text("SELECT id FROM public.users")).scalars().all() == []
+            session.rollback()
+
+        for _ in range(4):
+            barrier = Barrier(2)
+            with ThreadPoolExecutor(max_workers=2) as executor:
+                a = executor.submit(inspect, one, barrier)
+                b = executor.submit(inspect, two, barrier, True)
+                assert a.result(timeout=20)[0] != b.result(timeout=20)[0]
+
+        # Actual retrieval service, deterministic embeddings, no provider calls.
+        from types import SimpleNamespace
+        from app.retrieval.types import RetrievalQuery
+        from app.services.retrieval_service import search_similar_chunks, score_specific_chunks
+
+        class NoExternalProvider:
+            info = SimpleNamespace(provider_name="synthetic",model_name="identical",dimension=384)
+            def embed_query(self, _text):
+                pytest.fail("Retrieval must not send this test query to an external provider")
+
+        provider = NoExternalProvider()
+        query_vector = [1.0] + [0.0]*383
+        for subject, other in ((one,two),(two,one)):
+            with Session(tenant_engine) as session:
+                bind_authenticated_tenant(session,subject)
+                own = RetrievalQuery(user_id=subject,text="synthetic",top_k=40)
+                hits = search_similar_chunks(session,own,provider,query_vector)
+                assert len(hits)==20
+                assert all(h.document_id.startswith(subject) and h.content==subject+"-marker" for h in hits)
+                foreign_doc = RetrievalQuery(user_id=subject,text="synthetic",
+                                             document_ids=(other+"-doc-1",))
+                assert search_similar_chunks(session,foreign_doc,provider,query_vector)==[]
+                assert set(score_specific_chunks(session,own,
+                    (subject+"-doc-1-chunk-1",other+"-doc-1-chunk-1"),
+                    provider,query_vector)) == {subject+"-doc-1-chunk-1"}
+                forged = RetrievalQuery(user_id=other,text="synthetic")
+                with pytest.raises(PermissionError,match="authenticated tenant"):
+                    search_similar_chunks(session,forged,provider)
+                with pytest.raises(PermissionError,match="authenticated tenant"):
+                    score_specific_chunks(session,forged,(other+"-doc-1-chunk-1",),provider)
+            with Session(tenant_engine) as unbound:
+                with pytest.raises(PermissionError,match="authenticated tenant"):
+                    search_similar_chunks(unbound,own,provider)
+                assert not unbound.in_transaction()
+
+        # Data-layer tests intentionally omit application tenant predicates.
+        # Identical vectors must not make another tenant's content retrievable.
+        for subject, other in ((one,two),(two,one)):
+            with Session(tenant_engine) as session:
+                bind_authenticated_tenant(session,subject)
+                query = text(
+                    "SELECT e.id,c.content FROM public.embedding_records e "
+                    "JOIN public.document_chunks c ON c.id=e.chunk_id "
+                    "ORDER BY e.embedding <=> CAST(:vector AS vector),e.id LIMIT 40"
+                )
+                rows = session.execute(query,{"vector":vector}).all()
+                assert len(rows) == 20
+                assert all(row.id.startswith(subject) and row.content==subject+"-marker" for row in rows)
+                assert session.execute(text(
+                    "SELECT id FROM public.embedding_records WHERE id=:id"
+                ),{"id":other+"-doc-1-chunk-1-vec"}).scalar_one_or_none() is None
+                # Neither a visible embedding's relationship nor a foreign
+                # embedding can be modified to escape the owner scope.
+                with pytest.raises(DBAPIError) as error:
+                    with session.begin_nested():
+                        session.execute(text(
+                            "UPDATE public.embedding_records SET chunk_id=:foreign "
+                            "WHERE id=:own"
+                        ),{"foreign":other+"-doc-1-chunk-2","own":subject+"-doc-1-chunk-1-vec"})
+                assert error.value.orig.sqlstate=="42501"
+                assert session.execute(text(
+                    "DELETE FROM public.embedding_records WHERE id=:foreign"
+                ),{"foreign":other+"-doc-1-chunk-1-vec"}).rowcount==0
+                child = subject+"-doc-1-chunk-2"
+                parent = subject+"-doc-1-chunk-1"
+                session.execute(text(
+                    "UPDATE public.document_chunks SET parent_chunk_id=:parent WHERE id=:child"
+                ),{"parent":parent,"child":child})
+                for foreign in (other+"-doc-1-chunk-1",subject+"-doc-2-chunk-1"):
+                    with pytest.raises(DBAPIError) as error:
+                        with session.begin_nested():
+                            session.execute(text(
+                                "UPDATE public.document_chunks SET parent_chunk_id=:parent WHERE id=:child"
+                            ),{"parent":foreign,"child":child})
+                    assert error.value.orig.sqlstate == "23503"
+                # Unit relationship is now enforced on write by validated FK,
+                # so the signed read predicate can avoid the nested RLS lookup.
+                # Seed temporary units with owner context; rollback below.
+                unit = subject+"-doc-1-unit"
+                other_doc_unit = subject+"-doc-2-unit"
+                for doc_id, unit_id in ((subject+"-doc-1",unit),(subject+"-doc-2",other_doc_unit)):
+                    session.execute(text(
+                        "INSERT INTO public.document_units "
+                        "(id,document_id,unit_index,unit_type,source_label,content,content_hash,"
+                        "char_count,word_count,created_at,updated_at) "
+                        "VALUES (:unit,:doc,1,'text','synthetic','marker',"
+                        "encode(sha256(convert_to('marker','UTF8')),'hex'),6,1,now(),now())"
+                    ),{"unit":unit_id,"doc":doc_id})
+                session.execute(text(
+                    "UPDATE public.document_chunks SET document_unit_id=:unit WHERE id=:child"
+                ),{"unit":unit,"child":child})
+                for invalid_unit in (other_doc_unit,other+"-doc-1-unit"):
+                    with pytest.raises(DBAPIError) as error:
+                        with session.begin_nested():
+                            session.execute(text(
+                                "UPDATE public.document_chunks SET document_unit_id=:unit WHERE id=:child"
+                            ),{"unit":invalid_unit,"child":child})
+                    assert error.value.orig.sqlstate=="23503"
+                assert session.execute(text(
+                    "SELECT document_unit_id FROM public.document_chunks WHERE id=:child"
+                ),{"child":child}).scalar_one()==unit
+                # Parent deletion clears only parent reference, never document_id.
+                session.execute(text("DELETE FROM public.document_chunks WHERE id=:id"),{"id":parent})
+                relation = session.execute(text(
+                    "SELECT document_id,parent_chunk_id FROM public.document_chunks WHERE id=:id"
+                ),{"id":child}).one()
+                assert relation.document_id==subject+"-doc-1" and relation.parent_chunk_id is None
+                session.execute(text("DELETE FROM public.document_units WHERE id=:unit"),{"unit":unit})
+                assert session.execute(text("SELECT id FROM public.document_chunks WHERE id=:child"),
+                                       {"child":child}).scalar_one_or_none() is None
+                session.rollback()
+        with owner_engine.connect() as raw:
+            assert raw.execute(text("SELECT count(*) FROM public.embedding_records")).scalar_one()==40
+
+        # Exercise actual password login, refresh/logout and tenant document API
+        # with independent real credentials. No external services or paid calls.
+        auth_url = url.set(database=dbname, username="aqlyra_auth_login",
+                           password=service_passwords["aqlyra_auth_login"])
+        auth_engine = create_engine(auth_url, pool_size=2,max_overflow=0,hide_parameters=True)
+        monkeypatch.setattr(settings, "TENANT_RLS_AUTH_DATABASE_URL",
+                            SecretStr(auth_url.render_as_string(hide_password=False)))
+        monkeypatch.setattr(connection_module, "_auth_session_factory",
+                            lambda: sessionmaker(bind=auth_engine,autoflush=False))
+        recovery_url = url.set(database=dbname, username="aqlyra_recovery_login",
+                               password=service_passwords["aqlyra_recovery_login"])
+        recovery_engine = create_engine(recovery_url,pool_size=1,max_overflow=0,hide_parameters=True)
+        monkeypatch.setattr(settings,"TENANT_RLS_RECOVERY_DATABASE_URL",
+                            SecretStr(recovery_url.render_as_string(hide_password=False)))
+        monkeypatch.setattr(connection_module,"_recovery_session_factory",
+                            lambda: sessionmaker(bind=recovery_engine,autoflush=False))
+        from app.api import auth as auth_api
+        reset_codes = {}
+        monkeypatch.setattr(auth_api,"send_password_reset_email",
+                            lambda recipient_email,code: reset_codes.update({recipient_email:code}))
+        enrollment_url = url.set(database=dbname, username="aqlyra_enrollment_login",
+                                 password=service_passwords["aqlyra_enrollment_login"])
+        enrollment_engine = create_engine(enrollment_url,pool_size=1,max_overflow=0,hide_parameters=True)
+        monkeypatch.setattr(settings,"TENANT_RLS_ENROLLMENT_DATABASE_URL",
+                            SecretStr(enrollment_url.render_as_string(hide_password=False)))
+        monkeypatch.setattr(connection_module,"_enrollment_session_factory",
+                            lambda: sessionmaker(bind=enrollment_engine,autoflush=False))
+        verification_codes = {}
+        monkeypatch.setattr(auth_api,"send_verification_email",
+                            lambda recipient_email,code: verification_codes.update({recipient_email:code}))
+        google_url = url.set(database=dbname, username="aqlyra_google_login",
+                             password=service_passwords["aqlyra_google_login"])
+        google_engine = create_engine(google_url,pool_size=1,max_overflow=0,hide_parameters=True)
+        monkeypatch.setattr(settings,"TENANT_RLS_GOOGLE_DATABASE_URL",
+                            SecretStr(google_url.render_as_string(hide_password=False)))
+        monkeypatch.setattr(connection_module,"_google_session_factory",
+                            lambda: sessionmaker(bind=google_engine,autoflush=False,expire_on_commit=False))
+        # This matrix makes many login requests; dedicated rate-limit tests
+        # remain required and this fixture does not claim rate-limit evidence.
+        monkeypatch.setattr(settings,"RATE_LIMIT_LOGIN_IP_LIMIT",50)
+        admin_url = url.set(database=dbname, username="aqlyra_admin_login",
+                            password=service_passwords["aqlyra_admin_login"])
+        admin_engine = create_engine(admin_url,pool_size=1,max_overflow=0,hide_parameters=True)
+        monkeypatch.setattr(settings,"TENANT_RLS_ADMIN_DATABASE_URL",
+                            SecretStr(admin_url.render_as_string(hide_password=False)))
+        monkeypatch.setattr(connection_module,"_admin_session_factory",
+                            lambda: sessionmaker(bind=admin_engine,autoflush=False))
+        from app.api.admin import router as admin_router
+        test_app = FastAPI()
+        test_app.include_router(admin_router,prefix="/api/v1")
+        test_app.include_router(document_router, prefix="/api/v1")
+        test_app.include_router(auth_router, prefix="/api/v1")
+        def get_restricted_db():
+            with Session(tenant_engine) as session:
+                yield session
+        test_app.dependency_overrides[get_db] = get_restricted_db
+        with TestClient(test_app) as client:
+            for subject, other in ((one,two),(two,one)):
+                login = client.post("/api/v1/auth/login",json={
+                    "email":subject+"@example.com","password":synthetic_password,
+                })
+                assert login.status_code == 200
+                token = login.json()["access_token"]
+                refresh = client.post("/api/v1/auth/refresh",json={"refresh_token":login.json()["refresh_token"]})
+                assert refresh.status_code == 200
+                headers = {"Authorization":"Bearer " + refresh.json()["access_token"]}
+                listing = client.get("/api/v1/documents", headers=headers)
+                assert listing.status_code == 200
+                assert listing.json()["total"] == 20
+                assert all(item["id"].startswith(subject) for item in listing.json()["items"])
+                assert other not in listing.text
+                own = client.get("/api/v1/documents/" + subject + "-doc-1", headers=headers)
+                assert own.status_code == 200
+                forged = {**headers, "X-Tenant-Assertion": "forged", "X-Tenant-ID":other}
+                foreign = client.get("/api/v1/documents/" + other + "-doc-1", headers=forged)
+                assert foreign.status_code == 404 and other not in foreign.text
+                foreign_file = client.get("/api/v1/documents/" + other + "-doc-1/content",headers=headers)
+                assert foreign_file.status_code == 404 and other not in foreign_file.text
+                assert "location" not in foreign_file.headers
+                denied = client.delete("/api/v1/documents/" + other + "-doc-1", headers=headers)
+                assert denied.status_code == 404
+                logout = client.post("/api/v1/auth/logout",headers=headers)
+                assert logout.status_code == 200
+                assert client.get("/api/v1/documents",headers={"Authorization":"Bearer "+token}).status_code == 401
+            assert client.get("/api/v1/documents").status_code == 401
+            email=one+"@example.com"
+            other_email=two+"@example.com"
+            prior_login=client.post("/api/v1/auth/login",json={"email":email,"password":synthetic_password})
+            assert prior_login.status_code==200
+            assert client.post("/api/v1/auth/request-password-reset",json={"email":email}).status_code==200
+            assert email in reset_codes and other_email not in reset_codes
+            code=reset_codes[email]
+            new_password=secrets.token_urlsafe(24)
+            wrong=client.post("/api/v1/auth/reset-password",json={
+                "email":other_email,"code":code,"new_password":new_password})
+            assert wrong.status_code==400
+            payload={"email":email,"code":code,"new_password":new_password}
+            assert client.post("/api/v1/auth/reset-password",json=payload).status_code==200
+            assert client.post("/api/v1/auth/reset-password",json=payload).status_code==400
+            old_headers={"Authorization":"Bearer "+prior_login.json()["access_token"]}
+            assert client.get("/api/v1/documents",headers=old_headers).status_code==401
+            assert client.post("/api/v1/auth/refresh",json={
+                "refresh_token":prior_login.json()["refresh_token"]}).status_code==401
+            assert client.post("/api/v1/auth/login",json={"email":email,"password":synthetic_password}).status_code==401
+            assert client.post("/api/v1/auth/login",json={"email":email,"password":new_password}).status_code==200
+            assert client.post("/api/v1/auth/login",json={"email":other_email,"password":synthetic_password}).status_code==200
+            # Signup remains pending until mailbox OTP and password proof.
+            monkeypatch.setattr(settings,"EMAIL_VERIFICATION_REQUIRED",True)
+            signup_email="enroll-"+uuid4().hex+"@example.com"
+            signup_password=secrets.token_urlsafe(24)
+            signup={"email":signup_email,"username":"enroll_"+uuid4().hex[:12],"password":signup_password}
+            registered=client.post("/api/v1/auth/register",json=signup)
+            assert registered.status_code==201
+            assert registered.json()["email_verified_at"] is None
+            assert signup_email in verification_codes
+            assert client.post("/api/v1/auth/login",json={"email":signup_email,"password":signup_password}).status_code==403
+            payload={"verification_token":registered.json()["verification_token"],
+                     "code":verification_codes[signup_email],"password":signup_password}
+            wrong_proof={**payload,"password":"incorrect-synthetic-password"}
+            assert client.post("/api/v1/auth/verify-email",json=wrong_proof).status_code==400
+            verified=client.post("/api/v1/auth/verify-email",json=payload)
+            assert verified.status_code==200
+            assert verified.json()["user"]["email_verified_at"] is not None
+            assert client.post("/api/v1/auth/verify-email",json=payload).status_code==400
+            enrolled_headers={"Authorization":"Bearer "+verified.json()["access_token"]}
+            empty=client.get("/api/v1/documents",headers=enrolled_headers)
+            assert empty.status_code==200 and empty.json()["total"]==0
+            assert client.post("/api/v1/auth/refresh",json={
+                "refresh_token":verified.json()["refresh_token"]}).status_code==200
+            # Mail delivery failure leaves only a recoverable, unverified account.
+            failure_email="pending-"+uuid4().hex+"@example.com"
+            failure_signup={"email":failure_email,"username":"pending_"+uuid4().hex[:12],"password":signup_password}
+            def fail_mail(**kwargs):
+                raise auth_api.EmailDeliveryError("synthetic")
+            monkeypatch.setattr(auth_api,"send_verification_email",fail_mail)
+            assert client.post("/api/v1/auth/register",json=failure_signup).status_code==503
+            monkeypatch.setattr(auth_api,"send_verification_email",
+                                lambda recipient_email,code: verification_codes.update({recipient_email:code}))
+            resend=client.post("/api/v1/auth/resend-verification",json={"email":failure_email})
+            assert resend.status_code==200 and resend.json()["verification_token"]
+            claimed=client.post("/api/v1/auth/claim-pending-email",json={
+                "verification_token":resend.json()["verification_token"],
+                "code":verification_codes[failure_email],"username":"claim_"+uuid4().hex[:12],
+                "new_password":secrets.token_urlsafe(24)})
+            assert claimed.status_code==200
+
+            # Real Google route and real restricted database; only external
+            # token verification is stubbed, no network or real accounts.
+            from app.services.google_identity_service import GoogleIdentity, InvalidGoogleCredentialError
+            identities = {}
+            def fake_google(credential):
+                if credential not in identities:
+                    raise InvalidGoogleCredentialError("synthetic invalid credential")
+                return identities[credential]
+            monkeypatch.setattr(auth_api,"verify_google_credential",fake_google)
+            def google_call(identity):
+                credential=secrets.token_urlsafe(32)
+                identities[credential]=identity
+                return client.post("/api/v1/auth/google",json={"credential":credential})
+            assert client.post("/api/v1/auth/google",json={
+                "credential":"invalid-synthetic-google-token"}).status_code==401
+            assert google_call(GoogleIdentity("synthetic-foreign","third-party@example.com",False)).status_code==409
+            # Never silently attach Google to an existing verified password account.
+            assert google_call(GoogleIdentity("synthetic-link",email,True)).status_code==409
+            google_email="google-"+uuid4().hex+"@gmail.com"
+            fresh_identity=GoogleIdentity("synthetic-"+uuid4().hex,google_email,True)
+            fresh_google=google_call(fresh_identity)
+            assert fresh_google.status_code==200
+            google_user=fresh_google.json()["user"]["id"]
+            assert google_call(fresh_identity).json()["user"]["id"]==google_user
+            assert client.get("/api/v1/documents",headers={
+                "Authorization":"Bearer "+fresh_google.json()["access_token"]}).json()["total"]==0
+            assert client.post("/api/v1/auth/refresh",json={
+                "refresh_token":fresh_google.json()["refresh_token"]}).status_code==200
+            pending_email="pending-google-"+uuid4().hex+"@gmail.com"
+            pending=client.post("/api/v1/auth/register",json={
+                "email":pending_email,"username":"goog_"+uuid4().hex[:12],"password":signup_password})
+            assert pending.status_code==201
+            reclaimed=google_call(GoogleIdentity("synthetic-"+uuid4().hex,pending_email,True))
+            assert reclaimed.status_code==200 and reclaimed.json()["user"]["id"]==pending.json()["id"]
+            assert client.post("/api/v1/auth/login",json={
+                "email":pending_email,"password":signup_password}).status_code==401
+            # Real admin API using only a separately allowlisted immutable ID.
+            monkeypatch.setattr(settings,"ADMIN_USER_IDS",one)
+            monkeypatch.setattr(settings,"ADMIN_OWNER_EMAIL",other_email)
+            with owner_engine.connect() as raw:
+                epochs = dict(raw.execute(text(
+                    "SELECT id,auth_epoch FROM public.users WHERE id IN (:one,:two)"
+                ),{"one":one,"two":two}).all())
+                account_count = raw.execute(text("SELECT count(*) FROM public.users")).scalar_one()
+            def bearer(subject):
+                return {"Authorization":"Bearer "+create_access_token(subject=subject,token_version=epochs[subject])}
+            for route in ("/overview","/rag-coverage"):
+                assert client.get("/api/v1/admin"+route).status_code==401
+                assert client.get("/api/v1/admin"+route,headers=bearer(two)).status_code==403
+            overview=client.get("/api/v1/admin/overview",headers=bearer(one))
+            assert overview.status_code==200
+            assert overview.json()["users"]["registered_total"]==account_count
+            assert overview.json()["users"]["documents_total"]==40
+            assert len(overview.json()["users"]["signups_last_7_days"])==7
+            assert "no-store" in overview.headers["cache-control"]
+            coverage=client.get("/api/v1/admin/rag-coverage",headers=bearer(one))
+            assert coverage.status_code==200
+            assert coverage.json()["semantic_index"]["eligible_chunks"]==1000
+            assert coverage.json()["semantic_index"]["indexed_chunks"]==0
+            assert one not in overview.text and two not in overview.text
+            assert one not in coverage.text and two not in coverage.text
+        with admin_engine.connect() as admin:
+            admin.exec_driver_sql("SET LOCAL ROLE aqlyra_admin_runtime")
+            assert admin.execute(text("SELECT aqlyra_admin_metrics.overview()")).scalar_one()["users"]["documents_total"]==40
+            for forbidden in (
+                "SELECT hashed_password FROM public.users",
+                "SELECT content FROM public.document_chunks",
+                "SELECT object_key FROM public.cloud_upload_intents",
+                "SELECT id FROM public.documents",
+                "UPDATE public.users SET auth_epoch=0",
+                "SET ROLE aqlyra_metrics_owner",
+            ):
+                with pytest.raises(DBAPIError) as error:
+                    with admin.begin_nested():
+                        admin.exec_driver_sql(forbidden)
+                assert error.value.orig.sqlstate=="42501"
+            admin.rollback()
+        with Session(tenant_engine) as session:
+            bind_authenticated_tenant(session,one)
+            with pytest.raises(DBAPIError) as error:
+                session.execute(text("SELECT aqlyra_admin_metrics.overview()"))
+            assert error.value.orig.sqlstate=="42501"
+        with google_engine.connect() as google:
+            google.exec_driver_sql("SET LOCAL ROLE aqlyra_google_runtime")
+            assert google.execute(text(
+                "UPDATE public.users SET google_subject='forged-link' WHERE id=:id"
+            ),{"id":one}).rowcount==0
+            assert google.execute(text(
+                "UPDATE public.users SET google_subject='forged-relink' WHERE id=:id"
+            ),{"id":google_user}).rowcount==0
+            for forbidden in ("SELECT hashed_password FROM public.users","DELETE FROM public.users",
+                              "SELECT id FROM public.documents","SELECT session_id FROM public.refresh_sessions",
+                              "SELECT user_id FROM public.password_reset_codes"):
+                with pytest.raises(DBAPIError) as error:
+                    with google.begin_nested():
+                        google.exec_driver_sql(forbidden)
+                assert error.value.orig.sqlstate=="42501"
+            google.rollback()
+        with enrollment_engine.connect() as enrollment:
+            enrollment.exec_driver_sql("SET LOCAL ROLE aqlyra_enrollment_runtime")
+            # Existing verified accounts are outside UPDATE policy, including
+            # attempted password/epoch changes; no user deletion or token table reads.
+            assert enrollment.execute(text(
+                "UPDATE public.users SET auth_epoch=auth_epoch+1 WHERE id=:id"
+            ),{"id":one}).rowcount==0
+            for forbidden in ("DELETE FROM public.users","SELECT id FROM public.documents",
+                              "SELECT session_id FROM public.refresh_sessions",
+                              "SELECT user_id FROM public.password_reset_codes"):
+                with pytest.raises(DBAPIError) as error:
+                    with enrollment.begin_nested():
+                        enrollment.exec_driver_sql(forbidden)
+                assert error.value.orig.sqlstate=="42501"
+            enrollment.rollback()
+        with recovery_engine.connect() as recovery:
+            recovery.exec_driver_sql("SET LOCAL ROLE aqlyra_recovery_runtime")
+            for table in ("public.documents","public.refresh_sessions","public.email_verification_codes"):
+                assert recovery.execute(text("SELECT has_table_privilege(current_user,:table,'SELECT')"),{"table":table}).scalar_one() is False
+            assert recovery.execute(text("SELECT has_column_privilege(current_user,'public.users','hashed_password','SELECT')")).scalar_one() is False
+            assert recovery.execute(text("SELECT has_column_privilege(current_user,'public.users','email','UPDATE')")).scalar_one() is False
+            # Actual SQL denial, not merely introspection; keep privileges tight.
+            for forbidden in (
+                "SELECT hashed_password FROM public.users",
+                "SELECT google_subject FROM public.users",
+                "SELECT id FROM public.documents",
+                "SELECT session_id FROM public.refresh_sessions",
+            ):
+                with pytest.raises(DBAPIError) as error:
+                    with recovery.begin_nested():
+                        recovery.exec_driver_sql(forbidden)
+                assert error.value.orig.sqlstate=="42501"
+            recovery.rollback()
+        with Session(recovery_engine) as wrong_service:
+            wrong_service.info[connection_module._AUTH_INFO_KEY] = True
+            with pytest.raises(RuntimeError,match="isolated auth login"):
+                wrong_service.execute(text("SELECT 1"))
+        with Session(auth_engine) as wrong_service:
+            wrong_service.info[connection_module._RECOVERY_INFO_KEY] = True
+            with pytest.raises(RuntimeError,match="isolated auth login"):
+                wrong_service.execute(text("SELECT 1"))
+        # Actual auth login cannot read private documents or change credentials.
+        with auth_engine.connect() as auth:
+            auth.exec_driver_sql("SET LOCAL ROLE aqlyra_auth_runtime")
+            assert auth.execute(text("SELECT has_table_privilege(current_user,'public.documents','SELECT')")).scalar_one() is False
+            assert auth.execute(text("SELECT has_column_privilege(current_user,'public.users','hashed_password','UPDATE')")).scalar_one() is False
+            assert auth.execute(text("SELECT has_table_privilege(current_user,'public.users','DELETE')")).scalar_one() is False
+
+        # Real queue login: atomic concurrent claims, no raw private data.
+        from app.services import knowledge_index_queue as queue
+        from datetime import timedelta
+        worker_url = url.set(database=dbname,username="aqlyra_worker_login",
+                             password=service_passwords["aqlyra_worker_login"])
+        worker_engine = create_engine(worker_url,pool_size=2,max_overflow=0,hide_parameters=True)
+        monkeypatch.setattr(settings,"TENANT_RLS_WORKER_DATABASE_URL",
+                            SecretStr(worker_url.render_as_string(hide_password=False)))
+        monkeypatch.setattr(connection_module,"_worker_queue_session_factory",
+                            lambda: sessionmaker(bind=worker_engine,autoflush=False))
+        monkeypatch.setattr(queue,"SessionLocal",sessionmaker(bind=tenant_engine,autoflush=False))
+        with owner_engine.begin() as raw:
+            for subject in (one,two):
+                raw.execute(text("UPDATE public.documents SET status='queued',file_extension='.txt',"
+                                 "storage_path='cloud://synthetic/'||id WHERE id=:id"),
+                            {"id":subject+"-doc-1"})
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            claims=list(pool.map(lambda _:queue._claim_signed_document(),range(2)))
+        assert all(claims)
+        assert {c[0] for c in claims}=={one+"-doc-1",two+"-doc-1"}
+        assert queue._claim_signed_document() is None
+        for document_id,owner_id,claim_time in claims:
+            other=two if owner_id==one else one
+            with Session(tenant_engine) as db:
+                bind_authenticated_tenant(db,other)
+                with pytest.raises(PermissionError):
+                    queue._load_signed_claim(db,document_id,owner_id,claim_time)
+                assert queue._load_signed_claim(db,document_id,other,claim_time) is None
+            with Session(tenant_engine) as db:
+                bind_authenticated_tenant(db,owner_id)
+                assert queue._load_signed_claim(db,document_id,owner_id,claim_time-timedelta(seconds=1)) is None
+                assert queue._load_signed_claim(db,document_id,owner_id,claim_time).user_id==owner_id
+        with worker_engine.connect() as raw:
+            raw.exec_driver_sql("SET LOCAL ROLE aqlyra_worker_runtime")
+            for forbidden in ("SELECT storage_path FROM public.documents","SELECT content FROM public.document_chunks",
+                              "UPDATE public.documents SET status='ready'","SET ROLE aqlyra_queue_owner",
+                              "SELECT aqlyra_admin_metrics.overview()"):
+                with pytest.raises(DBAPIError) as error:
+                    with raw.begin_nested():
+                        raw.exec_driver_sql(forbidden)
+                assert error.value.orig.sqlstate=="42501"
+            raw.rollback()
+        with Session(tenant_engine) as db:
+            bind_authenticated_tenant(db,one)
+            with pytest.raises(DBAPIError) as error:
+                db.execute(text("SELECT * FROM aqlyra_worker_queue.claim_next()"))
+            assert error.value.orig.sqlstate=="42501"
+        with owner_engine.begin() as raw:
+            raw.execute(text("UPDATE public.documents SET updated_at=now()-interval '31 minutes' WHERE id=:id"),
+                        {"id":one+"-doc-1"})
+        assert queue._reclaim_signed_documents()==1
+        reclaimed=queue._claim_signed_document()
+        assert reclaimed[0:2]==(one+"-doc-1",one)
+        assert reclaimed[2]!=next(c[2] for c in claims if c[1]==one)
+        with owner_engine.begin() as raw:
+            raw.execute(text("UPDATE public.documents SET status='ready',file_extension='txt',storage_path='synthetic/path' "
+                             "WHERE id IN (:a,:b)"),{"a":one+"-doc-1","b":two+"-doc-1"})
+
+        # Real quota service: positive, idempotent, atomic usage events.
+        from decimal import Decimal
+        from datetime import datetime, timezone
+        from app.services.agent_harness_service import _record_daily_usage, AgentBudgetUnavailable
+        quota_url = url.set(database=dbname,username="aqlyra_quota_login",
+                            password=service_passwords["aqlyra_quota_login"])
+        quota_engine = create_engine(quota_url,pool_size=2,max_overflow=0,hide_parameters=True)
+        monkeypatch.setattr(settings,"TENANT_RLS_QUOTA_DATABASE_URL",
+                            SecretStr(quota_url.render_as_string(hide_password=False)))
+        monkeypatch.setattr(connection_module,"_quota_session_factory",
+                            lambda: sessionmaker(bind=quota_engine,autoflush=False))
+        day = datetime.now(timezone.utc).date()
+        event = str(uuid4())
+        event_sql = text("SELECT aqlyra_quota.record_usage(CAST(:run AS uuid),CAST(:owner AS uuid),"
+                         "CAST(:day AS date),:in_tokens,:out_tokens,CAST(:cost AS numeric))")
+        values={"run":event,"owner":one,"day":day,"in_tokens":10,"out_tokens":5,"cost":Decimal("0.00001000")}
+        def submit_usage(_):
+            with quota_engine.begin() as quota:
+                quota.exec_driver_sql("SET LOCAL ROLE aqlyra_quota_runtime")
+                return quota.execute(event_sql,values).scalar_one()
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            assert sorted(pool.map(submit_usage,range(2)))==[False,True]
+        with quota_engine.connect() as quota:
+            quota.exec_driver_sql("SET LOCAL ROLE aqlyra_quota_runtime")
+            for bad in ({**values,"owner":two},
+                        {**values,"run":str(uuid4()),"cost":Decimal("-1")},
+                        {**values,"run":str(uuid4()),"in_tokens":-1},
+                        {**values,"run":str(uuid4()),"day":day+timedelta(days=1)}):
+                with pytest.raises(DBAPIError) as error:
+                    with quota.begin_nested():
+                        quota.execute(event_sql,bad)
+                assert error.value.orig.sqlstate=="22023"
+            for forbidden in ("SELECT * FROM public.agent_daily_usage",
+                              "DELETE FROM aqlyra_quota.usage_events",
+                              "UPDATE public.agent_daily_usage SET cost_usd=0",
+                              "SELECT content FROM public.document_chunks",
+                              "SET ROLE aqlyra_quota_owner"):
+                with pytest.raises(DBAPIError) as error:
+                    with quota.begin_nested():
+                        quota.exec_driver_sql(forbidden)
+                assert error.value.orig.sqlstate=="42501"
+            quota.rollback()
+        second_event = str(uuid4())
+        with Session(tenant_engine) as db:
+            bind_authenticated_tenant(db,two)
+            with pytest.raises(PermissionError):
+                _record_daily_usage(db,user_id=one,usage_date=day.isoformat(),
+                                    input_tokens=10,output_tokens=5,cost=Decimal("0.01"),run_id=second_event)
+            _record_daily_usage(db,user_id=two,usage_date=day.isoformat(),
+                                input_tokens=10,output_tokens=5,cost=Decimal("0.01"),run_id=second_event)
+            with pytest.raises(AgentBudgetUnavailable,match="already settled"):
+                _record_daily_usage(db,user_id=two,usage_date=day.isoformat(),
+                                    input_tokens=10,output_tokens=5,cost=Decimal("0.01"),run_id=second_event)
+            usage=db.execute(text("SELECT user_id,request_count,cost_usd FROM public.agent_daily_usage")).all()
+            assert usage==[(two,1,Decimal("0.01"))]
+            for forbidden in (event_sql, text("UPDATE public.agent_daily_usage SET cost_usd=0")):
+                with pytest.raises(DBAPIError) as error:
+                    with db.begin_nested():
+                        db.execute(forbidden,values if forbidden is event_sql else {})
+                assert error.value.orig.sqlstate=="42501"
+        with owner_engine.connect() as raw:
+            usage=dict(raw.execute(text("SELECT user_id,request_count FROM public.agent_daily_usage")).all())
+            assert usage=={one:1,two:1}
+            assert raw.execute(text("SELECT count(*) FROM aqlyra_quota.usage_events")).scalar_one()==2
+
+        # Paired warmed local queries on the same synthetic dataset. Baseline
+        # is owner-filtered application SQL; restricted samples include the
+        # real signed transaction hook. This is a diagnostic, not provider SLA.
+        query = text("SELECT count(*) FROM public.document_chunks c JOIN public.documents d "
+                     "ON d.id=c.document_id WHERE d.user_id=:subject")
+        samples = {"baseline_ms": [], "signed_ms": []}
+        phase_samples = {"signed_setup_ms": [], "signed_statement_ms": []}
+        for i in range(35):
+            subject = one if i % 2 == 0 else two
+            for label, db_engine in (("baseline_ms",owner_engine),("signed_ms",tenant_engine)):
+                start = perf_counter()
+                if label == "baseline_ms":
+                    with db_engine.connect() as raw:
+                        assert raw.execute(query,{"subject":subject}).scalar_one() == 500
+                else:
+                    with Session(db_engine) as session:
+                        bind_authenticated_tenant(session,subject)
+                        # Connection acquisition triggers the actual after_begin
+                        # hook; separate timing is diagnostic only, not the gate.
+                        session.connection()
+                        ready = perf_counter()
+                        assert session.execute(query,{"subject":subject}).scalar_one() == 500
+                        finished = perf_counter()
+                        if i >= 5:
+                            phase_samples["signed_setup_ms"].append((ready-start)*1000)
+                            phase_samples["signed_statement_ms"].append((finished-ready)*1000)
+                elapsed = (perf_counter()-start)*1000
+                if i >= 5:
+                    samples[label].append(elapsed)
+        def percentile(values, fraction):
+            return round(sorted(values)[math.ceil(len(values)*fraction)-1],3)
+        report = {label: {"p50":percentile(values,.5), "p95":percentile(values,.95)}
+                  for label,values in samples.items()}
+        report["p95_regression_pct"] = round(
+            (report["signed_ms"]["p95"]/max(report["baseline_ms"]["p95"],0.001)-1)*100,2)
+        report["regression_over_20_pct"] = report["p95_regression_pct"] > 20
+        report["phase_diagnostics"] = {
+            label: {"p50":percentile(values,.5), "p95":percentile(values,.95)}
+            for label,values in phase_samples.items()
+        }
+        report["samples_per_arm"] = 30
+        report["signed_policy_expression"] = "statement_initplan_chunk_unit_embedding_semijoins_validated_unit_fk"
+        # Report a bounded EXPLAIN ANALYZE diagnostic, outside timed samples.
+        # No query text, private rows or full plan is logged.
+        with Session(tenant_engine) as session:
+            bind_authenticated_tenant(session,one)
+            plan = session.execute(text("EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON) "+str(query)),
+                                   {"subject":one}).scalar_one()[0]
+            report["signed_plan_diagnostic"] = {
+                "planning_ms":plan["Planning Time"],"execution_ms":plan["Execution Time"],
+                "root_node":plan["Plan"]["Node Type"],
+                "shared_hit_blocks":plan["Plan"].get("Shared Hit Blocks",0),
+                "shared_read_blocks":plan["Plan"].get("Shared Read Blocks",0),
+            }
+        report["transaction_setup_sql_calls"] = 2
+        # Keep original end-to-end comparison and >20% warning unchanged.
+        report["performance_gate_met"] = not report["regression_over_20_pct"]
+        report["synthetic_documents"] = 40
+        report["synthetic_chunks"] = 1000
+        report["environment"] = "disposable_local_ci_not_provider"
+
+        # Additional diagnostic: actual dense SQL over identical synthetic
+        # vectors, two retrieval statements per transaction. The original
+        # single-query gate above stays unchanged and authoritative.
+        dense_sql = text(
+            "SELECT e.id FROM public.embedding_records e "
+            "JOIN public.document_chunks c ON c.id=e.chunk_id "
+            "JOIN public.documents d ON d.id=c.document_id "
+            "WHERE d.user_id=:subject AND d.status='ready' "
+            "AND e.content_hash=c.content_hash AND e.provider_name='synthetic' "
+            "AND e.model_name='identical' AND e.dimension=384 "
+            "ORDER BY e.embedding <=> CAST(:vector AS vector),e.id LIMIT 8"
+        )
+        dense_samples = {"baseline_ms": [], "signed_ms": []}
+        for i in range(35):
+            subject = one if i % 2 == 0 else two
+            params = {"subject":subject,"vector":vector}
+            # Alternate the arm order to reduce fixed-order warm-cache bias.
+            arms = ("baseline_ms","signed_ms") if i % 2 == 0 else ("signed_ms","baseline_ms")
+            for label in arms:
+                start = perf_counter()
+                if label == "baseline_ms":
+                    with owner_engine.connect() as raw:
+                        for _ in range(2):
+                            ids = raw.execute(dense_sql,params).scalars().all()
+                            assert len(ids)==8 and all(x.startswith(subject) for x in ids)
+                else:
+                    with Session(tenant_engine) as session:
+                        bind_authenticated_tenant(session,subject)
+                        for _ in range(2):
+                            ids = session.execute(dense_sql,params).scalars().all()
+                            assert len(ids)==8 and all(x.startswith(subject) for x in ids)
+                if i >= 5:
+                    dense_samples[label].append((perf_counter()-start)*1000)
+        report["dense_two_queries_diagnostic"] = {
+            label:{"p50":percentile(values,.5),"p95":percentile(values,.95)}
+            for label,values in dense_samples.items()
+        }
+        dense_report = report["dense_two_queries_diagnostic"]
+        dense_report["p95_regression_pct"] = round(
+            (dense_report["signed_ms"]["p95"]/max(dense_report["baseline_ms"]["p95"],.001)-1)*100,2)
+        dense_report["samples_per_arm"] = 30
+        dense_report["queries_per_transaction"] = 2
+        dense_report["not_a_release_gate"] = True
+
+        # Time transactional migration rollback on isolated data. No policy
+        # disabling or permissive changes are committed. Compare complete
+        # policy fingerprints and row counts before and after.
+        audit_sql = (RLS / "tenant_isolation_catalog_audit.sql").read_text()
+        with tenant_engine.connect() as raw:
+            prior = raw.execute(text(audit_sql)).mappings().one()
+            assert prior["trusted_catalog_shape_met"] is True, dict(prior)
+            assert prior["same_document_parent_fk_validated"] is True
+            assert prior["same_document_unit_fk_validated"] is True
+            assert prior["production_approved"] is False
+            # Candidate fingerprints for independent review, not self-approved manifest.
+            print("RLS_CATALOG_CANDIDATE " + json.dumps({
+                "server_major":prior["server_major"],
+                "policies":prior["policy_fingerprints"],
+                "account_challenge_policies":prior["account_challenge_policy_fingerprints"],
+                "service_roles":prior["service_role_fingerprints"],
+                "service_memberships":prior["service_membership_inventory"],
+                "metrics_functions":prior["metrics_function_fingerprints"],
+                "queue_functions":prior["queue_function_fingerprints"],
+                "quota_functions":prior["quota_function_fingerprints"],
+                "verifier_sha256":prior["verifier_definition_sha256"],
+                "assertion_installer_sha256":prior["assertion_installer_sha256"],
+                "trusted_catalog_shape_met":prior["trusted_catalog_shape_met"],
+                "reviewed_definition_match_proven":False,
+                "production_approved":False,
+            },sort_keys=True),flush=True)
+        migration_engine = create_engine(
+            url.set(database=dbname, username="aqlyra_migration_login",
+                    password=service_passwords["aqlyra_migration_login"]),
+            hide_parameters=True,
+        )
+        try:
+            start = perf_counter()
+            with migration_engine.connect() as migration:
+                tx = migration.begin()
+                migration.exec_driver_sql("SET LOCAL ROLE aqlyra_migration_owner")
+                migration.exec_driver_sql(
+                    "ALTER TABLE public.documents NO FORCE ROW LEVEL SECURITY"
+                )
+                assert migration.execute(text(
+                    "SELECT relforcerowsecurity FROM pg_class WHERE oid='public.documents'::regclass"
+                )).scalar_one() is False
+                tx.rollback()
+            with tenant_engine.connect() as raw:
+                after = raw.execute(text(audit_sql)).mappings().one()
+            assert after["forced_private_tables"] == 20
+            assert after["same_document_parent_fk_validated"] is True
+            assert after["same_document_unit_fk_validated"] is True
+            assert after["policy_fingerprints"] == prior["policy_fingerprints"]
+            for field in ("account_challenge_policy_fingerprints","service_role_fingerprints",
+                          "service_membership_inventory"):
+                assert after[field] == prior[field]
+            assert after["assertion_installer_sha256"] == prior["assertion_installer_sha256"]
+            assert after["metrics_function_fingerprints"] == prior["metrics_function_fingerprints"]
+            assert after["queue_function_fingerprints"] == prior["queue_function_fingerprints"]
+            assert after["quota_function_fingerprints"] == prior["quota_function_fingerprints"]
+            assert after["verifier_definition_sha256"] == prior["verifier_definition_sha256"]
+            inspect(one)
+            inspect(two)
+            with owner_engine.connect() as raw:
+                assert raw.execute(text("SELECT count(*) FROM public.documents")).scalar_one() == 40
+                assert raw.execute(text("SELECT count(*) FROM public.document_chunks")).scalar_one() == 1000
+            report["transactional_rollback_seconds"] = round(perf_counter()-start,3)
+            assert report["transactional_rollback_seconds"] < 900
+        finally:
+            migration_engine.dispose()
+        print("RLS_REHEARSAL_EVIDENCE " + json.dumps(report,sort_keys=True),flush=True)
+
+        # Actual logical restore into a second new database. Use the client
+        # inside this job's service container so its major matches PG16/18.
+        # Preserve ownership and ACLs; the legacy backup script intentionally
+        # strips them and is NOT a signed-RLS recovery procedure.
+        import hashlib
+        import re
+        import subprocess
+        import tempfile
+        from app.services.user_service import authenticate_user
+
+        container_id = os.environ.get("AQ_RLS_CI_POSTGRES_CONTAINER", "")
+        assert re.fullmatch(r"[0-9a-f]{64}", container_id), "CI service container required"
+        assert re.fullmatch(r"aqlyra_rls_pool_[0-9a-f]{32}", dbname)
+        restore_name = "aqlyra_rls_restore_" + uuid4().hex
+        restore_quoted = test_engine.dialect.identifier_preparer.quote(restore_name)
+        restore_created = False
+        restored_owner = restored_tenant = restored_auth = restored_quota = None
+
+        def service_command(args, **kwargs):
+            # Do not include command output in failures: a dump/restore error
+            # may contain synthetic credential or document material.
+            result = subprocess.run(
+                ["docker", "exec", "-i", container_id, *args],
+                stderr=subprocess.DEVNULL, timeout=180, check=False, **kwargs,
+            )
+            assert result.returncode == 0, "disposable PostgreSQL utility failed"
+            return result
+
+        try:
+            # Prove the selected service sees the uniquely generated source,
+            # not some other PostgreSQL cluster on the runner.
+            identity = service_command([
+                "psql", "-XAt", "-v", "ON_ERROR_STOP=1", "-U", "postgres",
+                "-d", dbname, "-c", "SELECT count(*) FROM public.documents"
+            ], stdout=subprocess.PIPE).stdout.strip()
+            assert identity == b"40"
+            started_restore = perf_counter()
+            with tempfile.TemporaryDirectory(prefix="aqlyra-rls-restore-") as directory:
+                archive = Path(directory) / "database.dump"
+                # Private ephemeral directory; never upload this archive.
+                with archive.open("xb") as output:
+                    archive.chmod(0o600)
+                    service_command(["pg_dump", "-U", "postgres", "-d", dbname,
+                                     "--format=custom"], stdout=output)
+                archive_size = archive.stat().st_size
+                assert archive_size > 0
+                with archive.open("rb") as source:
+                    archive_digest = hashlib.file_digest(source, "sha256").hexdigest()
+                with test_engine.connect().execution_options(isolation_level="AUTOCOMMIT") as admin:
+                    admin.exec_driver_sql("CREATE DATABASE " + restore_quoted + " TEMPLATE template0")
+                    restore_created = True
+                with archive.open("rb") as source:
+                    service_command(["pg_restore", "-U", "postgres", "-d", restore_name,
+                                     "--exit-on-error", "--single-transaction"],
+                                    stdin=source, stdout=subprocess.DEVNULL)
+                with archive.open("rb") as source:
+                    assert hashlib.file_digest(source, "sha256").hexdigest() == archive_digest
+
+            restored_owner = create_engine(url.set(database=restore_name),hide_parameters=True)
+            restored_tenant = create_engine(
+                url.set(database=restore_name,username="aqlyra_api_login",password=password),
+                pool_size=1,max_overflow=0,hide_parameters=True)
+            restored_auth = create_engine(auth_url.set(database=restore_name),
+                                          pool_size=1,max_overflow=0,hide_parameters=True)
+            restored_quota = create_engine(quota_url.set(database=restore_name),
+                                           pool_size=1,max_overflow=0,hide_parameters=True)
+            with restored_tenant.connect() as raw:
+                restored = raw.execute(text(audit_sql)).mappings().one()
+                assert restored["trusted_catalog_shape_met"] is True
+                assert restored["production_approved"] is False
+                for field in (
+                    "policy_fingerprints","account_challenge_policy_fingerprints",
+                    "service_role_fingerprints","service_membership_inventory","verifier_definition_sha256",
+                    "assertion_installer_sha256","metrics_function_fingerprints",
+                    "queue_function_fingerprints","quota_function_fingerprints",
+                    "same_document_parent_fk_validated","same_document_unit_fk_validated","forced_private_tables",
+                    "forced_account_challenge_tables",
+                ):
+                    assert restored[field] == prior[field], field
+            with restored_owner.connect() as raw, owner_engine.connect() as source:
+                # Compare bounded synthetic row counts and actual data, not
+                # just pg_restore's exit code or a successful health check.
+                for statement in (
+                    "SELECT id,user_id,checksum_sha256,status FROM public.documents ORDER BY id",
+                    "SELECT id,document_id,content_hash FROM public.document_chunks ORDER BY id",
+                    "SELECT id,chunk_id,content_hash FROM public.embedding_records ORDER BY id",
+                    "SELECT user_id,usage_date,request_count,input_tokens,output_tokens,cost_usd FROM public.agent_daily_usage ORDER BY user_id,usage_date",
+                    "SELECT run_id,user_id,usage_date,input_tokens,output_tokens,cost_usd FROM aqlyra_quota.usage_events ORDER BY run_id",
+                    "SELECT id,auth_epoch,email_verified_at FROM public.users ORDER BY id",
+                    "SELECT session_id,generation,user_id,consumed_at,revoked_at FROM public.refresh_sessions ORDER BY session_id,generation",
+                ):
+                    assert raw.execute(text(statement)).all() == source.execute(text(statement)).all()
+            # Restored credentials, signing key and RLS must actually work
+            # together through real restricted logins.
+            with Session(restored_auth) as auth:
+                auth.info[connection_module._AUTH_INFO_KEY] = True
+                assert authenticate_user(db=auth,email=two+"@example.com",password=synthetic_password).id == two
+            for subject,other in ((one,two),(two,one)):
+                with Session(restored_tenant) as session:
+                    bind_authenticated_tenant(session,subject)
+                    assert session.execute(text("SELECT id FROM public.users")).scalars().all() == [subject]
+                    assert session.execute(text("SELECT count(*) FROM public.documents")).scalar_one() == 20
+                    assert session.execute(query,{"subject":subject}).scalar_one() == 500
+                    assert session.execute(query,{"subject":other}).scalar_one() == 0
+                    assert session.execute(text("SELECT count(*) FROM public.agent_daily_usage")).scalar_one() == 1
+                    with pytest.raises(DBAPIError) as error:
+                        with session.begin_nested():
+                            session.execute(text("SELECT hashed_password FROM public.users"))
+                    assert error.value.orig.sqlstate == "42501"
+            with restored_quota.begin() as quota:
+                quota.exec_driver_sql("SET LOCAL ROLE aqlyra_quota_runtime")
+                assert quota.execute(event_sql,values).scalar_one() is False
+            restore_seconds = round(perf_counter()-started_restore,3)
+            assert restore_seconds < 900
+            print("RLS_LOGICAL_RESTORE_EVIDENCE " + json.dumps({
+                "environment":"disposable_same_cluster_not_provider",
+                "server_major":prior["server_major"],
+                "archive_bytes":archive_size,"restore_seconds":restore_seconds,
+                "policy_and_function_fingerprints_match":True,
+                "synthetic_rows_match":True,"restricted_login_and_isolation_pass":True,
+                "quota_replay_denied":True,
+                "cluster_roles_reused_not_restored":True,
+                "offsite_backup_verified":False,"production_approved":False,
+            },sort_keys=True),flush=True)
+        finally:
+            for restored_engine in (restored_quota,restored_auth,restored_tenant,restored_owner):
+                if restored_engine is not None:
+                    restored_engine.dispose()
+            if restore_created:
+                with test_engine.connect().execution_options(isolation_level="AUTOCOMMIT") as admin:
+                    admin.exec_driver_sql("DROP DATABASE " + restore_quoted)
+    finally:
+        # Only the explicitly created, random disposable database is removed.
+        if quota_engine is not None:
+            quota_engine.dispose()
+        if worker_engine is not None:
+            worker_engine.dispose()
+        if admin_engine is not None:
+            admin_engine.dispose()
+        if google_engine is not None:
+            google_engine.dispose()
+        if enrollment_engine is not None:
+            enrollment_engine.dispose()
+        if recovery_engine is not None:
+            recovery_engine.dispose()
+        if auth_engine is not None:
+            auth_engine.dispose()
+        if tenant_engine is not None:
+            tenant_engine.dispose()
+        if owner_engine is not None:
+            owner_engine.dispose()
+        with test_engine.connect().execution_options(isolation_level="AUTOCOMMIT") as admin:
+            if created:
+                admin.exec_driver_sql("DROP DATABASE " + quoted)
+            if installed:
+                for role in roles:
+                    admin.exec_driver_sql("DROP ROLE " + test_engine.dialect.identifier_preparer.quote(role))

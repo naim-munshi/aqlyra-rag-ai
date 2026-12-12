@@ -119,3 +119,114 @@ def test_production_configuration_rejects_staged_rls():
     candidate = settings.model_copy(update={"APP_ENV": "production", "TENANT_RLS_ENABLED": True})
     with pytest.raises(ValueError, match="production activation is blocked"):
         candidate.validate_provider_configuration()
+
+# Staged signed mode: existing transaction hook, no new request path.
+@pytest.fixture
+def signed_mode(monkeypatch):
+    from pydantic import SecretStr
+    monkeypatch.setattr(settings, "TENANT_RLS_ENABLED", True)
+    monkeypatch.setattr(settings, "TENANT_RLS_SIGNED_ASSERTIONS", True)
+    monkeypatch.setattr(settings, "TENANT_ASSERTION_KEY_HEX", SecretStr("a1" * 32))
+    return "12345678-1234-4234-8234-123456789abc"
+
+
+class SignedConnection(FakeConnection):
+    def __init__(self, subject, *, safe=True, verified=True):
+        super().__init__()
+        self.subject = subject
+        self.safe = safe
+        self.verified = verified
+
+    def execute(self, statement, parameters=None):
+        sql = str(statement)
+        self.calls.append(("query", sql, parameters))
+        if "session_user = 'aqlyra_api_login'" in sql:
+            assert "pg_current_xact_id()" in sql and "pg_backend_pid()" in sql
+            return SimpleNamespace(one=lambda: (self.safe, "123", 456, 1800000000,
+                                                "aqlyra_tenant_runtime" if self.safe else None))
+        if "current_tenant()" in sql or "install_assertion(" in sql:
+            return SimpleNamespace(scalar_one_or_none=lambda: self.subject if self.verified else None)
+        return None
+
+
+def test_signed_hook_binds_real_transaction_and_never_sets_unsigned_guc(signed_mode):
+    from app.database.tenant_assertion import sign_tenant_assertion
+    session = FakeSession()
+    connection = SignedConnection(signed_mode)
+    bind_authenticated_tenant(session, signed_mode)
+    _install_scoped_tenant_role(session, None, connection)
+    installed = [c for c in connection.calls if c[0] == "query" and "install_assertion" in c[1]]
+    assert len(installed) == 1
+    assert len(connection.calls) == 2  # checked role+coordinates, assertion+verify
+    assert "CASE WHEN safe THEN" in connection.calls[0][1]
+    assert "set_config('role','aqlyra_tenant_runtime',true)" in connection.calls[0][1]
+    assert "install_assertion(:assertion)" in installed[0][1]
+    assert installed[0][2]["assertion"] == sign_tenant_assertion(
+        key=bytes.fromhex("a1" * 32), tenant_id=signed_mode,
+        transaction_id="123", backend_pid=456, expires_at=1800000090,
+    )
+    assert not any("tenant_user_id" in str(c) for c in connection.calls)
+    _install_scoped_tenant_role(session, SimpleNamespace(nested=True), connection)
+    assert len([c for c in connection.calls if c[0] == "query" and "install_assertion" in c[1]]) == 1
+
+
+def test_signed_hook_denies_unscoped_admin_and_noncanonical(signed_mode):
+    session = FakeSession()
+    connection = SignedConnection(signed_mode)
+    with pytest.raises(RuntimeError, match="verified subject"):
+        _install_scoped_tenant_role(session, None, connection)
+    assert connection.calls == []
+    with pytest.raises(ValueError, match="canonical UUID"):
+        bind_authenticated_tenant(session, "untrusted")
+    bind_authenticated_tenant(session, signed_mode)
+    with pytest.raises(RuntimeError, match="cannot switch"):
+        permit_verified_admin_scope(session)
+
+
+@pytest.mark.parametrize("safe,verified", [(False, True), (True, False)])
+def test_signed_hook_denies_wrong_login_or_verifier(signed_mode, safe, verified):
+    session = FakeSession()
+    connection = SignedConnection(signed_mode, safe=safe, verified=verified)
+    bind_authenticated_tenant(session, signed_mode)
+    with pytest.raises(RuntimeError, match="isolated API login|verification failed"):
+        _install_scoped_tenant_role(session, None, connection)
+    if not safe:
+        assert len(connection.calls) == 1
+
+
+def test_signed_mode_cannot_be_activated_in_production_or_without_key():
+    from pydantic import SecretStr
+    candidate = settings.model_copy(update={"APP_ENV":"production", "TENANT_RLS_SIGNED_ASSERTIONS":True})
+    with pytest.raises(ValueError, match="production activation is blocked"):
+        candidate.validate_provider_configuration()
+    candidate = settings.model_copy(update={"APP_ENV":"development", "TENANT_RLS_ENABLED":True,
+        "TENANT_RLS_SIGNED_ASSERTIONS":True, "TENANT_ASSERTION_KEY_HEX":SecretStr("")})
+    with pytest.raises(ValueError, match="independent"):
+        candidate.validate_provider_configuration()
+
+
+def test_signed_account_services_reject_conflicting_scopes(signed_mode):
+    from app.database.connection import _AUTH_INFO_KEY, _RECOVERY_INFO_KEY
+    session = FakeSession()
+    session.info.update({_AUTH_INFO_KEY: True, _RECOVERY_INFO_KEY: True})
+    connection = SignedConnection(signed_mode)
+    with pytest.raises(RuntimeError, match="Conflicting account service scopes"):
+        _install_scoped_tenant_role(session, None, connection)
+    assert connection.calls == []
+
+
+def test_recovery_url_rejects_login_role_and_other_database(signed_mode):
+    from pydantic import SecretStr
+    candidate = settings.model_copy(update={
+        "APP_ENV":"development",
+        "DATABASE_URL":"postgresql+psycopg://aqlyra_api_login:synthetic@localhost/aqlyra_stage",
+        "TENANT_RLS_AUTH_DATABASE_URL":SecretStr(""),
+        "TENANT_RLS_RECOVERY_DATABASE_URL":SecretStr(
+            "postgresql+psycopg://aqlyra_auth_login:synthetic@localhost/aqlyra_stage"),
+    })
+    with pytest.raises(ValueError, match="designated service login"):
+        candidate.validate_provider_configuration()
+    candidate.TENANT_RLS_RECOVERY_DATABASE_URL = SecretStr(
+        "postgresql+psycopg://aqlyra_recovery_login:synthetic@localhost/other_database")
+    with pytest.raises(ValueError, match="designated service login"):
+        candidate.validate_provider_configuration()

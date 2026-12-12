@@ -90,6 +90,39 @@ if [ "$db_value" != "before_backup" ] \
   exit 1
 fi
 
+# Verify the legacy scripts refuse an RLS target before destructive work.
+# This marker exists only in the explicitly guarded disposable CI database.
+"${DC[@]}" exec -T postgres sh -lc \
+  'exec psql -X -v ON_ERROR_STOP=1 -U "$POSTGRES_USER" -d "$POSTGRES_DB"' <<'SQL'
+ALTER TABLE public.aqlyra_ci_restore_probe ENABLE ROW LEVEL SECURITY;
+SQL
+if scripts/ops/backup.sh > "$AQ_BACKUP_ROOT/guard-backup.log" 2>&1; then
+  echo "FAIL: legacy backup accepted RLS target" >&2
+  exit 1
+fi
+grep -q 'RLS database requires ownership/ACL-preserving recovery' "$AQ_BACKUP_ROOT/guard-backup.log"
+if scripts/ops/restore.sh "$backup_dir" --confirm-restore > "$AQ_BACKUP_ROOT/guard-restore.log" 2>&1; then
+  echo "FAIL: legacy restore accepted RLS target" >&2
+  exit 1
+fi
+grep -q 'RLS database requires ownership/ACL-preserving recovery' "$AQ_BACKUP_ROOT/guard-restore.log"
+# A separately dumped RLS archive must also fail the legacy archive gate.
+"${DC[@]}" exec -T postgres sh -lc \
+  'exec pg_dump -U "$POSTGRES_USER" -d "$POSTGRES_DB" -Fc' > "$AQ_BACKUP_ROOT/rls-probe.dump"
+(
+  source "$ROOT_DIR/scripts/ops/legacy-recovery-guard.sh"
+  require_legacy_archive "$backup_dir/database.dump"
+  if require_legacy_archive "$AQ_BACKUP_ROOT/rls-probe.dump"; then
+    echo "FAIL: legacy archive gate accepted RLS dump" >&2
+    exit 1
+  fi
+)
+"${DC[@]}" exec -T postgres sh -lc \
+  'exec psql -X -v ON_ERROR_STOP=1 -U "$POSTGRES_USER" -d "$POSTGRES_DB"' <<'SQL'
+ALTER TABLE public.aqlyra_ci_restore_probe DISABLE ROW LEVEL SECURITY;
+SQL
+echo "LEGACY_RLS_RECOVERY_GUARD=PASS"
+
 echo "DISPOSABLE_RESTORE_DB=PASS"
 echo "DISPOSABLE_RESTORE_UPLOADS=PASS"
 echo "DISPOSABLE_RESTORE_REHEARSAL=PASS"

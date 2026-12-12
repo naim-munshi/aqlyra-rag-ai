@@ -7,6 +7,7 @@ from app.config.settings import settings
 class GoogleIdentity:
     subject: str
     email: str
+    email_authoritative: bool = False
 
 
 class InvalidGoogleCredentialError(Exception):
@@ -66,7 +67,16 @@ def verify_google_credential(
             "Google email is not verified"
         )
 
+    normalized_email = email.strip().lower()
+    hosted_domain = claims.get("hd")
+    # Google documents that verified third-party email without hosted-domain
+    # proof may be stale. Use signed claims only, never request parameters.
+    authoritative = normalized_email.endswith("@gmail.com") or (
+        isinstance(hosted_domain, str) and bool(hosted_domain.strip())
+        and normalized_email.rpartition("@")[2] == hosted_domain.strip().lower()
+    )
     return GoogleIdentity(
         subject=subject.strip(),
-        email=email.strip().lower(),
+        email=normalized_email,
+        email_authoritative=authoritative,
     )

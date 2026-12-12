@@ -8,6 +8,7 @@ from app.embeddings import (
     create_configured_embedding_provider,
     validate_embedding_vector,
 )
+from app.database.connection import require_bound_tenant
 from app.models.document import Document
 from app.models.document_chunk import DocumentChunk
 from app.models.embedding_record import (
@@ -28,6 +29,7 @@ def search_similar_chunks(
     provider: EmbeddingProvider | None = None,
     query_vector: Sequence[float] | None = None,
 ) -> list[RetrievalHit]:
+    require_bound_tenant(db, query.user_id)
     active_provider = (
         provider
         or create_configured_embedding_provider()
@@ -203,6 +205,7 @@ def score_specific_chunks(
     tenant-scoped set of chunks.
     """
 
+    require_bound_tenant(db, query.user_id)
     unique_chunk_ids = tuple(
         dict.fromkeys(
             chunk_id.strip()
