@@ -28,4 +28,4 @@ jobs:
       - name: Validate candidate fixtures and profile policy without providers
         run: |
           python -m evaluation.rag_phase0_candidate.validate
-          python -m unittest evaluation.rag_phase0_candidate.test_validate evaluation.rag_phase0_candidate.test_profile evaluation.rag_phase0_candidate.test_paired_interval evaluation.rag_phase0_candidate.test_review_gate evaluation.agent_golden.test_score_replay
+          python -m unittest evaluation.rag_phase0_candidate.test_validate evaluation.rag_phase0_candidate.test_profile evaluation.rag_phase0_candidate.test_paired_interval evaluation.rag_phase0_candidate.test_review_gate evaluation.rag_phase0_candidate.dev_v2.test_validate evaluation.agent_golden.test_score_replay
