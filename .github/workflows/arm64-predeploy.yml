@@ -215,6 +215,10 @@ jobs:
           AQ_DISPOSABLE_RESTORE_CONFIRMED: "yes"
         run: |
           set -Eeuo pipefail
+          # Match the standalone restore workflow: checkout mode bits are
+          # not guaranteed for these repository shell entrypoints.
+          chmod +x scripts/ops/backup.sh scripts/ops/verify-backup.sh \
+            scripts/ops/restore.sh scripts/ops/rehearse_backup_restore_ci.sh
           bash scripts/ops/rehearse_backup_restore_ci.sh
           python3 scripts/ops/staging_smoke.py \
             --base-url "$AQ_CI_BASE_URL" \

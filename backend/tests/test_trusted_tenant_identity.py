@@ -21,8 +21,9 @@ SIGNED = "(SELECT aqlyra_identity.current_tenant())"
 
 
 def install_signed_fixture(connection, one, two, key=KEY):
-    # Reuse the canonical 20 policies. Only their identity expression
-    # is swapped for this isolated acceptance; no competing migration.
+    # Reuse the canonical 20 policies. Swap the identity expression and
+    # optimize the chunk policy only after its same-document unit FK is
+    # installed and validated by the signed fixture DDL below.
     source = (RLS / "tenant_runtime_policies.sql").read_text()
     assert source.count("CREATE POLICY aqlyra_tenant_scope") == 20
     statements = source.split(";")
@@ -30,7 +31,21 @@ def install_signed_fixture(connection, one, two, key=KEY):
     for statement in statements:
         if "CREATE POLICY aqlyra_tenant_scope" in statement:
             assert UNSIGNED in statement
-            policies.append(statement.replace(UNSIGNED, SIGNED))
+            policy = statement.replace(UNSIGNED, SIGNED)
+            if "ON public.document_chunks FOR ALL" in policy:
+                original = (
+                    "EXISTS (SELECT 1 FROM public.documents d WHERE d.id = document_chunks.document_id "
+                    f"AND d.user_id = {SIGNED}) AND (document_unit_id IS NULL OR EXISTS "
+                    "(SELECT 1 FROM public.document_units u WHERE u.id = document_chunks.document_unit_id "
+                    "AND u.document_id = document_chunks.document_id))"
+                )
+                assert policy.count(original) == 2
+                # Non-null document_id; both predicates select exactly the
+                # authorized document set. The validated composite FK ensures
+                # any non-null unit references that same document.
+                policy = policy.replace(original,
+                    f"document_chunks.document_id IN (SELECT d.id FROM public.documents d WHERE d.user_id = {SIGNED})")
+            policies.append(policy)
         elif statement.strip():
             connection.exec_driver_sql(statement)
     connection.exec_driver_sql(
@@ -86,6 +101,7 @@ def test_signed_tenant_assertion_denies_forgery_and_role_escape():
             assert catalog["unexpected_user_read_columns"] == 0
             assert catalog["unexpected_user_write_columns"] == 0
             assert catalog["signed_policy_candidates"] == 20, dict(catalog)
+            assert catalog["same_document_unit_fk_validated"] is True
             assert catalog["verifier_privilege_shape_ok"] is True
             assert catalog["readable_user_secret_columns"] == 0
             assert catalog["writable_user_security_columns"] == 0
@@ -527,12 +543,41 @@ def test_signed_runtime_real_login_pool_reuse_and_concurrency(monkeypatch):
                                 "UPDATE public.document_chunks SET parent_chunk_id=:parent WHERE id=:child"
                             ),{"parent":foreign,"child":child})
                     assert error.value.orig.sqlstate == "23503"
+                # Unit relationship is now enforced on write by validated FK,
+                # so the signed read predicate can avoid the nested RLS lookup.
+                # Seed temporary units with owner context; rollback below.
+                unit = subject+"-doc-1-unit"
+                other_doc_unit = subject+"-doc-2-unit"
+                for doc_id, unit_id in ((subject+"-doc-1",unit),(subject+"-doc-2",other_doc_unit)):
+                    session.execute(text(
+                        "INSERT INTO public.document_units "
+                        "(id,document_id,unit_index,unit_type,source_label,content,content_hash,"
+                        "char_count,word_count,created_at,updated_at) "
+                        "VALUES (:unit,:doc,1,'text','synthetic','marker',"
+                        "encode(sha256(convert_to('marker','UTF8')),'hex'),6,1,now(),now())"
+                    ),{"unit":unit_id,"doc":doc_id})
+                session.execute(text(
+                    "UPDATE public.document_chunks SET document_unit_id=:unit WHERE id=:child"
+                ),{"unit":unit,"child":child})
+                for invalid_unit in (other_doc_unit,other+"-doc-1-unit"):
+                    with pytest.raises(DBAPIError) as error:
+                        with session.begin_nested():
+                            session.execute(text(
+                                "UPDATE public.document_chunks SET document_unit_id=:unit WHERE id=:child"
+                            ),{"unit":invalid_unit,"child":child})
+                    assert error.value.orig.sqlstate=="23503"
+                assert session.execute(text(
+                    "SELECT document_unit_id FROM public.document_chunks WHERE id=:child"
+                ),{"child":child}).scalar_one()==unit
                 # Parent deletion clears only parent reference, never document_id.
                 session.execute(text("DELETE FROM public.document_chunks WHERE id=:id"),{"id":parent})
                 relation = session.execute(text(
                     "SELECT document_id,parent_chunk_id FROM public.document_chunks WHERE id=:id"
                 ),{"id":child}).one()
                 assert relation.document_id==subject+"-doc-1" and relation.parent_chunk_id is None
+                session.execute(text("DELETE FROM public.document_units WHERE id=:unit"),{"unit":unit})
+                assert session.execute(text("SELECT id FROM public.document_chunks WHERE id=:child"),
+                                       {"child":child}).scalar_one_or_none() is None
                 session.rollback()
         with owner_engine.connect() as raw:
             assert raw.execute(text("SELECT count(*) FROM public.embedding_records")).scalar_one()==40
@@ -993,7 +1038,19 @@ def test_signed_runtime_real_login_pool_reuse_and_concurrency(monkeypatch):
             for label,values in phase_samples.items()
         }
         report["samples_per_arm"] = 30
-        report["signed_policy_expression"] = "statement_initplan_candidate"
+        report["signed_policy_expression"] = "statement_initplan_chunk_document_semijoin_validated_unit_fk"
+        # Report a bounded EXPLAIN ANALYZE diagnostic, outside timed samples.
+        # No query text, private rows or full plan is logged.
+        with Session(tenant_engine) as session:
+            bind_authenticated_tenant(session,one)
+            plan = session.execute(text("EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON) "+str(query)),
+                                   {"subject":one}).scalar_one()[0]
+            report["signed_plan_diagnostic"] = {
+                "planning_ms":plan["Planning Time"],"execution_ms":plan["Execution Time"],
+                "root_node":plan["Plan"]["Node Type"],
+                "shared_hit_blocks":plan["Plan"].get("Shared Hit Blocks",0),
+                "shared_read_blocks":plan["Plan"].get("Shared Read Blocks",0),
+            }
         report["transaction_setup_sql_calls"] = 2
         # Keep original end-to-end comparison and >20% warning unchanged.
         report["performance_gate_met"] = not report["regression_over_20_pct"]
@@ -1009,6 +1066,7 @@ def test_signed_runtime_real_login_pool_reuse_and_concurrency(monkeypatch):
             prior = raw.execute(text(audit_sql)).mappings().one()
             assert prior["trusted_catalog_shape_met"] is True, dict(prior)
             assert prior["same_document_parent_fk_validated"] is True
+            assert prior["same_document_unit_fk_validated"] is True
             assert prior["production_approved"] is False
             # Candidate fingerprints for independent review, not self-approved manifest.
             print("RLS_CATALOG_CANDIDATE " + json.dumps({
@@ -1041,6 +1099,7 @@ def test_signed_runtime_real_login_pool_reuse_and_concurrency(monkeypatch):
                 after = raw.execute(text(audit_sql)).mappings().one()
             assert after["forced_private_tables"] == 20
             assert after["same_document_parent_fk_validated"] is True
+            assert after["same_document_unit_fk_validated"] is True
             assert after["policy_fingerprints"] == prior["policy_fingerprints"]
             assert after["assertion_installer_sha256"] == prior["assertion_installer_sha256"]
             assert after["metrics_function_fingerprints"] == prior["metrics_function_fingerprints"]
@@ -1132,7 +1191,7 @@ def test_signed_runtime_real_login_pool_reuse_and_concurrency(monkeypatch):
                     "policy_fingerprints","verifier_definition_sha256",
                     "assertion_installer_sha256","metrics_function_fingerprints",
                     "queue_function_fingerprints","quota_function_fingerprints",
-                    "same_document_parent_fk_validated","forced_private_tables",
+                    "same_document_parent_fk_validated","same_document_unit_fk_validated","forced_private_tables",
                     "forced_account_challenge_tables",
                 ):
                     assert restored[field] == prior[field], field

@@ -93,6 +93,20 @@ WITH scoped(name) AS (VALUES
             WHERE t.name='document_chunks'
               AND con.conname='fk_document_chunks_same_document_parent'),false)
             AS same_document_parent_fk_validated,
+        COALESCE((SELECT con.convalidated AND con.contype='f' AND con.confrelid=u.oid
+            AND con.confdeltype='c' AND con.confupdtype='a' AND con.confmatchtype='s'
+            AND NOT con.condeferrable
+            AND con.conkey=ARRAY[d.attnum,p.attnum]
+            AND con.confkey=ARRAY[ud.attnum,ui.attnum]
+            FROM tables t JOIN pg_constraint con ON con.conrelid=t.oid
+            JOIN tables u ON u.name='document_units'
+            JOIN pg_attribute d ON d.attrelid=t.oid AND d.attname='document_id'
+            JOIN pg_attribute p ON p.attrelid=t.oid AND p.attname='document_unit_id'
+            JOIN pg_attribute ud ON ud.attrelid=u.oid AND ud.attname='document_id'
+            JOIN pg_attribute ui ON ui.attrelid=u.oid AND ui.attname='id'
+            WHERE t.name='document_chunks'
+              AND con.conname='fk_document_chunks_same_document_unit'),false)
+            AS same_document_unit_fk_validated,
         session_user='aqlyra_api_login' AS expected_api_login_name,
         (SELECT NOT rolinherit FROM pg_roles WHERE rolname=session_user) AS login_noinherit,
         (SELECT count(*) FROM reachable WHERE rolname NOT IN
@@ -349,7 +363,7 @@ SELECT result.*,
      AND expected_api_login_name AND login_noinherit AND explicit_tenant_role_available
      AND unexpected_reachable_roles=0 AND direct_login_public_data_grants=0
      AND unexpected_user_read_columns=0 AND unexpected_user_write_columns=0
-     AND same_document_parent_fk_validated
+     AND same_document_parent_fk_validated AND same_document_unit_fk_validated
      AND assertion_installer_candidates=1 AND assertion_installer_sha256 IS NOT NULL
      AND isolated_auth_policy_candidates=1 AND isolated_recovery_policy_candidates=1
      AND isolated_enrollment_policy_candidates=3 AND isolated_google_policy_candidates=3

@@ -119,6 +119,14 @@ ALTER TABLE public.document_chunks
     FOREIGN KEY (document_id,parent_chunk_id)
     REFERENCES public.document_chunks(document_id,id)
     ON DELETE SET NULL (parent_chunk_id);
+-- Validate the chunk-to-unit relationship before replacing the redundant
+-- signed policy lookup. The existing single-column CASCADE FK is retained.
+ALTER TABLE public.document_units
+    ADD CONSTRAINT uq_document_units_document_id_id UNIQUE (document_id,id);
+ALTER TABLE public.document_chunks
+    ADD CONSTRAINT fk_document_chunks_same_document_unit
+    FOREIGN KEY (document_id,document_unit_id)
+    REFERENCES public.document_units(document_id,id) ON DELETE CASCADE;
 CREATE SCHEMA aqlyra_identity AUTHORIZATION aqlyra_identity_verifier;
 CREATE SCHEMA aqlyra_identity_crypto;
 CREATE EXTENSION pgcrypto WITH SCHEMA aqlyra_identity_crypto;
