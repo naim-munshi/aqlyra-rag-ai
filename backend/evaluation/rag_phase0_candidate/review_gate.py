@@ -28,7 +28,12 @@ def review_packet(cases, docs):
                       "forbidden_fragments": c["forbidden_fragments"],
                       "required_checks": CHECKS} for c in cases]}
 
+REJECTED_CASES_SHA = "d723b7cfe4f04382e31dd42c93d3ab6506abd400e05fbb468874fba05dad868d"
+REJECTED_CORPUS_SHA = "2d743e02aeac75c9b23b3f361708d3001e3e7c41d6003eca01d04b1f7287fbc4"
+
 def verify_review(cases, manifest, expected_hashes):
+    if expected_hashes.get("cases.jsonl") == REJECTED_CASES_SHA or expected_hashes.get("corpus.jsonl") == REJECTED_CORPUS_SHA:
+        raise ValueError("Rejected exposed V1 candidate cannot be frozen")
     if manifest.get("sha256") != expected_hashes:
         raise ValueError("review is not bound to current fixture bytes")
     expected = {c["case_id"] for c in cases}
@@ -66,7 +71,7 @@ def main():
         with args.packet.open("x", encoding="utf-8") as f:
             json.dump(review_packet(cases, docs), f, ensure_ascii=False, indent=2)
     else:
-        print(json.dumps(verify_review(cases, json.loads(args.verify.read_text(encoding="utf-8")), hashes())))
+        p.error("This repository fixture is exposed development data; final review must use an independently held external set")
 
 if __name__ == "__main__":
     main()

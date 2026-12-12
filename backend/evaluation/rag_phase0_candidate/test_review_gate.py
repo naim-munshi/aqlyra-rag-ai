@@ -1,5 +1,5 @@
 import unittest
-from evaluation.rag_phase0_candidate.review_gate import CHECKS, verify_review
+from evaluation.rag_phase0_candidate.review_gate import CHECKS, REJECTED_CASES_SHA, verify_review
 
 class ReviewGateTests(unittest.TestCase):
     def manifest(self):
@@ -19,6 +19,11 @@ class ReviewGateTests(unittest.TestCase):
         m["rows"][0]["reviewers"][1]["reviewer_id"]="external-reviewer-A"
         with self.assertRaises(ValueError):
             verify_review([{"case_id":"a"}],m,{"cases":"abc"})
+    def test_rejected_fixture_cannot_be_frozen(self):
+        m=self.manifest()
+        m["sha256"]={"cases.jsonl": REJECTED_CASES_SHA}
+        with self.assertRaisesRegex(ValueError, "Rejected exposed"):
+            verify_review([{"case_id":"a"}],m,m["sha256"])
     def test_missing_case_rejected(self):
         with self.assertRaises(ValueError):
             verify_review([{"case_id":"a"},{"case_id":"b"}],self.manifest(),{"cases":"abc"})

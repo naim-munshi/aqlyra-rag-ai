@@ -1,3 +1,5 @@
-# Phase 0 candidate authored fixture — NOT gold or frozen
+# Phase 0 V1 — REJECTED for gold or freeze
 
 300 templated multilingual questions across 75 fictional evidence families, 150 original synthetic passages. This is a draft authoring scaffold, NOT independent validation, and NOT a production quality benchmark. No external corpus or private user data. EN/JA/BN/Banglish variants share families; source passages rotate EN/JA/BN. Each family has one category; adversarial cases include untrusted document canaries. Near-miss unanswerable cases lack the requested refund fact. All questions are authored for this project; labels require independent bilingual semantic and provenance review. Numeric evidence spans are minimal candidate labels, not final entailment annotations. Template repetition and family split balance need review; do not train/tune on the proposed test partition or use it for acceptance. Store raw corpus and labels separately from model prompts. This fixture is distinct from the immutable 48-case agent golden set. Final freeze requires independent adjudication, checksums, leakage audit, and protocol sign-off.
+
+Independent AI audit: see AUDIT_DISPOSITION.md. V1 is permanently development-only, including its formerly named test partition. Do not use for release scoring. The development-only V2 starter is in dev_v2/.
