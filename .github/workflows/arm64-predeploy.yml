@@ -78,12 +78,20 @@ jobs:
             echo "PASS: $service native ARM64, UID=$uid"
           done
 
+      - name: Validate CI-only port override
+        run: |
+          set -Eeuo pipefail
+          docker compose -f docker-compose.yml -f docker-compose.arm64-ci.yml \
+            --env-file backend/.env.example --profile production config --format json \
+            | python3 -c 'import json,sys; p=json.load(sys.stdin)["services"]["caddy"]["ports"]; assert len(p)==1 and p[0]["target"]==80 and p[0]["host_ip"]=="127.0.0.1" and p[0].get("protocol","tcp")=="tcp" and not p[0].get("published"), p'
+
       - name: Start native DB, Redis, API, frontend, and Caddy
         run: |
           set -Eeuo pipefail
           # CI-only HTTP on loopback: no public domain, identity or model keys.
           # HTTPS/TLS must be checked separately on the eventual OCI staging VM.
           docker compose \
+            -f docker-compose.yml -f docker-compose.arm64-ci.yml \
             --env-file backend/.env.example \
             --profile production \
             up -d --no-build postgres redis backend frontend caddy
@@ -97,6 +105,12 @@ jobs:
             sleep 4
           done
           test "$ready" -eq 1
+          address="$(docker compose -f docker-compose.yml -f docker-compose.arm64-ci.yml \
+            --env-file backend/.env.example --profile production port caddy 80)"
+          [[ "$address" =~ ^127\.0\.0\.1:[0-9]+$ ]]
+          echo "AQ_CI_BASE_URL=http://localhost:${address##*:}" >> "$GITHUB_ENV"
+          # Keep all nested backup/restore Compose invocations on the same stack.
+          echo "COMPOSE_FILE=docker-compose.yml:docker-compose.arm64-ci.yml" >> "$GITHUB_ENV"
 
       - name: Check full-stack access through real Caddy
         run: |
@@ -104,7 +118,7 @@ jobs:
           ready=0
           for attempt in $(seq 1 60); do
             if python3 scripts/ops/staging_smoke.py \
-              --base-url http://localhost \
+              --base-url "$AQ_CI_BASE_URL" \
               --allow-http-loopback; then
               ready=1
               break
@@ -124,7 +138,7 @@ jobs:
             --header 'Origin: https://attacker.invalid' \
             --header 'Sec-Fetch-Site: cross-site' \
             --data '{"email":"attacker@example.invalid","password":"invalid"}' \
-            http://localhost/api/auth/login)"
+            "$AQ_CI_BASE_URL/api/auth/login")"
           if [ "$status" != "403" ]; then
             echo "FAIL: cross-origin mutation was not rejected (HTTP $status)"
             exit 1
@@ -144,6 +158,7 @@ jobs:
           export E2E_PASSWORD_A="Aqlyra-E2E-${E2E_RUN_ID}-a!"
           export E2E_PASSWORD_B="Aqlyra-E2E-${E2E_RUN_ID}-b!"
           docker compose \
+            -f docker-compose.yml -f docker-compose.arm64-ci.yml \
             --env-file backend/.env.example \
             --profile production \
             exec -T \
@@ -180,7 +195,7 @@ jobs:
           export AQ_E2E_EMAIL_B="aqe2e${suffix}b@example.com"
           export AQ_E2E_PASSWORD_A="Aqlyra-E2E-${E2E_RUN_ID}-a!"
           export AQ_E2E_PASSWORD_B="Aqlyra-E2E-${E2E_RUN_ID}-b!"
-          python3 scripts/ops/staging_e2e.py --base-url http://localhost
+          python3 scripts/ops/staging_e2e.py --base-url "$AQ_CI_BASE_URL"
 
       - name: Exercise Study Abroad, document processing and grounded RAG tenant isolation
         run: |
@@ -190,7 +205,7 @@ jobs:
       - name: Run bounded HTTP performance probe
         run: |
           python3 scripts/ops/performance_probe.py \
-            --base-url http://localhost \
+            --base-url "$AQ_CI_BASE_URL" \
             --allow-http-loopback \
             --requests 20 \
             --concurrency 2
@@ -202,20 +217,20 @@ jobs:
           set -Eeuo pipefail
           bash scripts/ops/rehearse_backup_restore_ci.sh
           python3 scripts/ops/staging_smoke.py \
-            --base-url http://localhost \
+            --base-url "$AQ_CI_BASE_URL" \
             --allow-http-loopback
 
       - name: Print diagnostics if the smoke fails
         if: failure()
         run: |
-          docker compose --env-file backend/.env.example \
+          docker compose -f docker-compose.yml -f docker-compose.arm64-ci.yml --env-file backend/.env.example \
             --profile production ps || true
-          docker compose --env-file backend/.env.example \
+          docker compose -f docker-compose.yml -f docker-compose.arm64-ci.yml --env-file backend/.env.example \
             --profile production logs --no-color --tail 75 \
             postgres redis backend frontend caddy || true
 
       - name: Remove disposable CI services without deleting volumes
         if: always()
         run: |
-          docker compose --env-file backend/.env.example \
+          docker compose -f docker-compose.yml -f docker-compose.arm64-ci.yml --env-file backend/.env.example \
             --profile production down --remove-orphans || true
