@@ -128,10 +128,8 @@ echo "===== DATABASE ARCHIVE VERIFICATION ====="
 
 "${DC[@]}" up -d postgres >/dev/null
 
-cat "$DB_DUMP" \
-  | "${DC[@]}" exec -T postgres \
-      pg_restore --list \
-      >/dev/null
+source "$ROOT_DIR/scripts/ops/legacy-recovery-guard.sh"
+require_legacy_archive "$DB_DUMP"
 
 echo "DATABASE_ARCHIVE=PASS"
 
