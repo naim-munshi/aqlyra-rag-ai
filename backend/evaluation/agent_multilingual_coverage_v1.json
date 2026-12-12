@@ -1,0 +1,170 @@
+[
+  {
+    "id": "ja-fee-date",
+    "language": "ja",
+    "kind": "multipart",
+    "question": "申請料と締切日は何ですか？",
+    "chunks": {
+      "fee": "申請料は千円です。",
+      "date": "締切日は六月十日です。",
+      "guide": "申請案内を確認してください。"
+    },
+    "required": [
+      "fee",
+      "date"
+    ],
+    "ranked_lists": [
+      [
+        [
+          "fee",
+          0.9
+        ],
+        [
+          "guide",
+          0.8
+        ]
+      ],
+      [
+        [
+          "date",
+          0.4
+        ],
+        [
+          "guide",
+          0.3
+        ]
+      ]
+    ]
+  },
+  {
+    "id": "bn-room-time",
+    "language": "bn",
+    "kind": "multipart",
+    "question": "পরীক্ষার কক্ষ ও সময় কত?",
+    "chunks": {
+      "room": "পরীক্ষা হবে বি বারো নম্বর কক্ষে।",
+      "time": "পরীক্ষা সকাল নয়টায় শুরু হবে।",
+      "guide": "পরীক্ষার নির্দেশিকা পড়ুন।"
+    },
+    "required": [
+      "room",
+      "time"
+    ],
+    "ranked_lists": [
+      [
+        [
+          "room",
+          0.9
+        ],
+        [
+          "guide",
+          0.8
+        ]
+      ],
+      [
+        [
+          "time",
+          0.4
+        ],
+        [
+          "guide",
+          0.3
+        ]
+      ]
+    ]
+  },
+  {
+    "id": "banglish-fee-doc",
+    "language": "banglish",
+    "kind": "multipart",
+    "question": "Admission fee koto ar ki document lagbe?",
+    "chunks": {
+      "fee": "Admission fee 500 taka.",
+      "doc": "Passport copy lagbe.",
+      "guide": "Admission guide ta porun."
+    },
+    "required": [
+      "fee",
+      "doc"
+    ],
+    "ranked_lists": [
+      [
+        [
+          "fee",
+          0.9
+        ],
+        [
+          "guide",
+          0.8
+        ]
+      ],
+      [
+        [
+          "doc",
+          0.4
+        ],
+        [
+          "guide",
+          0.3
+        ]
+      ]
+    ]
+  },
+  {
+    "id": "ja-missing",
+    "language": "ja",
+    "kind": "missing",
+    "question": "返金は可能ですか？",
+    "chunks": {
+      "fee": "申請料は千円です。"
+    },
+    "required": [],
+    "ranked_lists": [
+      [
+        [
+          "fee",
+          0.5
+        ]
+      ],
+      []
+    ]
+  },
+  {
+    "id": "bn-missing",
+    "language": "bn",
+    "kind": "missing",
+    "question": "আবেদন কি অনলাইনে করা যাবে?",
+    "chunks": {
+      "date": "শেষ তারিখ দশ জুন।"
+    },
+    "required": [],
+    "ranked_lists": [
+      [
+        [
+          "date",
+          0.5
+        ]
+      ],
+      []
+    ]
+  },
+  {
+    "id": "banglish-missing",
+    "language": "banglish",
+    "kind": "missing",
+    "question": "Refund pabo ki?",
+    "chunks": {
+      "fee": "Admission fee 500 taka."
+    },
+    "required": [],
+    "ranked_lists": [
+      [
+        [
+          "fee",
+          0.5
+        ]
+      ],
+      []
+    ]
+  }
+]
