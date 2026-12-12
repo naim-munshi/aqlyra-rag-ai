@@ -230,25 +230,41 @@ def validate_agent_input(question: str) -> str:
 
 
 def build_research_plan(question: str, max_queries: int = 3) -> tuple[str, ...]:
-    """Create a deterministic, bounded plan; the agent never invents tool names."""
+    """Bounded multilingual clause coverage; no new tools or model calls.
+
+    Keep the original query first to preserve subject context. Then cover
+    distinct question clauses, including scripts that omit sentence spaces.
+    De-duplicate the actual bounded query, not its untruncated precursor.
+    """
     if not 1 <= max_queries <= 3:
         raise ValueError("max_queries must be between 1 and 3")
+    full = " ".join(question.split())
     clauses = [
         part.strip(" \t-•")
-        for part in re.split(r"(?<=[?？.!。！？])\s+|\n+|\s+(?:and|also|এবং|そして)\s+", question, flags=re.IGNORECASE)
+        for part in re.split(
+            r"(?<=[?!.])\s+|(?<=[。！？।])|\n+"
+            r"|\s+(?:and|also|এবং)\s+|(?:そして|さらに|また、)",
+            question, flags=re.IGNORECASE,
+        )
         if part.strip(" \t-•")
     ]
-    candidates = [question.strip(), *clauses]
+    # The last requested clause is often the action or comparison target.
+    # With three retrievals, preserve the first and final independent parts.
+    # Single-hop questions still perform just one lookup.
+    independent = clauses if len(clauses) <= 2 else [clauses[0], clauses[-1], *clauses[1:-1]]
+    candidates = [full, *independent]
     result: list[str] = []
     seen: set[str] = set()
     for candidate in candidates:
-        normalized = candidate.casefold()
+        bounded = " ".join(candidate.split())[:500].strip()
+        normalized = bounded.casefold()
         if normalized and normalized not in seen:
             seen.add(normalized)
-            result.append(candidate[:500])
+            result.append(bounded)
         if len(result) >= max_queries:
             break
-    return tuple(result or [question[:500]])
+    return tuple(result or [full[:500]])
+
 
 
 def _budget_key(user_id: str, usage_date: str) -> str:

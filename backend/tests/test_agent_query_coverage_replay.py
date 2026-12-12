@@ -9,7 +9,7 @@ from app.rag.citation_validator import validate_grounded_answer_draft
 from app.rag.context_builder import build_evidence_context
 from app.rag.types import EvidenceContextConfig
 from app.retrieval.types import RetrievalHit
-from evaluation.replay_agent_evidence import prioritize_query_leaders, replay
+from evaluation.replay_agent_evidence import prioritize_query_leaders, prioritize_rank_coverage, replay
 
 
 FIXTURE = Path(__file__).parents[1] / "evaluation" / "agent_query_coverage_v1.json"
@@ -76,3 +76,46 @@ def test_scripted_unknown_source_is_rejected_and_refusal_has_no_citations():
     refusal = validate_grounded_answer_draft(_draft(question, INSUFFICIENT_EVIDENCE_SENTINEL, context))
     assert refusal.is_refusal
     assert refusal.cited_sources == ()
+
+
+def test_rank_coverage_replay_preserves_known_tradeoffs():
+    cases = json.loads(FIXTURE.read_text(encoding="utf-8"))
+    result = replay(cases, source_limit=2, include_query_leaders=True, include_rank_coverage=True)
+    rows = {case["id"]: case for case in result["cases"]}
+    assert rows["dated-revisions"]["rank_coverage"]["complete_required_evidence"]
+    assert not rows["noisy-head"]["rank_coverage"]["complete_required_evidence"]
+    assert rows["no-candidates"]["rank_coverage"]["empty_context"]
+    assert rows["one-query"]["rank_coverage"] == rows["one-query"]["legacy"]
+    assert rows["unrelated"]["rank_coverage"]["complete_required_evidence"] is None
+
+
+def test_rank_coverage_deduplicates_and_does_not_change_content_or_similarity():
+    a, b, c = (_hit("a", "A evidence"), _hit("b", "B evidence"), _hit("c", "C evidence"))
+    first = prioritize_rank_coverage([[a, a, c], [b, c]], limit=2)
+    second = prioritize_rank_coverage([[a, c], [b, c]], limit=2)
+    assert first == second
+    assert {h.chunk_id for h in first} == {"a", "b"}
+    for hit in first:
+        original = {"a": a, "b": b}[hit.chunk_id]
+        assert hit.content == original.content and hit.similarity_score == original.similarity_score
+    assert prioritize_rank_coverage([[a], [b]], limit=0) == []
+
+
+def test_multilingual_rank_coverage_candidate_through_real_context_packer():
+    fixture = FIXTURE.with_name("agent_multilingual_coverage_v1.json")
+    cases = json.loads(fixture.read_text(encoding="utf-8"))
+    assert {row["language"] for row in cases} == {"ja", "bn", "banglish"}
+    assert len(cases) == 6
+    result = replay(cases, source_limit=2, include_query_leaders=True, include_rank_coverage=True)
+    rows = {case["id"]: case for case in result["cases"]}
+    for case in cases:
+        row = rows[case["id"]]
+        for mode in ("legacy", "fusion", "query_leaders", "rank_coverage"):
+            assert len(row[mode]["packed"]) <= 2
+            assert set(row[mode]["packed"]) <= set(case["chunks"])
+        if case["kind"] == "multipart":
+            assert row["rank_coverage"]["complete_required_evidence"]
+        else:
+            assert row["rank_coverage"]["complete_required_evidence"] is None
+    # This is an authored context-packing diagnostic, not a language accuracy test.
+    print("AGENT_MULTILINGUAL_COVERAGE " + json.dumps(result["summary"], sort_keys=True))

@@ -1,0 +1,61 @@
+name: Research Agent real-model diagnostic
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - 'backend/evaluation/agent_golden/**'
+      - '.github/workflows/agent-real-model-diagnostic.yml'
+permissions:
+  contents: read
+concurrency:
+  group: agent-real-model-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  smoke:
+    if: github.event.pull_request.head.repo.full_name == github.repository && github.head_ref == 'test/multilingual-agent-golden'
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    env:
+      SECRET_KEY: offline-synthetic-agent-replay-only
+      DATABASE_URL: postgresql+psycopg://offline:offline@127.0.0.1:1/offline
+      EMBEDDING_PROVIDER: deterministic
+      LLM_PROVIDER: deterministic
+      HF_HUB_DISABLE_TELEMETRY: '1'
+      TOKENIZERS_PARALLELISM: 'false'
+      PYTHONUNBUFFERED: '1'
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1
+        with:
+          python-version: '3.11'
+      - name: Install isolated model and backend environments
+        run: |
+          python -m venv /tmp/agent-model
+          python -m venv /tmp/agent-backend
+          /tmp/agent-model/bin/pip install --extra-index-url https://download.pytorch.org/whl/cpu -r backend/evaluation/requirements-granite-ci.txt
+          /tmp/agent-backend/bin/pip install -r backend/requirements.txt
+      - name: Real CPU model comparison on frozen smoke cases
+        working-directory: backend
+        run: |
+          set -Eeuo pipefail
+          /tmp/agent-model/bin/python -m evaluation.agent_golden.cpu_model_server > /tmp/agent-model.log 2>&1 &
+          server=$!
+          trap 'kill "$server" 2>/dev/null || true' EXIT
+          for i in $(seq 1 180); do
+            if curl -fsS http://127.0.0.1:11434/api/tags >/dev/null; then break; fi
+            if ! kill -0 "$server" 2>/dev/null; then cat /tmp/agent-model.log; exit 1; fi
+            sleep 5
+          done
+          curl -fsS http://127.0.0.1:11434/api/tags
+          /tmp/agent-backend/bin/python -m pytest --noconftest -q tests/test_agent_paired_local.py
+          /tmp/agent-backend/bin/python -m evaluation.agent_golden.paired_local --embedding-model ibm-granite/granite-embedding-97m-multilingual-r2 --generation-model Qwen/Qwen3-0.6B --deep --output /tmp/agent-paired.json
+          /tmp/agent-backend/bin/python -c 'import json; print(json.dumps(json.load(open("/tmp/agent-paired.json"))["summary"], indent=2))'
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
+        if: success()
+        with:
+          name: agent-real-model-smoke
+          path: /tmp/agent-paired.json
+          if-no-files-found: error
+          retention-days: 14

@@ -53,3 +53,9 @@ for fixture in v1 query-coverage; do
 done
 python -m pytest --noconftest -q tests/test_agent_query_coverage_replay.py
 ```
+
+## Rank-discounted coverage experiment (offline only)
+
+Existing query leader replay is not safe to promote: it recovers comparison sources but can select a noisy head. New opt-in replay candidate greedily maximizes marginal per-query best-rank coverage using fixed inverse-square discounts and RRF tie order, no label access, raw cross-query score comparison or extra retrieval/model calls. Preserve canonical runtime, existing fixtures and settings. Compare all four arms at source budgets 2 and 8; the new six-case Japanese/Bengali/Banglish authored packing fixture is diagnostic, not independent held-out language accuracy or generation proof. Missing evidence remains unscored for completeness, not treated as successful refusal. Known noisy-head failure is explicitly retained. Require fresh actual retrieval and same-model paired answer/citation/abstention evaluation before runtime adoption.
+
+Run from backend: `python -m evaluation.replay_agent_evidence --fixture multilingual-coverage --source-limit 2 --query-leaders --rank-coverage`.
