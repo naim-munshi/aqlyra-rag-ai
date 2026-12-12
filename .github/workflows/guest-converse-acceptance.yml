@@ -116,7 +116,7 @@ jobs:
           test "$rc" -le 1
           cat "$RUNNER_TEMP/dependency-references.txt"
           # Only the known guard files and documentation may mention removed packages.
-          if grep -vE '^(docs/|[^:]*\\.(md|rst):|backend/Dockerfile(\\.voice)?:|\\.github/workflows/backend-tests\\.yml:)' "$RUNNER_TEMP/dependency-references.txt"; then
+          if grep -vE '^(docs/|[^:]*[.](md|rst):|(backend/Dockerfile([.]voice)?|[.]github/workflows/backend-tests[.]yml):[0-9]+:.*Unpatched orjson must not be installed)' "$RUNNER_TEMP/dependency-references.txt"; then
             echo 'Unexpected tracked reference to a removed dependency' >&2
             exit 1
           fi
