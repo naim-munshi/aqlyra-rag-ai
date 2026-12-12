@@ -486,6 +486,20 @@ def test_signed_runtime_real_login_pool_reuse_and_concurrency(monkeypatch):
         )
         with tenant_engine.connect() as raw:
             assert raw.execute(graph_sql).scalar_one() is True
+        # The database owner has implicit pg_database_owner membership.
+        # This is not recorded as an ordinary pg_auth_members edge.
+        with owner_engine.begin() as raw:
+            raw.exec_driver_sql("ALTER DATABASE "+quoted+" OWNER TO aqlyra_api_login")
+        try:
+            with tenant_engine.connect() as raw:
+                assert raw.execute(text(
+                    "SELECT pg_has_role(session_user,'pg_database_owner','MEMBER')"
+                )).scalar_one() is True
+            with pytest.raises(RuntimeError,match="isolated API login"):
+                inspect(one)
+        finally:
+            with owner_engine.begin() as raw:
+                raw.exec_driver_sql("ALTER DATABASE "+quoted+" OWNER TO postgres")
         with owner_engine.begin() as raw:
             raw.exec_driver_sql(
                 "GRANT pg_read_all_data TO aqlyra_tenant_runtime WITH INHERIT FALSE, SET FALSE"

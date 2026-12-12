@@ -324,6 +324,9 @@ def _install_scoped_tenant_role(
             "p.rolcreaterole,p.rolcreatedb,p.rolreplication FROM pg_roles p "
             "JOIN reachable_ids r ON r.oid=p.oid) "
             ", checked AS MATERIALIZED (SELECT session_user = 'aqlyra_api_login' AND current_user = session_user "
+            # pg_database_owner is implicit, not an ordinary pg_auth_members
+            # edge. The old all-role MEMBER scan denied it; preserve that veto.
+            "AND NOT pg_has_role(session_user,'pg_database_owner','MEMBER') "
             "AND EXISTS (SELECT 1 FROM pg_roles WHERE rolname=session_user AND rolcanlogin AND NOT rolinherit) "
             "AND NOT EXISTS (SELECT 1 FROM reachable r WHERE "
             "r.rolsuper OR r.rolbypassrls OR r.rolcreaterole OR r.rolcreatedb "
