@@ -12,6 +12,29 @@ WITH scoped(name) AS (VALUES
 ), sensitive(name) AS (VALUES
     ('email_verification_codes'), ('password_reset_codes'), ('refresh_sessions'),
     ('alembic_version')
+), service_pairs(login_name,runtime_name) AS (VALUES
+    ('aqlyra_api_login','aqlyra_tenant_runtime'),
+    ('aqlyra_auth_login','aqlyra_auth_runtime'),
+    ('aqlyra_recovery_login','aqlyra_recovery_runtime'),
+    ('aqlyra_enrollment_login','aqlyra_enrollment_runtime'),
+    ('aqlyra_google_login','aqlyra_google_runtime'),
+    ('aqlyra_admin_login','aqlyra_admin_runtime'),
+    ('aqlyra_worker_login','aqlyra_worker_runtime'),
+    ('aqlyra_quota_login','aqlyra_quota_runtime'),
+    ('aqlyra_migration_login','aqlyra_migration_owner')
+), expected_roles(name,login) AS (
+    SELECT login_name,true FROM service_pairs
+    UNION ALL SELECT runtime_name,false FROM service_pairs
+    UNION ALL SELECT name,false FROM (VALUES
+        ('aqlyra_identity_verifier'),('aqlyra_metrics_owner'),
+        ('aqlyra_queue_owner'),('aqlyra_quota_owner')
+    ) AS owners(name)
+), service_memberships AS (
+    SELECT member.rolname::text AS member_name, target.rolname::text AS target_name,
+           m.admin_option,m.inherit_option,m.set_option
+    FROM pg_auth_members m JOIN pg_roles member ON member.oid=m.member
+    JOIN pg_roles target ON target.oid=m.roleid
+    JOIN expected_roles e ON e.name=member.rolname
 ), tables AS (
     SELECT c.oid, c.relname::text AS name, c.relrowsecurity AS rls,
            c.relforcerowsecurity AS forced, c.relowner
@@ -46,6 +69,32 @@ WITH scoped(name) AS (VALUES
         session_user = current_user AS unswitched_login,
         (SELECT rolcanlogin FROM pg_roles WHERE rolname=session_user) AS login_capable,
         (SELECT count(*) FROM scoped) AS expected_private_tables,
+        (SELECT count(*) FROM expected_roles) AS expected_service_roles,
+        (SELECT count(*) FROM expected_roles e JOIN pg_roles r ON r.rolname=e.name
+            WHERE r.rolcanlogin=e.login AND (NOT e.login OR NOT r.rolinherit)
+              AND NOT (r.rolsuper OR r.rolbypassrls OR r.rolcreaterole OR r.rolcreatedb OR r.rolreplication))
+            AS safe_service_roles,
+        (SELECT count(*) FROM service_pairs p WHERE EXISTS (
+            SELECT 1 FROM service_memberships m WHERE m.member_name=p.login_name
+                AND m.target_name=p.runtime_name AND NOT m.admin_option
+                AND NOT m.inherit_option AND m.set_option))
+            AS exact_service_memberships,
+        (SELECT count(*) FROM service_memberships m WHERE NOT EXISTS (
+            SELECT 1 FROM service_pairs p WHERE m.member_name=p.login_name
+                AND m.target_name=p.runtime_name AND NOT m.admin_option
+                AND NOT m.inherit_option AND m.set_option))
+            AS unexpected_service_memberships,
+        COALESCE((SELECT jsonb_agg(jsonb_build_object(
+            'name',r.rolname,'sha256',encode(sha256(convert_to(jsonb_build_array(
+                r.rolname,r.rolcanlogin,r.rolinherit,r.rolsuper,r.rolbypassrls,
+                r.rolcreaterole,r.rolcreatedb,r.rolreplication)::text,'UTF8')),'hex'))
+            ORDER BY r.rolname) FROM expected_roles e JOIN pg_roles r ON r.rolname=e.name),
+            '[]'::jsonb) AS service_role_fingerprints,
+        COALESCE((SELECT jsonb_agg(jsonb_build_object(
+            'member',m.member_name,'role',m.target_name,
+            'admin',m.admin_option,'inherit',m.inherit_option,'set',m.set_option)
+            ORDER BY m.member_name,m.target_name,m.admin_option,m.inherit_option,m.set_option)
+            FROM service_memberships m),'[]'::jsonb) AS service_membership_inventory,
         (SELECT count(*) FROM pg_proc p JOIN pg_namespace n ON n.oid=p.pronamespace
             JOIN pg_roles o ON o.oid=p.proowner
             WHERE n.nspname='aqlyra_identity' AND p.proname='install_assertion'
@@ -321,6 +370,15 @@ WITH scoped(name) AS (VALUES
             AND NOT EXISTS (SELECT 1 FROM reachable r WHERE r.rolname=ANY(pg_policies.roles)))
             AS isolated_account_challenge_policies,
         COALESCE((SELECT jsonb_agg(jsonb_build_object(
+            'table',p.tablename,'policy',p.policyname,
+            'sha256',encode(sha256(convert_to(jsonb_build_array(
+                p.tablename,p.policyname,p.permissive,p.cmd,p.roles,p.qual,p.with_check)::text,
+                'UTF8')),'hex'))
+            ORDER BY p.tablename,p.policyname)
+            FROM pg_policies p WHERE p.schemaname='public'
+              AND p.tablename IN ('password_reset_codes','refresh_sessions','email_verification_codes')),
+            '[]'::jsonb) AS account_challenge_policy_fingerprints,
+        COALESCE((SELECT jsonb_agg(jsonb_build_object(
             'table',name,'policy',policyname,'verifier_dependency',verifier_dependency,
             'sha256',encode(sha256(convert_to(jsonb_build_array(
                 name,policyname,permissive,cmd,roles,qual,with_check)::text,'UTF8')),'hex'))
@@ -361,6 +419,11 @@ SELECT result.*,
     ) AS catalog_prerequisites_met,
     (server_major >= 16 AND unswitched_login AND login_capable
      AND expected_api_login_name AND login_noinherit AND explicit_tenant_role_available
+     AND expected_service_roles=22 AND safe_service_roles=expected_service_roles
+     AND exact_service_memberships=9 AND unexpected_service_memberships=0
+     AND jsonb_array_length(service_membership_inventory)=9
+     AND jsonb_array_length(service_role_fingerprints)=22
+     AND jsonb_array_length(account_challenge_policy_fingerprints)=3
      AND unexpected_reachable_roles=0 AND direct_login_public_data_grants=0
      AND unexpected_user_read_columns=0 AND unexpected_user_write_columns=0
      AND same_document_parent_fk_validated AND same_document_unit_fk_validated

@@ -24,6 +24,8 @@ def test_catalog_audit_blocks_privileged_unprotected_disposable_database():
         assert row["signed_policy_candidates"] == 0
         assert row["reviewed_definition_match_proven"] is False
         assert row["policy_fingerprints"] == []
+        assert row["account_challenge_policy_fingerprints"] == []
+        assert row["safe_service_roles"] < row["expected_service_roles"]
         assert row["reachable_owned_relations"] >= 1
 
 

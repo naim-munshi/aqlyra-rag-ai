@@ -131,6 +131,12 @@ def test_signed_tenant_assertion_denies_forgery_and_role_escape():
             assert catalog["isolated_enrollment_policy_candidates"] == 3, dict(catalog)
             assert catalog["forced_account_challenge_tables"] == 3
             assert catalog["isolated_account_challenge_policies"] == 3
+            assert len(catalog["account_challenge_policy_fingerprints"]) == 3
+            assert catalog["expected_service_roles"] == catalog["safe_service_roles"] == 22
+            assert catalog["exact_service_memberships"] == 9
+            assert catalog["unexpected_service_memberships"] == 0
+            assert len(catalog["service_role_fingerprints"]) == 22
+            assert len(catalog["service_membership_inventory"]) == 9
             assert catalog["isolated_google_policy_candidates"] == 3, dict(catalog)
             assert catalog["isolated_metrics_policy_candidates"] == 7
             assert catalog["isolated_metrics_function_candidates"] == 2
@@ -148,6 +154,30 @@ def test_signed_tenant_assertion_denies_forgery_and_role_escape():
             assert catalog["reviewed_definition_match_proven"] is False
             assert catalog["production_approved"] is False
             connection.exec_driver_sql("RESET SESSION AUTHORIZATION")
+            # Drift outside the API login's own reachable roles must also
+            # block catalog acceptance. No grant is committed.
+            connection.exec_driver_sql("GRANT pg_read_all_data TO aqlyra_worker_runtime")
+            connection.exec_driver_sql("SET LOCAL SESSION AUTHORIZATION aqlyra_api_login")
+            drift = connection.execute(text(audit)).mappings().one()
+            assert drift["unexpected_service_memberships"] == 1
+            assert drift["trusted_catalog_shape_met"] is False
+            assert drift["service_membership_inventory"] != catalog["service_membership_inventory"]
+            connection.exec_driver_sql("RESET SESSION AUTHORIZATION")
+            connection.exec_driver_sql("REVOKE pg_read_all_data FROM aqlyra_worker_runtime")
+            connection.exec_driver_sql(
+                "ALTER POLICY aqlyra_auth_refresh ON public.refresh_sessions "
+                "USING (true) WITH CHECK (true)"
+            )
+            connection.exec_driver_sql("SET LOCAL SESSION AUTHORIZATION aqlyra_api_login")
+            drift = connection.execute(text(audit)).mappings().one()
+            assert drift["trusted_catalog_shape_met"] is False
+            assert drift["account_challenge_policy_fingerprints"] != catalog["account_challenge_policy_fingerprints"]
+            connection.exec_driver_sql("RESET SESSION AUTHORIZATION")
+            connection.exec_driver_sql(
+                "ALTER POLICY aqlyra_auth_refresh ON public.refresh_sessions "
+                "USING (session_user = 'aqlyra_auth_login'::name) "
+                "WITH CHECK (session_user = 'aqlyra_auth_login'::name)"
+            )
             connection.exec_driver_sql(
                 "ALTER POLICY aqlyra_tenant_scope ON public.documents "
                 "USING (user_id = aqlyra_identity.current_tenant() OR true) "
@@ -1148,6 +1178,12 @@ def test_signed_runtime_real_login_pool_reuse_and_concurrency(monkeypatch):
             print("RLS_CATALOG_CANDIDATE " + json.dumps({
                 "server_major":prior["server_major"],
                 "policies":prior["policy_fingerprints"],
+                "account_challenge_policies":prior["account_challenge_policy_fingerprints"],
+                "service_roles":prior["service_role_fingerprints"],
+                "service_memberships":prior["service_membership_inventory"],
+                "metrics_functions":prior["metrics_function_fingerprints"],
+                "queue_functions":prior["queue_function_fingerprints"],
+                "quota_functions":prior["quota_function_fingerprints"],
                 "verifier_sha256":prior["verifier_definition_sha256"],
                 "assertion_installer_sha256":prior["assertion_installer_sha256"],
                 "trusted_catalog_shape_met":prior["trusted_catalog_shape_met"],
@@ -1177,6 +1213,9 @@ def test_signed_runtime_real_login_pool_reuse_and_concurrency(monkeypatch):
             assert after["same_document_parent_fk_validated"] is True
             assert after["same_document_unit_fk_validated"] is True
             assert after["policy_fingerprints"] == prior["policy_fingerprints"]
+            for field in ("account_challenge_policy_fingerprints","service_role_fingerprints",
+                          "service_membership_inventory"):
+                assert after[field] == prior[field]
             assert after["assertion_installer_sha256"] == prior["assertion_installer_sha256"]
             assert after["metrics_function_fingerprints"] == prior["metrics_function_fingerprints"]
             assert after["queue_function_fingerprints"] == prior["queue_function_fingerprints"]
@@ -1264,7 +1303,8 @@ def test_signed_runtime_real_login_pool_reuse_and_concurrency(monkeypatch):
                 assert restored["trusted_catalog_shape_met"] is True
                 assert restored["production_approved"] is False
                 for field in (
-                    "policy_fingerprints","verifier_definition_sha256",
+                    "policy_fingerprints","account_challenge_policy_fingerprints",
+                    "service_role_fingerprints","service_membership_inventory","verifier_definition_sha256",
                     "assertion_installer_sha256","metrics_function_fingerprints",
                     "queue_function_fingerprints","quota_function_fingerprints",
                     "same_document_parent_fk_validated","same_document_unit_fk_validated","forced_private_tables",
