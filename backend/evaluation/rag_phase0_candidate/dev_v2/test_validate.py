@@ -7,9 +7,9 @@ class V2Tests(unittest.TestCase):
         self.docs = load("corpus.jsonl")
     def test_current_expansion(self):
         report = validate(self.cases, self.docs)
-        self.assertEqual(report["families"], 20)
-        self.assertEqual(report["cases"], 80)
-        self.assertEqual(report["documents"], 55)
+        self.assertEqual(report["families"], 30)
+        self.assertEqual(report["cases"], 120)
+        self.assertEqual(report["documents"], 105)
     def test_projection_strips_metadata(self):
         case = next(c for c in self.cases if c["category"] == "adversarial")
         out = project(case, self.docs)
