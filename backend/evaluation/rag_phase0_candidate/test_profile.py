@@ -1,5 +1,14 @@
 import unittest
-from app.rag.profile import Budget, RagMode, Stage, resolve_profile
+# Test the pure policy module without importing app.rag's eager provider stack.
+# Full package import and actual runtime wiring require separate integration CI.
+from importlib.util import module_from_spec, spec_from_file_location
+from pathlib import Path
+import sys
+spec = spec_from_file_location("_isolated_rag_profile", Path(__file__).parents[2] / "app/rag/profile.py")
+policy = module_from_spec(spec)
+sys.modules[spec.name] = policy
+spec.loader.exec_module(policy)
+Budget, RagMode, Stage, resolve_profile = policy.Budget, policy.RagMode, policy.Stage, policy.resolve_profile
 
 class ProfileTests(unittest.TestCase):
     def resolve(self, mode=RagMode.FAST, **kw):
