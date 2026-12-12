@@ -58,7 +58,7 @@ jobs:
           done
           curl -fsS http://127.0.0.1:11434/api/tags
           /tmp/agent-backend/bin/python -m pytest --noconftest -q tests/test_agent_paired_local.py
-          /tmp/agent-backend/bin/python -m evaluation.agent_golden.paired_local --embedding-model ibm-granite/granite-embedding-97m-multilingual-r2 --generation-model Qwen/Qwen3-0.6B --deep --output /tmp/agent-paired.json
+          /tmp/agent-backend/bin/python -m evaluation.agent_golden.paired_local --embedding-model ibm-granite/granite-embedding-97m-multilingual-r2 --generation-model Qwen/Qwen3-0.6B --optimization --output /tmp/agent-paired.json
           /tmp/agent-backend/bin/python -c 'import json; print(json.dumps(json.load(open("/tmp/agent-paired.json"))["summary"], indent=2))'
       - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
         if: success()

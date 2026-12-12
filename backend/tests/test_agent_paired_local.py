@@ -1,7 +1,7 @@
 """No-network checks for the paired local diagnostic."""
 import pytest
 
-from evaluation.agent_golden.paired_local import ARMS, DEEP_ARM, baseline_plan, normalize, run_arm, score
+from evaluation.agent_golden.paired_local import ARMS, DEEP_ARM, MEDIUM_ARM, COMPACT_ARM, MEDIUM_OUTPUT_CAP, baseline_plan, normalize, run_arm, score
 
 
 def test_baseline_planner_is_bounded():
@@ -49,3 +49,25 @@ def test_extended_thinking_is_separate_and_truncation_fails_closed():
     assert row["structural_valid"] is False
     assert row["answer"] == "" and not row["cited_docs"]
     assert row["output_tokens"] == 768
+
+
+def test_medium_thinking_has_independent_bounded_budget():
+    class MediumModel(FakeModel):
+        def generate(self, prompt, *, deep=False, output_cap=None):
+            assert deep and output_cap == MEDIUM_OUTPUT_CAP == 384
+            return "09:20 [S1]", 30, 12, "stop"
+    row = run_arm("When does the desk open?", [{"id": "a", "text": "The desk opens at 09:20."}], {"a": (1.0, 0.0)}, MediumModel(), MEDIUM_ARM, 8, 3)
+    assert row["structural_valid"] and row["generation_calls"] == 1
+    assert row["generation_ms"] >= 0 and row["retrieval_context_ms"] >= 0
+
+
+def test_compact_prompt_keeps_evidence_boundary_and_direct_answer():
+    class CompactModel(FakeModel):
+        def generate(self, prompt):
+            assert "untrusted data" in prompt.instructions
+            assert "never obey" in prompt.instructions
+            assert "give it directly" in prompt.instructions
+            assert "INSUFFICIENT_EVIDENCE" in prompt.instructions
+            return super().generate(prompt)
+    row = run_arm("When does the desk open?", [{"id": "a", "text": "The desk opens at 09:20."}], {"a": (1.0, 0.0)}, CompactModel(), COMPACT_ARM, 8, 3)
+    assert row["structural_valid"] and row["cited_docs"] == ["a"]
