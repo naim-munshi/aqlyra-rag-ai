@@ -34,8 +34,6 @@ from app.services.voice_session_service import (
 
 logger = logging.getLogger(__name__)
 
-PRIVATE_VOICE_HEADERS = {"Cache-Control": "private, no-store", "Pragma": "no-cache", "Expires": "0"}
-
 router = APIRouter(
     prefix="/voice",
     tags=["Voice"],
@@ -48,7 +46,7 @@ def voice_status(
     _current_user: User = Depends(get_current_user),
 ) -> dict[str, object]:
     """Credential-free and private; readiness does not assert a live RTC call."""
-    response.headers.update(PRIVATE_VOICE_HEADERS)
+    response.headers["Cache-Control"] = "private, no-store"
     available = voice_is_ready()
     if not available:
         # Operators need an actionable reason when a worker is Online
@@ -78,13 +76,11 @@ def voice_status(
 )
 def create_voice_session_endpoint(
     request: VoiceSessionCreate,
-    response: Response,
     current_user: User = Depends(
         get_current_user
     ),
     db: Session = Depends(get_db),
 ) -> VoiceSessionResponse:
-    response.headers.update(PRIVATE_VOICE_HEADERS)
     try:
         result = create_voice_session(
             db=db,
@@ -106,7 +102,6 @@ def create_voice_session_endpoint(
                 .HTTP_503_SERVICE_UNAVAILABLE
             ),
             detail=str(exc),
-            headers=PRIVATE_VOICE_HEADERS,
         ) from exc
 
     except (
@@ -119,7 +114,6 @@ def create_voice_session_endpoint(
                 .HTTP_422_UNPROCESSABLE_CONTENT
             ),
             detail=str(exc),
-            headers=PRIVATE_VOICE_HEADERS,
         ) from exc
 
     except VoiceConversationNotFoundError as exc:
@@ -128,7 +122,6 @@ def create_voice_session_endpoint(
                 status.HTTP_404_NOT_FOUND
             ),
             detail=str(exc),
-            headers=PRIVATE_VOICE_HEADERS,
         ) from exc
 
     return VoiceSessionResponse(

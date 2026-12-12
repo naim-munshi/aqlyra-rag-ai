@@ -177,6 +177,13 @@ def setup_request_observability(
                 response.headers["X-Content-Type-Options"] = "nosniff"
                 if "Cache-Control" not in response.headers:
                     response.headers["Cache-Control"] = "private, no-store"
+                # Room JWTs are bearer capabilities. Apply the same policy
+                # to success, authentication/rate-limit/validation failures
+                # and handled provider errors, overriding any upstream policy.
+                if path.rstrip("/") in ("/api/v1/voice/session", "/api/v1/voice/status"):
+                    response.headers["Cache-Control"] = "private, no-store"
+                    response.headers["Pragma"] = "no-cache"
+                    response.headers["Expires"] = "0"
 
             if (
                 path not in
