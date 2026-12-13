@@ -1,5 +1,5 @@
 import unittest
-from evaluation.rag_phase0_candidate.dev_v2.retrieval import rank, score, summarize
+from evaluation.rag_phase0_candidate.dev_v2.retrieval import rank, score, summarize, grams, lexical_index, lexical_rank, hybrid_rank
 
 class RetrievalTests(unittest.TestCase):
     def test_all_groups_not_any_hit(self):
@@ -23,5 +23,16 @@ class RetrievalTests(unittest.TestCase):
         r=summarize(rows)
         self.assertEqual(r["family_weighted"]["x"],.5)
         self.assertEqual(r["unanswerable_excluded_from_recall"],1)
+    def test_hybrid_uses_real_fusion_and_no_out_of_scope_hits(self):
+        docs=[{"id":"a","text":"বাংলা তথ্য desk"},{"id":"b","text":"other"}]
+        ix=lexical_index(docs)
+        out=lexical_rank({"question":"বাংলা তথ্য","documents":docs[:1]},ix)
+        self.assertEqual([d for d,_ in out],["a"])
+        self.assertEqual(hybrid_rank([("b",1),("a",.5)],out)[0][0],"a")
+        self.assertEqual([d for d,_ in hybrid_rank([("b",1)],[])],["b"])
+        self.assertTrue(grams("বাংলা"))
+    def test_lexical_no_match_not_a_fake_hit(self):
+        docs=[{"id":"a","text":"desk"}]
+        self.assertEqual(lexical_rank({"question":"xyz","documents":docs},lexical_index(docs)),[])
 if __name__=="__main__":
     unittest.main()
