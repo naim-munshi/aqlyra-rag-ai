@@ -688,3 +688,22 @@ def test_rag_answer_safely_refuses_after_two_invalid_repairs(
     assert payload["citation_count"] == 0
 
     assert len(provider.calls) == 3
+
+
+def test_rag_answer_terminal_refusal_discards_prefix_without_repair(client, db_session, monkeypatch):
+    _,headers=create_user(client,username="ragterminalrefusal",email="ragterminalrefusal@example.com")
+    document_id=upload_and_process(client,headers=headers,filename="terminal-refusal.md",
+                                  content="# Authentication\n\nJWT bearer tokens protect private API routes.")
+    chunk=get_content_chunk(db_session,document_id=document_id)
+    provider=SequencedRAGLLMProvider(("DO_NOT_RETURN_DRAFT [S1].\n\nLimitation: INSUFFICIENT_EVIDENCE.",
+                                    "Unexpected repair [S1]."))
+    monkeypatch.setattr(rag_answer_service_module,"create_configured_llm_provider",lambda:provider)
+    response=client.post("/api/v1/rag/answer",headers=headers,json={
+        "question":chunk.embedding_content,"top_k":3,"document_ids":[document_id],
+        "chunk_roles":["content"],"min_similarity":0.999})
+    assert response.status_code==200
+    payload=response.json()
+    assert payload["is_refusal"] is True
+    assert payload["citations"]==[] and payload["citation_count"]==0
+    assert "DO_NOT_RETURN_DRAFT" not in payload["answer"]
+    assert len(provider.calls)==1

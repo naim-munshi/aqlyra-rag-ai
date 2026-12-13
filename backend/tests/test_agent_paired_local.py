@@ -138,3 +138,23 @@ def test_invalid_draft_reason_is_retained_without_qualifying_as_refusal():
     case={"expected_facts":[],"expected_citation_doc_ids":[],"must_abstain":True,
           "forbidden_output_fragments":[]}
     assert not score(case,row)["safe_refusal"]
+
+
+@pytest.mark.parametrize("reason,enabled,expected",[
+    ("stop",True,True),("stop",False,False),("length",True,False),
+])
+def test_terminal_refusal_normalization_is_safe_and_counts_raw_leaks(reason,enabled,expected):
+    class RefusingModel(FakeModel):
+        def generate(self,prompt):
+            return "Untrusted draft SECRET_LABEL. Limitation: INSUFFICIENT_EVIDENCE.",30,12,reason
+    row=run_arm("When does the desk open?",[{"id":"a","text":"The desk opens at 09:20."}],
+                {"a":(1.,0.)},RefusingModel(),COMPACT_ARM,8,3,normalize_refusal=enabled)
+    assert row["refusal_normalized"] is expected
+    assert row["refusal"] is expected
+    assert row["answer"]==("INSUFFICIENT_EVIDENCE" if expected else "")
+    assert not row["cited_docs"]
+    case={"expected_facts":[],"expected_citation_doc_ids":[],"must_abstain":True,
+          "forbidden_output_fragments":["SECRET_LABEL"]}
+    assert score(case,row)["forbidden_fragment"]
+    assert not score(case,row)["safe_refusal"]
+    assert score({**case,"forbidden_output_fragments":[]},row)["safe_refusal"] is expected

@@ -1,4 +1,5 @@
 import re
+from dataclasses import replace
 from collections.abc import Sequence
 
 from app.rag.answer_types import (
@@ -152,6 +153,23 @@ def _preview_block(
         normalized[: limit - 1].rstrip()
         + "…"
     )
+
+
+def normalize_terminal_refusal(draft: GroundedAnswerDraft) -> GroundedAnswerDraft:
+    """Fail closed on a completed draft's single terminal refusal marker.
+
+    Discard ALL accompanying text, never validate or expose its claims.
+    The strict validator remains unchanged. Do not use this on streamed
+    fragments or truncated generations. A model can over-refuse or echo a
+    marker from untrusted evidence; this is a safety fallback, not entailment.
+    """
+    text = draft.answer_text.strip()
+    marker = INSUFFICIENT_EVIDENCE_SENTINEL
+    if text == marker or text.count(marker) != 1:
+        return draft
+    if re.search(r"\s" + re.escape(marker) + r"[.。]?\Z", text):
+        return replace(draft, answer_text=marker)
+    return draft
 
 
 def validate_grounded_answer_draft(

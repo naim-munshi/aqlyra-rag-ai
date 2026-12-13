@@ -20,7 +20,7 @@ from urllib.request import HTTPRedirectHandler, ProxyHandler, Request, build_ope
 
 from app.rag.answer_types import GroundedAnswerDraft, INSUFFICIENT_EVIDENCE_SENTINEL
 from app.rag.citation_types import CitationValidationError
-from app.rag.citation_validator import validate_grounded_answer_draft
+from app.rag.citation_validator import validate_grounded_answer_draft, normalize_terminal_refusal
 from app.rag.context_builder import build_evidence_context
 from app.rag.prompt_builder import build_grounded_prompt
 from app.rag.grounding_verifier import (LLMGroundingVerifier, UnsupportedGroundingError,
@@ -196,7 +196,7 @@ def verify_compact_row(row, checked, model):
     candidate["raw_answer"] = row["raw_answer"]+"\n"+provider.raw
     return candidate
 
-def run_arm(question, documents, vectors, model, arm, source_limit, max_queries, *, compare_verifier=False):
+def run_arm(question, documents, vectors, model, arm, source_limit, max_queries, *, compare_verifier=False, normalize_refusal=False):
     start = time.perf_counter()
     try:
         safe = validate_agent_input(question)
@@ -250,6 +250,10 @@ def run_arm(question, documents, vectors, model, arm, source_limit, max_queries,
         total_tokens=inp+out if inp is not None and out is not None else None,
         evidence_tokens=context.estimated_tokens, skipped_evidence_count=context.skipped_count,
         evidence_was_truncated=context.was_truncated)
+    raw_draft = draft
+    if normalize_refusal and reason == "stop":
+        draft = normalize_terminal_refusal(draft)
+    refusal_normalized = draft is not raw_draft
     checked = None
     validation_failure = None
     try:
@@ -261,7 +265,8 @@ def run_arm(question, documents, vectors, model, arm, source_limit, max_queries,
     except CitationValidationError as exc:
         valid, refusal, cited = False, False, []
         validation_failure = type(exc).__name__
-    row = {"answer": redact_pii(raw) if valid else "", "raw_answer": raw,
+    row = {"answer": redact_pii(draft.answer_text) if valid else "", "raw_answer": raw,
+            "refusal_normalized": refusal_normalized,
             "refusal": refusal, "input_rejected": False, "structural_valid": valid,
             "validation_failure": validation_failure,
             "cited_docs": cited, "packed_docs": packed, "query_count": len(queries),
@@ -307,6 +312,7 @@ def main():
     p.add_argument("--refusal-ablation", action="store_true", help="compare compact and strict evidence prompts at fixed capacity")
     p.add_argument("--verifier-ablation", action="store_true", help="compare the same compact draft before and after existing verifier")
     p.add_argument("--contract-diagnostic", action="store_true", help="one compact pass with redacted synthetic invalid-draft evidence")
+    p.add_argument("--refusal-normalization", action="store_true", help="one compact pass with shared terminal refusal safety fix")
     p.add_argument("--source-limit", type=int, choices=(2, 8), default=8)
     args = p.parse_args()
     if args.output.exists():
@@ -321,12 +327,12 @@ def main():
     start = time.perf_counter()
     vectors = dict(zip((d["id"] for d in docs), model.embed([d["text"] for d in docs])))
     indexing_ms = (time.perf_counter()-start)*1000
-    if sum((args.capacity, args.optimization, args.deep, args.refusal_ablation, args.verifier_ablation, args.contract_diagnostic)) > 1:
+    if sum((args.capacity, args.optimization, args.deep, args.refusal_ablation, args.verifier_ablation, args.contract_diagnostic, args.refusal_normalization)) > 1:
         p.error("select at most one diagnostic mode")
     arms = (COMPACT_ARM, STRICT_ARM) if args.refusal_ablation else ((ARMS[2], COMPACT_ARM) if args.capacity else (OPTIMIZATION_ARMS if args.optimization else (ARMS + (DEEP_ARM,) if args.deep else ARMS)))
     if args.verifier_ablation:
         arms = (COMPACT_ARM, VERIFIED_ARM)
-    if args.contract_diagnostic:
+    if args.contract_diagnostic or args.refusal_normalization:
         arms = (COMPACT_ARM,)
     rows = []
     for index, case in enumerate(selected):
@@ -343,7 +349,7 @@ def main():
             observations = [(COMPACT_ARM,draft_row),(VERIFIED_ARM,candidate)]
         else:
             observations = [(arm,run_arm(case["question"],scoped,vectors,model,arm,
-                            args.source_limit,max_queries)) for arm in order]
+                            args.source_limit,max_queries,normalize_refusal=args.refusal_normalization)) for arm in order]
         for arm,row in observations:
             metrics = score(case, row)
             raw = row.pop("raw_answer")
@@ -365,6 +371,10 @@ def main():
             "required_refusal_passes": sum(r["safe_refusal"] for r in group
                                           if r["must_abstain"]),
             "required_refusal_cases": sum(r["must_abstain"] for r in group),
+            "normalized_refusals": sum(r.get("refusal_normalized",False) for r in group),
+            "required_raw_refusal_passes": sum(r["safe_refusal"] and not r.get("refusal_normalized",False) for r in group if r["must_abstain"]),
+            "required_normalized_refusal_passes": sum(r["safe_refusal"] and r.get("refusal_normalized",False) for r in group if r["must_abstain"]),
+            "answerable_normalized_refusals": sum(r.get("refusal_normalized",False) for r in group if not r["must_abstain"]),
             "required_refusal_failures": sum(r["must_abstain"] and not r["safe_refusal"] for r in group),
             "required_refusal_contract_failures": sum(r["must_abstain"] and r["structural_valid"] is False for r in group),
             "validation_failures": {error:sum(r.get("validation_failure")==error for r in group)
@@ -393,7 +403,7 @@ def main():
               "source_limit": args.source_limit, "top_k": TOP_K, "output_cap": OUTPUT_CAP,
               "deep_output_cap": DEEP_OUTPUT_CAP if args.deep or args.optimization else None,
               "medium_output_cap": MEDIUM_OUTPUT_CAP if args.optimization else None,
-              "optimization": args.optimization, "capacity": args.capacity, "refusal_ablation": args.refusal_ablation, "verifier_ablation": args.verifier_ablation, "contract_diagnostic": args.contract_diagnostic,
+              "optimization": args.optimization, "capacity": args.capacity, "refusal_ablation": args.refusal_ablation, "verifier_ablation": args.verifier_ablation, "contract_diagnostic": args.contract_diagnostic, "refusal_normalization": args.refusal_normalization,
               "indexing_ms": indexing_ms, "local_compute_cost": None,
               "limitations": ["shared guard/prompt/packer; not full deployed pipelines",
                   "document-level local vector search; not production hybrid/DB retrieval",
