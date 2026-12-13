@@ -42,7 +42,7 @@ jobs:
     concurrency:
       group: aqlyra-watchcat-public-probe
       cancel-in-progress: false
-    if: (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && vars.WATCHCAT_BUDGET != ''
+    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:

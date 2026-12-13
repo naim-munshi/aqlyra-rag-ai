@@ -26,6 +26,16 @@ class ControlTests(unittest.TestCase):
         self.assertFalse(check_budget(json.dumps(self.config),self.now+timedelta(days=7)))
         self.assertFalse(check_budget(json.dumps(self.config),self.now+timedelta(days=7,minutes=-20)))
 
+    def test_missing_budget_cannot_skip_probe_and_report_green(self):
+        from pathlib import Path
+        workflow = (Path(__file__).resolve().parents[2] / ".github/workflows/aqlyra-free-watchdog.yml").read_text()
+        probe = workflow.split("\n  probe:\n",1)[1].split("\n  scheduler-audit:\n",1)[0]
+        self.assertIn("if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'", probe)
+        self.assertNotIn("vars.WATCHCAT_BUDGET != ''", probe)
+        self.assertLess(probe.index("run: python3 scripts/ops/watchcat_budget.py"),
+                        probe.index("run: python3 scripts/ops/aqlyra_watchdog.py"))
+        self.assertFalse(check_budget("",self.now))
+
     def test_no_request_evidence_fails_coverage(self):
         report=report_evidence([],self.now)
         self.assertTrue(report["coverage_warning"])
