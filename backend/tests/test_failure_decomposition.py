@@ -4,6 +4,7 @@ from app.rag.failure_decomposition import (
     ALL_LANGUAGES,
     FailureStage,
     PipelineObservation,
+    RefusalSource,
     diagnose,
     summarize_decomposition,
     wilson_interval,
@@ -29,9 +30,9 @@ def obs(case_id="case", language="en", **overrides):
         oracle_correct=True,
     )
     values.update(overrides)
-    values.setdefault('final_correct', values['draft_correct'])
-    values.setdefault('final_citations_supported', values['citations_supported'])
-    values.setdefault('refusal_correct', not values['answerable'] and not values['final_answered'])
+    values.setdefault('final_correct', values['draft_correct'] if values['final_answered'] else None)
+    values.setdefault('final_citations_supported', values['citations_supported'] if values['final_answered'] else None)
+    values.setdefault('refusal_correct', None if values['final_answered'] else not values['answerable'])
     return PipelineObservation(**values)
 
 
@@ -49,7 +50,7 @@ def test_correct_answer_with_unsupported_citation_is_citation_failure():
 
 def test_unlabeled_citation_is_flagged_not_silently_trusted():
     diagnosis = diagnose(obs(citations_supported=None), k=5)
-    assert diagnosis.stage is FailureStage.UNRESOLVED
+    assert diagnosis.stage is FailureStage.UNLABELED
     assert diagnosis.citations_unlabeled is True
 
 
@@ -109,6 +110,7 @@ def test_correct_draft_blocked_by_verifier_is_false_reject():
         final_answered=False,
         draft_correct=True,
         verifier_accepted=False,
+        refusal_source=RefusalSource.VERIFIER,
     )
     assert result is FailureStage.VERIFIER_FALSE_REJECT
 
@@ -185,8 +187,7 @@ def test_validation_rejects_bad_inputs():
         obs(gold_chunk_ids=frozenset())
     with pytest.raises(ValueError, match="cannot have gold"):
         obs(answerable=False)
-    with pytest.raises(ValueError, match="draft_correct"):
-        obs(draft_correct=None)
+    assert stage(draft_correct=None) is FailureStage.UNLABELED
     with pytest.raises(ValueError, match="boolean or None"):
         obs(verifier_accepted="yes")
     with pytest.raises(ValueError, match="Duplicate"):
@@ -208,12 +209,13 @@ def test_alternative_evidence_within_group_is_allowed():
 
 def test_final_repair_is_scored_not_initial_draft():
     assert stage(draft_correct=False, final_correct=True, final_citations_supported=True) is FailureStage.SUCCESS
-    assert stage(draft_correct=True, final_correct=False) is FailureStage.UNRESOLVED
-    assert stage(final_correct=None) is FailureStage.UNRESOLVED
+    assert stage(draft_correct=True, final_correct=False) is FailureStage.DOWNSTREAM_REGRESSION
+    assert stage(draft_correct=True, final_correct=False, repair_attempted=True) is FailureStage.REPAIR_REGRESSION
+    assert stage(final_correct=None) is FailureStage.UNLABELED
 
 
 def test_unobserved_refusal_not_success():
-    assert stage(answerable=False, gold_chunk_ids=frozenset(), final_answered=False, draft_correct=None, refusal_correct=None) is FailureStage.UNRESOLVED
+    assert stage(answerable=False, gold_chunk_ids=frozenset(), final_answered=False, draft_correct=None, refusal_correct=None) is FailureStage.UNLABELED
 
 
 def test_invalid_group_and_unretrieved_packed_ids_rejected():
@@ -221,3 +223,50 @@ def test_invalid_group_and_unretrieved_packed_ids_rejected():
         obs(required_evidence_groups=(frozenset({'other'}),))
     with pytest.raises(ValueError, match="Packed IDs"):
         obs(packed_chunk_ids=('other',))
+
+
+@pytest.mark.parametrize("oracle", [None, True, False])
+def test_observed_over_refusal_is_visible_without_claiming_cause(oracle):
+    d = diagnose(obs(final_answered=False, draft_correct=None, citations_supported=None,
+                     verifier_accepted=None, packed_chunk_ids=("c1",), oracle_correct=oracle,
+                     refusal_source=RefusalSource.GENERATOR), 5)
+    assert d.stage is FailureStage.OVER_REFUSAL
+    assert d.over_refusal and d.refusal_source is RefusalSource.GENERATOR
+
+def test_oracle_success_with_packed_wrong_answer_is_contrast_not_proof():
+    assert stage(draft_correct=False, packed_chunk_ids=("c1",), oracle_correct=True) is FailureStage.PACKED_CONTEXT_INTERFERENCE
+
+def test_correct_verifier_rejection_not_false_rejection():
+    assert stage(final_answered=False, draft_correct=False, verifier_accepted=False,
+                 refusal_source=RefusalSource.VERIFIER, packed_chunk_ids=("c1",),
+                 oracle_correct=None) is FailureStage.VERIFIER_REJECTED_BAD_DRAFT
+
+def test_unlabeled_refusals_excluded_but_block_primary():
+    rows=tuple(obs(str(i), answerable=False, gold_chunk_ids=frozenset(),
+                   final_answered=False, draft_correct=None, refusal_correct=True if i<5 else None)
+               for i in range(10))
+    result=summarize_decomposition(rows,5)[-1]
+    assert result.task_success_rate == 1
+    assert result.labeled_cases == 5 and result.unlabeled_cases == 5
+    assert result.labeled_coverage == .5 and not result.primary_eligible
+    assert result.count(FailureStage.UNLABELED)==5
+
+def test_labeled_failure_unknown_cause_stays_in_denominator():
+    result=summarize_decomposition((obs("ok"),obs("wrong",draft_correct=False,oracle_correct=None)),5)[-1]
+    assert result.task_success_rate == .5 and result.primary_eligible
+
+def test_no_labels_no_success_estimate():
+    result=summarize_decomposition((obs(final_correct=None),),5)[-1]
+    assert result.task_success_rate is None and result.task_success_ci95_iid is None
+
+def test_conflicting_final_refusal_labels_and_whitespace_fail():
+    with pytest.raises(ValueError,match="Refused outcome"):
+        obs(final_answered=False,final_correct=True)
+    with pytest.raises(ValueError,match="Answered outcome"):
+        obs(refusal_correct=True)
+    with pytest.raises(ValueError,match="canonical"):
+        obs(retrieved_chunk_ids=(" c1",),packed_chunk_ids=(" c1",))
+    with pytest.raises(ValueError,match="canonical"):
+        obs(gold_chunk_ids=frozenset({"c1 "}))
+    with pytest.raises(ValueError,match="Verifier refusal"):
+        obs(final_answered=False,refusal_source=RefusalSource.VERIFIER)

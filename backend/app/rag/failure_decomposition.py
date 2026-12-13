@@ -35,7 +35,20 @@ class FailureStage(str, Enum):
     VERIFIER_FALSE_REJECT = "verifier_false_reject"
     ANSWERED_UNANSWERABLE = "answered_unanswerable"
     PIPELINE_ERROR = "pipeline_error"
+    OVER_REFUSAL = "over_refusal_with_packed_evidence"
+    PACKED_CONTEXT_INTERFERENCE = "packed_context_interference_candidate"
+    VERIFIER_REJECTED_BAD_DRAFT = "verifier_rejected_bad_draft"
+    INCORRECT_REFUSAL = "incorrect_refusal"
+    DOWNSTREAM_REGRESSION = "downstream_regression"
+    REPAIR_REGRESSION = "repair_regression"
+    UNLABELED = "unlabeled_outcome"
     UNRESOLVED = "unresolved_attribution"
+
+
+class RefusalSource(str, Enum):
+    GENERATOR = "generator"
+    VERIFIER = "verifier"
+    GATE = "gate"
 
 
 _SUCCESS_STAGES = frozenset(
@@ -56,6 +69,9 @@ class PipelineObservation:
     verifier acts, so a correct draft that the verifier blocks is visible.
     ``oracle_correct`` is the judgement of an answer generated from the gold
     evidence only (None when the oracle run was not executed).
+    verifier_accepted refers to the initial draft, before any repair.
+    refusal_source is observed, never inferred from a missing label.
+    Packed IDs alone do not prove the complete evidence text survived packing.
     """
 
     case_id: str
@@ -74,6 +90,8 @@ class PipelineObservation:
     final_correct: bool | None = None
     final_citations_supported: bool | None = None
     refusal_correct: bool | None = None
+    refusal_source: RefusalSource | None = None
+    repair_attempted: bool | None = None
 
     def __post_init__(self) -> None:
         if not self.case_id.strip() or not self.language.strip():
@@ -90,10 +108,28 @@ class PipelineObservation:
             "final_correct",
             "final_citations_supported",
             "refusal_correct",
+            "repair_attempted",
         ):
             _check_tristate(name, getattr(self, name))
-        if any(not chunk_id.strip() for chunk_id in self.gold_chunk_ids):
-            raise ValueError("Gold chunk IDs cannot be empty")
+        ids = (*self.gold_chunk_ids, *self.retrieved_chunk_ids,
+               *(self.packed_chunk_ids or ()),
+               *(i for g in self.required_evidence_groups for i in g))
+        if any(not isinstance(i, str) or not i or i != i.strip() for i in ids):
+            raise ValueError("Chunk IDs must be nonempty canonical strings")
+        if self.case_id != self.case_id.strip() or self.language != self.language.strip() or self.language == ALL_LANGUAGES:
+            raise ValueError("Noncanonical case identity or reserved language")
+        if self.refusal_source is not None and not isinstance(self.refusal_source, RefusalSource):
+            raise ValueError("Unknown refusal source")
+        if self.final_answered and (self.refusal_correct is not None or self.refusal_source is not None):
+            raise ValueError("Answered outcome cannot carry refusal labels")
+        if not self.final_answered and (self.final_correct is not None or self.final_citations_supported is not None):
+            raise ValueError("Refused outcome cannot carry final answer labels")
+        if self.answerable and self.refusal_correct is True:
+            raise ValueError("Strict answerable task cannot have a correct refusal")
+        if self.refusal_source is RefusalSource.VERIFIER and self.verifier_accepted is not False:
+            raise ValueError("Verifier refusal requires observed initial rejection")
+        if self.refusal_source is RefusalSource.GENERATOR and self.draft_correct is not None:
+            raise ValueError("Generator refusal cannot have a draft answer correctness label")
         if self.answerable and not self.gold_chunk_ids:
             raise ValueError("An answerable case needs gold evidence")
         if not self.answerable and self.gold_chunk_ids:
@@ -105,15 +141,7 @@ class PipelineObservation:
             raise ValueError("Required evidence groups must cover exactly the gold IDs")
         if self.packed_chunk_ids is not None and not set(self.packed_chunk_ids) <= set(self.retrieved_chunk_ids):
             raise ValueError("Packed IDs must be observed in retrieved candidates")
-        if (
-            self.error is None
-            and self.answerable
-            and self.final_answered
-            and self.draft_correct is None
-        ):
-            raise ValueError(
-                "An answered case needs an adjudicated draft_correct label"
-            )
+
 
 
 @dataclass(frozen=True, slots=True)
@@ -125,6 +153,8 @@ class Diagnosis:
     verifier_missed: bool = False
     # True when a correct, answered case has no adjudicated citation label.
     citations_unlabeled: bool = False
+    refusal_source: RefusalSource | None = None
+    over_refusal: bool = False
 
 
 @dataclass(frozen=True, slots=True)
@@ -133,8 +163,14 @@ class StageSummary:
     cases: int
     errors: int
     stage_counts: tuple[tuple[str, int], ...]
-    task_success_rate: float
-    task_success_ci95: tuple[float, float]
+    task_success_rate: float | None
+    task_success_ci95_iid: tuple[float, float] | None
+    labeled_cases: int
+    unlabeled_cases: int
+    labeled_coverage: float
+    primary_eligible: bool
+    over_refusals: int
+    refusal_source_counts: tuple[tuple[str, int], ...]
     verifier_missed: int
     citations_unlabeled: int
 
@@ -167,10 +203,9 @@ def _top_k_unique(chunk_ids: tuple[str, ...], k: int) -> tuple[str, ...]:
     unique: list[str] = []
     seen: set[str] = set()
     for chunk_id in chunk_ids:
-        cleaned = chunk_id.strip()
-        if cleaned and cleaned not in seen:
-            seen.add(cleaned)
-            unique.append(cleaned)
+        if chunk_id not in seen:
+            seen.add(chunk_id)
+            unique.append(chunk_id)
     return tuple(unique[:k])
 
 
@@ -191,8 +226,9 @@ def _upstream_stage(obs: PipelineObservation, retrieved_ok: bool) -> FailureStag
         return FailureStage.CONTEXT_FAILURE
     if obs.oracle_correct is False:
         return FailureStage.GENERATION_FAILURE
-    # Oracle success alone cannot isolate packing vs synthesis when all
-    # evidence fits (or actual packed IDs are missing).
+    if obs.packed_chunk_ids is not None and obs.oracle_correct is True:
+        # Observed contrast, not proof that a distractor caused the failure.
+        return FailureStage.PACKED_CONTEXT_INTERFERENCE
     return FailureStage.UNRESOLVED
 
 
@@ -213,6 +249,8 @@ def diagnose(obs: PipelineObservation, k: int) -> Diagnosis:
             stage=stage,
             verifier_missed=verifier_missed,
             citations_unlabeled=citations_unlabeled,
+            refusal_source=obs.refusal_source,
+            over_refusal=obs.answerable and not obs.final_answered and obs.error is None,
         )
 
     if obs.error is not None:
@@ -225,7 +263,8 @@ def diagnose(obs: PipelineObservation, k: int) -> Diagnosis:
                 verifier_missed=obs.verifier_accepted is True,
             )
         return result(FailureStage.CORRECT_REFUSAL if obs.refusal_correct is True
-                      else FailureStage.UNRESOLVED)
+                      else FailureStage.INCORRECT_REFUSAL if obs.refusal_correct is False
+                      else FailureStage.UNLABELED)
 
     retrieved_ok = _coverage(obs, _top_k_unique(obs.retrieved_chunk_ids, k))
 
@@ -234,24 +273,35 @@ def diagnose(obs: PipelineObservation, k: int) -> Diagnosis:
             obs.draft_correct is False or obs.citations_supported is False
         )
         if obs.final_correct is None:
-            return result(FailureStage.UNRESOLVED, verifier_missed=verifier_missed,
+            return result(FailureStage.UNLABELED, verifier_missed=verifier_missed,
                           citations_unlabeled=obs.final_citations_supported is None)
         if obs.final_correct:
             if obs.final_citations_supported is False:
                 return result(FailureStage.CITATION_FAILURE, verifier_missed=verifier_missed)
             if obs.final_citations_supported is None:
-                return result(FailureStage.UNRESOLVED, verifier_missed=verifier_missed,
+                return result(FailureStage.UNLABELED, verifier_missed=verifier_missed,
                               citations_unlabeled=True)
             return result(FailureStage.SUCCESS, verifier_missed=verifier_missed)
-        # A previously correct draft can be corrupted in repair or later
-        # processing; do not blame retrieval for that downstream regression.
+        # Only name repair when an attempt was observed; other downstream
+        # regressions are not assigned a causal mechanism.
         if obs.draft_correct is True:
-            return result(FailureStage.UNRESOLVED, verifier_missed=verifier_missed)
+            return result(FailureStage.REPAIR_REGRESSION if obs.repair_attempted is True
+                          else FailureStage.DOWNSTREAM_REGRESSION, verifier_missed=verifier_missed)
         return result(_upstream_stage(obs, retrieved_ok), verifier_missed=verifier_missed)
 
-    if obs.draft_correct is True and obs.verifier_accepted is False:
+    if (obs.refusal_source is RefusalSource.VERIFIER and obs.draft_correct is True
+            and obs.citations_supported is True):
         return result(FailureStage.VERIFIER_FALSE_REJECT)
-    return result(_upstream_stage(obs, retrieved_ok))
+    upstream = _upstream_stage(obs, retrieved_ok)
+    if upstream in (FailureStage.RETRIEVAL_MISS, FailureStage.CONTEXT_FAILURE):
+        return result(upstream)
+    if obs.refusal_source is RefusalSource.VERIFIER and (obs.draft_correct is False or obs.citations_supported is False):
+        # Correct verifier rejection of a bad draft, not a verifier failure.
+        return result(upstream if upstream is not FailureStage.UNRESOLVED
+                      else FailureStage.VERIFIER_REJECTED_BAD_DRAFT)
+    if obs.packed_chunk_ids is not None and _coverage(obs, obs.packed_chunk_ids):
+        return result(FailureStage.OVER_REFUSAL)
+    return result(upstream)
 
 
 def _summarize_group(
@@ -263,13 +313,23 @@ def _summarize_group(
     counts = Counter(d.stage.value for d in scored)
     successes = sum(d.stage in _SUCCESS_STAGES for d in scored)
     total = len(scored)
+    unlabeled = counts[FailureStage.UNLABELED.value]
+    labeled = total - unlabeled
+    # Never publish an iid interval as a family-level scientific interval.
+    # Full labeled coverage and zero errors required for primary eligibility.
     return StageSummary(
         language=language,
         cases=total,
         errors=errors,
         stage_counts=tuple(sorted(counts.items())),
-        task_success_rate=successes / total if total else 0.0,
-        task_success_ci95=wilson_interval(successes, total),
+        task_success_rate=successes / labeled if labeled else None,
+        task_success_ci95_iid=wilson_interval(successes, labeled) if labeled else None,
+        labeled_cases=labeled,
+        unlabeled_cases=unlabeled,
+        labeled_coverage=labeled / total if total else 0.0,
+        primary_eligible=bool(total and labeled == total and errors == 0),
+        over_refusals=sum(d.over_refusal for d in scored),
+        refusal_source_counts=tuple(sorted(Counter((d.refusal_source.value if d.refusal_source else "unknown") for d in scored if d.over_refusal).items())),
         verifier_missed=sum(d.verifier_missed for d in scored),
         citations_unlabeled=sum(d.citations_unlabeled for d in scored),
     )
