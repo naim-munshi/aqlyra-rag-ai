@@ -1,0 +1,3 @@
+# V2 second expansion — development only
+
+Previous independent review applies only to a80052c (8 families); subsequent 20-family and 30-family revisions require fresh review. Current 30 families, 120 translated variants, 105 passages in one synthetic tenant. Added 10 distinct families with five passages each, longer policy/manual excerpts, confusable services, conditions, multi-source comparisons, date overrides and derived amounts. Existing question and source IDs unchanged; all scopes now include 105 passages. All labels still pending independent review. No claim of realistic production accuracy, human signoff or external holdout. No model-facing role metadata. Native language and answer adjudication remain outstanding.
