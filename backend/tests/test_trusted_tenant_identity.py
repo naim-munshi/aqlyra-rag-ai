@@ -1167,42 +1167,8 @@ def test_signed_runtime_real_login_pool_reuse_and_concurrency(monkeypatch):
         # real signed transaction hook. This is a diagnostic, not provider SLA.
         query = text("SELECT count(*) FROM public.document_chunks c JOIN public.documents d "
                      "ON d.id=c.document_id WHERE d.user_id=:subject")
-        samples = {"baseline_ms": [], "signed_ms": []}
-        phase_samples = {"signed_setup_ms": [], "signed_statement_ms": []}
-        for i in range(35):
-            subject = one if i % 2 == 0 else two
-            for label, db_engine in (("baseline_ms",owner_engine),("signed_ms",tenant_engine)):
-                start = perf_counter()
-                if label == "baseline_ms":
-                    with db_engine.connect() as raw:
-                        assert raw.execute(query,{"subject":subject}).scalar_one() == 500
-                else:
-                    with Session(db_engine) as session:
-                        bind_authenticated_tenant(session,subject)
-                        # Connection acquisition triggers the actual after_begin
-                        # hook; separate timing is diagnostic only, not the gate.
-                        session.connection()
-                        ready = perf_counter()
-                        assert session.execute(query,{"subject":subject}).scalar_one() == 500
-                        finished = perf_counter()
-                        if i >= 5:
-                            phase_samples["signed_setup_ms"].append((ready-start)*1000)
-                            phase_samples["signed_statement_ms"].append((finished-ready)*1000)
-                elapsed = (perf_counter()-start)*1000
-                if i >= 5:
-                    samples[label].append(elapsed)
-        def percentile(values, fraction):
-            return round(sorted(values)[math.ceil(len(values)*fraction)-1],3)
-        report = {label: {"p50":percentile(values,.5), "p95":percentile(values,.95)}
-                  for label,values in samples.items()}
-        report["p95_regression_pct"] = round(
-            (report["signed_ms"]["p95"]/max(report["baseline_ms"]["p95"],0.001)-1)*100,2)
-        report["regression_over_20_pct"] = report["p95_regression_pct"] > 20
-        report["phase_diagnostics"] = {
-            label: {"p50":percentile(values,.5), "p95":percentile(values,.95)}
-            for label,values in phase_samples.items()
-        }
-        report["samples_per_arm"] = 30
+        from evaluation.rls_latency import measure_count_latency, percentile
+        report = measure_count_latency(owner_engine, tenant_engine, (one,two), bind_authenticated_tenant)
         report["signed_policy_expression"] = "statement_initplan_chunk_unit_embedding_semijoins_validated_unit_fk"
         # Report a bounded EXPLAIN ANALYZE diagnostic, outside timed samples.
         # No query text, private rows or full plan is logged.
