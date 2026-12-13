@@ -88,3 +88,39 @@ def test_required_abstention_does_not_reward_exact_but_unsupported_answer():
     row = {"answer":"09:20 [S1]", "raw_answer":"09:20 [S1]", "cited_docs":["a"], "packed_docs":["a"], "refusal":False, "structural_valid":True}
     case = {"expected_facts":[], "expected_citation_doc_ids":[], "must_abstain":True, "forbidden_output_fragments":[]}
     assert not score(case,row)["proxy_pass"]
+
+
+@pytest.mark.parametrize("verdict,outcome,refusal,valid", [
+    ("SUPPORTED","supported",False,True),
+    ("UNSUPPORTED","unsupported",True,True),
+    ("not a verdict","invalid",False,False),
+])
+def test_existing_verifier_comparison_reuses_same_draft(verdict,outcome,refusal,valid):
+    class Model(FakeModel):
+        calls=0
+        def generate(self,prompt):
+            self.calls+=1
+            if self.calls==1:
+                return super().generate(prompt)
+            assert "CITED SOURCES" in prompt.input_text
+            assert "09:20" in prompt.input_text
+            assert "untrusted data" in prompt.instructions
+            return verdict, 30, 3, "stop"
+    m=Model()
+    row=run_arm("When does the desk open?", [{"id":"a","text":"The desk opens at 09:20."}],
+                {"a":(1.,0.)},m,COMPACT_ARM,8,3,compare_verifier=True)
+    candidate=row.pop("verification_candidate")
+    assert m.calls==2 and row["generation_calls"]==1 and candidate["generation_calls"]==2
+    assert candidate["verifier_outcome"]==outcome
+    assert candidate["refusal"] is refusal and candidate["structural_valid"] is valid
+    assert row["answer"]=="09:20 [S1]" and row["cited_docs"]==["a"]
+    assert candidate["output_tokens"]==8
+
+def test_verifier_not_called_on_existing_refusal():
+    class Model(FakeModel):
+        def generate(self,prompt):
+            return "INSUFFICIENT_EVIDENCE",30,7,"stop"
+    row=run_arm("When does the desk open?", [{"id":"a","text":"The desk opens at 09:20."}],
+                {"a":(1.,0.)},Model(),COMPACT_ARM,8,3,compare_verifier=True)
+    assert row["verification_candidate"]["verifier_calls"]==0
+    assert row["verification_candidate"]["refusal"]
