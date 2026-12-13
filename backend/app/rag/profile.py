@@ -78,10 +78,9 @@ def resolve_profile(mode: RagMode, *, requested: Budget, runtime_ceiling: Budget
     stages = baseline_stages | additions
     if Stage.REPAIR in stages and Stage.VERIFY not in stages:
         raise ValueError("Repair requires verification")
-    if Stage.MULTI_QUERY in stages and mode is not RagMode.RESEARCH:
+    if Stage.MULTI_QUERY in additions and mode is not RagMode.RESEARCH:
         raise ValueError("Multi-query expansion remains in Research")
     budget = requested.bounded_by(runtime_ceiling)
-    if Stage.MULTI_QUERY not in stages:
-        budget = Budget(1, budget.generation_attempts, budget.input_tokens,
-                        budget.output_tokens, budget.deadline_seconds)
+    # Retrieval budget covers existing calls/retries, not query expansion.
+    # Preserve baseline capacity; authorization for a new stage is separate.
     return RagProfile(mode, budget, stages)

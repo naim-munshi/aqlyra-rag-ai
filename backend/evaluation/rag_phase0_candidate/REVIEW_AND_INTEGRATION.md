@@ -48,3 +48,9 @@ is already in app/rag/profile.py. Integrate only after independent evidence:
    flags; preserve current Fast behavior and existing deployed SHA.
 
 No runtime integration or activation is authorized by this handoff alone.
+
+## Current V2 handoff and baseline parity correction
+
+Generate the current development packet with `python -m evaluation.rag_phase0_candidate.dev_v2.validate --review-packet /tmp/v2-review.json` from backend. This includes full corpus and all 160 questions, labels, provenance and exact hashes. It is NOT an independent review or frozen test. The old V1 packet is historical only. Independent custodian must author external holdout outside public repository, commit SHA256 of exact corpus, cases, scoring protocol and frozen candidate before execution; disclose only IDs, language/family counts and hashes until candidate fixed. Independent bilingual human reviewers adjudicate claims/refusals and attest independence; owner accepts final evidence. No exposed V2 row is eligible as locked holdout. No further authored expansion is a substitute.
+
+Fast must preserve existing authorized multi-query behavior and existing retrieval/retry budget, bounded only by authoritative ceiling. Previously forcing retrievals=1 or rejecting existing multi-query could regress baseline. Restrict NEW multi-query to Research; no evidence approval can be supplied by user input. Existing negative prompt/verifier/hybrid results do not authorize additions. No runtime wiring until exact review and measured gates pass.

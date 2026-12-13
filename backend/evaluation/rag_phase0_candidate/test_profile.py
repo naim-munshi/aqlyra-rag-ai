@@ -21,7 +21,7 @@ class ProfileTests(unittest.TestCase):
 
     def test_baseline_clamped(self):
         p = self.resolve()
-        self.assertEqual(p.budget, Budget(1,2,3000,800,30))
+        self.assertEqual(p.budget, Budget(2,2,3000,800,30))
         self.assertEqual(p.stages, frozenset())
 
     def test_no_evidence_no_stage(self):
@@ -41,6 +41,17 @@ class ProfileTests(unittest.TestCase):
         stage = frozenset({Stage.MULTI_QUERY})
         p = self.resolve(RagMode.RESEARCH, enabled_stages=stage, evidence_approved=stage, candidate_stages=stage)
         self.assertEqual(p.budget.retrievals, 2)
+
+    def test_fast_preserves_existing_multi_query(self):
+        stage = frozenset({Stage.MULTI_QUERY})
+        p = self.resolve(baseline_stages=stage, enabled_stages=stage)
+        self.assertEqual(p.stages, stage)
+        self.assertEqual(p.budget.retrievals, 2)
+
+    def test_smart_cannot_enable_new_multi_query(self):
+        stage = frozenset({Stage.MULTI_QUERY})
+        with self.assertRaises(ValueError):
+            self.resolve(RagMode.SMART, enabled_stages=stage, evidence_approved=stage, candidate_stages=stage)
 
     def test_repair_needs_verifier(self):
         stage = frozenset({Stage.REPAIR})

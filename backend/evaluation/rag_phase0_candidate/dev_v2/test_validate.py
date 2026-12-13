@@ -1,5 +1,5 @@
 import unittest
-from evaluation.rag_phase0_candidate.dev_v2.validate import load, validate, project
+from evaluation.rag_phase0_candidate.dev_v2.validate import load, validate, project, review_packet
 
 class V2Tests(unittest.TestCase):
     def setUp(self):
@@ -20,6 +20,12 @@ class V2Tests(unittest.TestCase):
         self.docs[0]["tenant_id"] = "other"
         with self.assertRaises(ValueError):
             project(self.cases[0], self.docs)
+    def test_packet_covers_full_corpus_without_freeze(self):
+        packet=review_packet(self.cases,self.docs)
+        self.assertFalse(packet["freeze_permitted"])
+        self.assertEqual(len(packet["cases"]),160)
+        self.assertEqual(len(packet["corpus"]),155)
+        self.assertTrue(all(len(x)==64 for x in packet["sha256"].values()))
     def test_test_split_rejected(self):
         self.cases[0]["split"] = "test"
         with self.assertRaises(ValueError):
