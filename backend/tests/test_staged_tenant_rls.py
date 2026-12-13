@@ -43,6 +43,105 @@ _POLICY_PATH = (
 )
 
 
+def _seed_tenant_rows(connection, who, *, include_identity=True):
+    """Shared synthetic coverage of the existing 20 scoped tables."""
+    if include_identity:
+        connection.execute(
+            text("""
+                INSERT INTO public.users
+                    (id, email, username, hashed_password,
+                     is_active, auth_epoch, created_at, updated_at)
+                VALUES (:id, :email, :username, 'not-a-real-hash',
+                        true, 0, now(), now())
+            """),
+            {
+                "id": who,
+                "email": who + "@example.invalid",
+                "username": who,
+            },
+        )
+        connection.execute(
+            text("""
+                INSERT INTO public.conversations
+                    (id, user_id, title, mode, is_pinned,
+                     created_at, updated_at)
+                VALUES (:id, :owner, 'Synthetic private chat',
+                        'normal', false, now(), now())
+            """),
+            {"id": "conversation-" + who, "owner": who},
+        )
+    connection.execute(
+        text("""
+            INSERT INTO public.messages
+                (id, conversation_id, role, mode, content, created_at)
+            VALUES (:id, :conversation_id, 'user', 'normal',
+                    'synthetic - no customer data', now())
+        """),
+        {"id": "message-" + who,
+         "conversation_id": "conversation-" + who},
+    )
+    connection.execute(
+        text("""
+            INSERT INTO public.memories
+                (id, user_id, kind, content, normalized_content,
+                 importance, confidence, is_active,
+                 created_at, updated_at)
+            VALUES (:id, :owner, 'fact', 'synthetic',
+                    'synthetic', 0.5, 1.0, true, now(), now())
+        """),
+        {"id": "memory-" + who, "owner": who},
+    )
+
+    # Core inserts use model defaults and remain inside the rollback.
+    for table, values in (
+        ("projects", {"id": "project-" + who, "user_id": who, "name": "synthetic", "mode": "normal"}),
+        ("documents", {"id": "doc-" + who, "user_id": who,
+                       "original_filename": "synthetic.txt", "stored_filename": who + ".txt",
+                       "storage_path": "synthetic/" + who, "content_type": "text/plain",
+                       "file_extension": "txt", "file_size": 10, "checksum_sha256": "a" * 64}),
+        ("document_units", {"id": "unit-" + who, "document_id": "doc-" + who,
+                            "unit_index": 0, "unit_type": "text", "source_label": "synthetic",
+                            "content": "synthetic", "content_hash": "b" * 64}),
+        ("document_chunks", {"id": "chunk-" + who, "document_id": "doc-" + who,
+                             "document_unit_id": "unit-" + who, "chunk_index": 0,
+                             "source_label": "synthetic", "content": "synthetic",
+                             "embedding_content": "synthetic", "content_hash": "b" * 64}),
+        ("embedding_records", {"id": "vector-" + who, "chunk_id": "chunk-" + who,
+                               "provider_name": "synthetic", "model_name": "synthetic",
+                               "embedding": [1.0] + [0.0] * 383, "content_hash": "b" * 64}),
+        ("memory_embeddings", {"id": "memory-vector-" + who, "memory_id": "memory-" + who,
+                               "provider_name": "synthetic", "model_name": "synthetic",
+                               "embedding": [1.0] + [0.0] * 383, "content_hash": "c" * 64}),
+        ("conversation_documents", {"conversation_id": "conversation-" + who,
+                                    "document_id": "doc-" + who}),
+        ("message_attachments", {"id": "attachment-" + who, "message_id": "message-" + who,
+                                 "document_id": "doc-" + who}),
+        ("cloud_upload_intents", {"id": "intent-" + who, "user_id": who,
+                                  "object_key": "synthetic/" + who, "original_filename": "synthetic.txt",
+                                  "content_type": "text/plain", "expected_size": 10,
+                                  "expected_sha256": "a" * 64, "document_id": "doc-" + who,
+                                  "expires_at": datetime(2027, 1, 1, tzinfo=timezone.utc).replace(tzinfo=None)}),
+        ("study_cases", {"id": "case-" + who, "user_id": who, "nationality": "synthetic",
+                         "residence_country": "synthetic", "destination_country": "synthetic",
+                         "degree_level": "synthetic", "study_field": "synthetic", "intake": "synthetic"}),
+        ("study_case_documents", {"case_id": "case-" + who, "document_id": "doc-" + who,
+                                  "checklist_key": "synthetic"}),
+        ("study_research_reports", {"id": "report-" + who, "case_id": "case-" + who,
+                                    "topic": "synthetic", "question": "synthetic",
+                                    "answer": "synthetic", "sources": []}),
+        ("study_universities", {"id": "university-" + who, "case_id": "case-" + who,
+                                "name": "synthetic", "program": "synthetic",
+                                "program_url": "https://example.invalid"}),
+        ("agent_runs", {"id": "run-" + who, "trace_id": "trace-" + who,
+                        "user_id": who, "question_redacted": "synthetic"}),
+        ("agent_steps", {"id": "step-" + who, "run_id": "run-" + who,
+                         "step_index": 0, "step_type": "synthetic"}),
+        ("agent_daily_usage", {"id": "usage-" + who, "user_id": who,
+                               "usage_date": date(2026, 1, 1)}),
+    ):
+        connection.execute(Base.metadata.tables[table].insert().values(**values))
+
+
 def test_tenant_rls_denies_missing_context_and_cross_user_reads_or_writes() -> None:
     assert test_engine.url.database.endswith("_test"), (
         "RLS acceptance must not run against a production database"
@@ -66,100 +165,7 @@ def test_tenant_rls_denies_missing_context_and_cross_user_reads_or_writes() -> N
                     connection.exec_driver_sql(statement)
 
             for who in ("test-tenant-one", "test-tenant-two"):
-                connection.execute(
-                    text("""
-                        INSERT INTO public.users
-                            (id, email, username, hashed_password,
-                             is_active, auth_epoch, created_at, updated_at)
-                        VALUES (:id, :email, :username, 'not-a-real-hash',
-                                true, 0, now(), now())
-                    """),
-                    {
-                        "id": who,
-                        "email": who + "@example.invalid",
-                        "username": who,
-                    },
-                )
-                connection.execute(
-                    text("""
-                        INSERT INTO public.conversations
-                            (id, user_id, title, mode, is_pinned,
-                             created_at, updated_at)
-                        VALUES (:id, :owner, 'Synthetic private chat',
-                                'normal', false, now(), now())
-                    """),
-                    {"id": "conversation-" + who, "owner": who},
-                )
-                connection.execute(
-                    text("""
-                        INSERT INTO public.messages
-                            (id, conversation_id, role, mode, content, created_at)
-                        VALUES (:id, :conversation_id, 'user', 'normal',
-                                'synthetic - no customer data', now())
-                    """),
-                    {"id": "message-" + who,
-                     "conversation_id": "conversation-" + who},
-                )
-                connection.execute(
-                    text("""
-                        INSERT INTO public.memories
-                            (id, user_id, kind, content, normalized_content,
-                             importance, confidence, is_active,
-                             created_at, updated_at)
-                        VALUES (:id, :owner, 'fact', 'synthetic',
-                                'synthetic', 0.5, 1.0, true, now(), now())
-                    """),
-                    {"id": "memory-" + who, "owner": who},
-                )
-
-                # Core inserts use model defaults and remain inside the rollback.
-                for table, values in (
-                    ("projects", {"id": "project-" + who, "user_id": who, "name": "synthetic", "mode": "normal"}),
-                    ("documents", {"id": "doc-" + who, "user_id": who,
-                                   "original_filename": "synthetic.txt", "stored_filename": who + ".txt",
-                                   "storage_path": "synthetic/" + who, "content_type": "text/plain",
-                                   "file_extension": "txt", "file_size": 10, "checksum_sha256": "a" * 64}),
-                    ("document_units", {"id": "unit-" + who, "document_id": "doc-" + who,
-                                        "unit_index": 0, "unit_type": "text", "source_label": "synthetic",
-                                        "content": "synthetic", "content_hash": "b" * 64}),
-                    ("document_chunks", {"id": "chunk-" + who, "document_id": "doc-" + who,
-                                         "document_unit_id": "unit-" + who, "chunk_index": 0,
-                                         "source_label": "synthetic", "content": "synthetic",
-                                         "embedding_content": "synthetic", "content_hash": "b" * 64}),
-                    ("embedding_records", {"id": "vector-" + who, "chunk_id": "chunk-" + who,
-                                           "provider_name": "synthetic", "model_name": "synthetic",
-                                           "embedding": [1.0] + [0.0] * 383, "content_hash": "b" * 64}),
-                    ("memory_embeddings", {"id": "memory-vector-" + who, "memory_id": "memory-" + who,
-                                           "provider_name": "synthetic", "model_name": "synthetic",
-                                           "embedding": [1.0] + [0.0] * 383, "content_hash": "c" * 64}),
-                    ("conversation_documents", {"conversation_id": "conversation-" + who,
-                                                "document_id": "doc-" + who}),
-                    ("message_attachments", {"id": "attachment-" + who, "message_id": "message-" + who,
-                                             "document_id": "doc-" + who}),
-                    ("cloud_upload_intents", {"id": "intent-" + who, "user_id": who,
-                                              "object_key": "synthetic/" + who, "original_filename": "synthetic.txt",
-                                              "content_type": "text/plain", "expected_size": 10,
-                                              "expected_sha256": "a" * 64, "document_id": "doc-" + who,
-                                              "expires_at": datetime(2027, 1, 1, tzinfo=timezone.utc).replace(tzinfo=None)}),
-                    ("study_cases", {"id": "case-" + who, "user_id": who, "nationality": "synthetic",
-                                     "residence_country": "synthetic", "destination_country": "synthetic",
-                                     "degree_level": "synthetic", "study_field": "synthetic", "intake": "synthetic"}),
-                    ("study_case_documents", {"case_id": "case-" + who, "document_id": "doc-" + who,
-                                              "checklist_key": "synthetic"}),
-                    ("study_research_reports", {"id": "report-" + who, "case_id": "case-" + who,
-                                                "topic": "synthetic", "question": "synthetic",
-                                                "answer": "synthetic", "sources": []}),
-                    ("study_universities", {"id": "university-" + who, "case_id": "case-" + who,
-                                            "name": "synthetic", "program": "synthetic",
-                                            "program_url": "https://example.invalid"}),
-                    ("agent_runs", {"id": "run-" + who, "trace_id": "trace-" + who,
-                                    "user_id": who, "question_redacted": "synthetic"}),
-                    ("agent_steps", {"id": "step-" + who, "run_id": "run-" + who,
-                                     "step_index": 0, "step_type": "synthetic"}),
-                    ("agent_daily_usage", {"id": "usage-" + who, "user_id": who,
-                                           "usage_date": date(2026, 1, 1)}),
-                ):
-                    connection.execute(Base.metadata.tables[table].insert().values(**values))
+                _seed_tenant_rows(connection, who)
 
             # Exercise the actual non-owner role; owner/BYPASSRLS tests are invalid.
             connection.exec_driver_sql(

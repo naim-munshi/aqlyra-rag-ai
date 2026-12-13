@@ -106,6 +106,22 @@ def test_signed_tenant_assertion_denies_forgery_and_role_escape():
         transaction = connection.begin()
         try:
             install_signed_fixture(connection, one, two)
+            from test_staged_tenant_rls import _seed_tenant_rows, _SCOPED_TABLES
+            from app.database.base import Base
+            from sqlalchemy import select, and_
+
+            # Signed/forced policy proof must cover all 20 tables, not just
+            # users/conversations. Reuse the existing synthetic fixtures.
+            for subject in (one, two):
+                _seed_tenant_rows(connection, subject, include_identity=False)
+            # Capture each tenant's primary keys via the owner before switching.
+            # Each fixture is inserted in owner order; use one scoped read via
+            # the signed role below and compare disjoint sets in both directions.
+            tables = {name: Base.metadata.tables[name] for name in _SCOPED_TABLES}
+            expected_counts = {name: connection.execute(
+                select(*table.primary_key.columns)
+            ).all() for name, table in tables.items()}
+            assert all(len(rows) == 2 for rows in expected_counts.values())
             audit = (RLS / "tenant_isolation_catalog_audit.sql").read_text()
             connection.exec_driver_sql("SET LOCAL SESSION AUTHORIZATION aqlyra_api_login")
             # Do not grant direct schema access just to make the audit pass.
@@ -226,6 +242,42 @@ def test_signed_tenant_assertion_denies_forgery_and_role_escape():
             assert connection.execute(text("SELECT aqlyra_identity.install_assertion(:token)"),
                                       {"token":valid}).scalar_one() == one
             assert visible() == [one]
+
+            # Use the actual signed session identity on every private table.
+            # No application predicates: row ownership must be enforced by DB.
+            def scoped_keys():
+                return {name: set(connection.execute(
+                    select(*table.primary_key.columns)
+                ).tuples().all()) for name,table in tables.items()}
+
+            first_keys = scoped_keys()
+            install(assertion(tenant=two))
+            second_keys = scoped_keys()
+            for name in tables:
+                assert len(first_keys[name]) == len(second_keys[name]) == 1, name
+                assert not (first_keys[name] & second_keys[name]), name
+                assert first_keys[name] | second_keys[name] == set(expected_counts[name]), name
+            install(valid)
+            assert scoped_keys() == first_keys
+            # A known foreign primary key cannot be deleted through the tenant
+            # role. users and metering intentionally have no DELETE grant.
+            for name,table in tables.items():
+                if name in ("users","agent_daily_usage"):
+                    assert connection.execute(text(
+                        "SELECT has_table_privilege(current_user,:table,'DELETE')"
+                    ),{"table":"public."+name}).scalar_one() is False
+                    continue
+                foreign_key = next(iter(second_keys[name]))
+                where = and_(*(column == value for column,value in
+                              zip(table.primary_key.columns,foreign_key,strict=True)))
+                assert connection.execute(table.delete().where(where)).rowcount == 0, name
+            install(assertion(tenant=two))
+            assert scoped_keys() == second_keys
+            install(valid)
+            install(valid+".extra")
+            assert all(not rows for rows in scoped_keys().values())
+            install(valid)
+            print("SIGNED_TENANT_TABLE_MATRIX 20/20 READ_SCOPE_AND_FOREIGN_DELETE_DENIAL",flush=True)
             assert connection.execute(text("SELECT aqlyra_identity.install_assertion(:token)"),
                                       {"token":valid+".extra"}).scalar_one_or_none() is None
             assert visible() == []
