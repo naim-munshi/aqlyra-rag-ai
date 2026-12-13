@@ -536,8 +536,16 @@ def test_signed_runtime_real_login_pool_reuse_and_concurrency(monkeypatch):
             "(SELECT array_agg(oid ORDER BY oid) FROM pg_roles "
             "WHERE pg_has_role(session_user,oid,'MEMBER'))"
         )
+        closed_set_sql = text(
+            "WITH allowed AS (SELECT oid FROM pg_roles "
+            "WHERE rolname IN ('aqlyra_api_login','aqlyra_tenant_runtime')) "
+            "SELECT NOT EXISTS (SELECT 1 FROM pg_auth_members m "
+            "JOIN allowed a ON a.oid=m.member "
+            "WHERE NOT EXISTS (SELECT 1 FROM allowed b WHERE b.oid=m.roleid))"
+        )
         with tenant_engine.connect() as raw:
             assert raw.execute(graph_sql).scalar_one() is True
+            assert raw.execute(closed_set_sql).scalar_one() is True
         # The database owner has implicit pg_database_owner membership.
         # This is not recorded as an ordinary pg_auth_members edge.
         with owner_engine.begin() as raw:
@@ -559,6 +567,7 @@ def test_signed_runtime_real_login_pool_reuse_and_concurrency(monkeypatch):
         try:
             with tenant_engine.connect() as raw:
                 assert raw.execute(graph_sql).scalar_one() is True
+                assert raw.execute(closed_set_sql).scalar_one() is False
                 assert raw.execute(text(
                     "SELECT pg_has_role(session_user,'pg_read_all_data','MEMBER')"
                 )).scalar_one() is True
@@ -574,6 +583,7 @@ def test_signed_runtime_real_login_pool_reuse_and_concurrency(monkeypatch):
                 inspect(one)
             with tenant_engine.connect() as raw:
                 assert raw.execute(graph_sql).scalar_one() is True
+                assert raw.execute(closed_set_sql).scalar_one() is False
                 drift = raw.execute(text((RLS / "tenant_isolation_catalog_audit.sql").read_text())).mappings().one()
                 assert drift["unexpected_reachable_roles"] > 0
                 assert drift["trusted_catalog_shape_met"] is False
