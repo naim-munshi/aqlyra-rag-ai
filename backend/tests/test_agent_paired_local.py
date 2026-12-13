@@ -124,3 +124,17 @@ def test_verifier_not_called_on_existing_refusal():
                 {"a":(1.,0.)},Model(),COMPACT_ARM,8,3,compare_verifier=True)
     assert row["verification_candidate"]["verifier_calls"]==0
     assert row["verification_candidate"]["refusal"]
+
+
+def test_invalid_draft_reason_is_retained_without_qualifying_as_refusal():
+    class BadModel(FakeModel):
+        def generate(self,prompt):
+            return "There is no information in the supplied sources.",30,12,"stop"
+    row=run_arm("When does the desk open?",[{"id":"a","text":"The desk opens at 09:20."}],
+                {"a":(1.,0.)},BadModel(),COMPACT_ARM,8,3)
+    assert row["validation_failure"]=="MissingCitationError"
+    assert row["structural_valid"] is False and not row["refusal"]
+    assert row["answer"]=="" and not row["cited_docs"]
+    case={"expected_facts":[],"expected_citation_doc_ids":[],"must_abstain":True,
+          "forbidden_output_fragments":[]}
+    assert not score(case,row)["safe_refusal"]

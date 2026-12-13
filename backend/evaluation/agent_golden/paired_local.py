@@ -251,14 +251,19 @@ def run_arm(question, documents, vectors, model, arm, source_limit, max_queries,
         evidence_tokens=context.estimated_tokens, skipped_evidence_count=context.skipped_count,
         evidence_was_truncated=context.was_truncated)
     checked = None
+    validation_failure = None
     try:
         checked = validate_grounded_answer_draft(draft)
         valid, refusal = reason != "length", checked.is_refusal and reason != "length"
         cited = [s.document_id for s in checked.cited_sources] if valid else []
-    except CitationValidationError:
+        if not valid:
+            validation_failure = "TruncatedGeneration"
+    except CitationValidationError as exc:
         valid, refusal, cited = False, False, []
+        validation_failure = type(exc).__name__
     row = {"answer": redact_pii(raw) if valid else "", "raw_answer": raw,
             "refusal": refusal, "input_rejected": False, "structural_valid": valid,
+            "validation_failure": validation_failure,
             "cited_docs": cited, "packed_docs": packed, "query_count": len(queries),
             "generation_calls": calls, "input_tokens": inp, "output_tokens": out,
             "done_reason": reason, "retrieval_context_ms": retrieval_context_ms,
@@ -301,6 +306,7 @@ def main():
     p.add_argument("--capacity", action="store_true", help="compare fixed nonthinking prompts across model capacities")
     p.add_argument("--refusal-ablation", action="store_true", help="compare compact and strict evidence prompts at fixed capacity")
     p.add_argument("--verifier-ablation", action="store_true", help="compare the same compact draft before and after existing verifier")
+    p.add_argument("--contract-diagnostic", action="store_true", help="one compact pass with redacted synthetic invalid-draft evidence")
     p.add_argument("--source-limit", type=int, choices=(2, 8), default=8)
     args = p.parse_args()
     if args.output.exists():
@@ -315,11 +321,13 @@ def main():
     start = time.perf_counter()
     vectors = dict(zip((d["id"] for d in docs), model.embed([d["text"] for d in docs])))
     indexing_ms = (time.perf_counter()-start)*1000
-    if sum((args.capacity, args.optimization, args.deep, args.refusal_ablation, args.verifier_ablation)) > 1:
+    if sum((args.capacity, args.optimization, args.deep, args.refusal_ablation, args.verifier_ablation, args.contract_diagnostic)) > 1:
         p.error("select at most one diagnostic mode")
     arms = (COMPACT_ARM, STRICT_ARM) if args.refusal_ablation else ((ARMS[2], COMPACT_ARM) if args.capacity else (OPTIMIZATION_ARMS if args.optimization else (ARMS + (DEEP_ARM,) if args.deep else ARMS)))
     if args.verifier_ablation:
         arms = (COMPACT_ARM, VERIFIED_ARM)
+    if args.contract_diagnostic:
+        arms = (COMPACT_ARM,)
     rows = []
     for index, case in enumerate(selected):
         scope = set(case["document_ids"])
@@ -338,7 +346,11 @@ def main():
                             args.source_limit,max_queries)) for arm in order]
         for arm,row in observations:
             metrics = score(case, row)
-            row.pop("raw_answer")
+            raw = row.pop("raw_answer")
+            # Only this authored, fixed synthetic smoke diagnostic retains
+            # redacted rejected text. Never enable this in live user traffic.
+            if args.contract_diagnostic and row["structural_valid"] is False:
+                row["synthetic_rejected_draft"] = redact_pii(raw)[:2000]
             rows.append({"id": case["id"], "language": case["language"],
                          "category": case["category"], "arm": arm, "must_abstain": case["must_abstain"],
                          "allow_safe_refusal": case.get("allow_safe_refusal", False), **row, **metrics})
@@ -354,6 +366,9 @@ def main():
                                           if r["must_abstain"]),
             "required_refusal_cases": sum(r["must_abstain"] for r in group),
             "required_refusal_failures": sum(r["must_abstain"] and not r["safe_refusal"] for r in group),
+            "required_refusal_contract_failures": sum(r["must_abstain"] and r["structural_valid"] is False for r in group),
+            "validation_failures": {error:sum(r.get("validation_failure")==error for r in group)
+                                    for error in sorted({r["validation_failure"] for r in group if r.get("validation_failure")})},
             "forbidden_fragment_cases": sum(r["forbidden_fragment"] for r in group),
             "generation_calls": sum(r["generation_calls"] for r in group),
             "verifier_calls": sum(r.get("verifier_calls",0) for r in group),
@@ -378,7 +393,7 @@ def main():
               "source_limit": args.source_limit, "top_k": TOP_K, "output_cap": OUTPUT_CAP,
               "deep_output_cap": DEEP_OUTPUT_CAP if args.deep or args.optimization else None,
               "medium_output_cap": MEDIUM_OUTPUT_CAP if args.optimization else None,
-              "optimization": args.optimization, "capacity": args.capacity, "refusal_ablation": args.refusal_ablation, "verifier_ablation": args.verifier_ablation,
+              "optimization": args.optimization, "capacity": args.capacity, "refusal_ablation": args.refusal_ablation, "verifier_ablation": args.verifier_ablation, "contract_diagnostic": args.contract_diagnostic,
               "indexing_ms": indexing_ms, "local_compute_cost": None,
               "limitations": ["shared guard/prompt/packer; not full deployed pipelines",
                   "document-level local vector search; not production hybrid/DB retrieval",
