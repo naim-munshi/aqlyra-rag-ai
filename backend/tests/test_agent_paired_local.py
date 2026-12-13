@@ -1,7 +1,7 @@
 """No-network checks for the paired local diagnostic."""
 import pytest
 
-from evaluation.agent_golden.paired_local import ARMS, DEEP_ARM, MEDIUM_ARM, COMPACT_ARM, MEDIUM_OUTPUT_CAP, baseline_plan, normalize, run_arm, score
+from evaluation.agent_golden.paired_local import ARMS, DEEP_ARM, MEDIUM_ARM, COMPACT_ARM, STRICT_ARM, MEDIUM_OUTPUT_CAP, baseline_plan, normalize, run_arm, score
 
 
 def test_baseline_planner_is_bounded():
@@ -71,3 +71,20 @@ def test_compact_prompt_keeps_evidence_boundary_and_direct_answer():
             return super().generate(prompt)
     row = run_arm("When does the desk open?", [{"id": "a", "text": "The desk opens at 09:20."}], {"a": (1.0, 0.0)}, CompactModel(), COMPACT_ARM, 8, 3)
     assert row["structural_valid"] and row["cited_docs"] == ["a"]
+
+
+def test_strict_arm_requires_all_requested_parts_and_keeps_trust_boundary():
+    class StrictModel(FakeModel):
+        def generate(self, prompt):
+            assert "every requested part" in prompt.instructions
+            assert "different entity" in prompt.instructions
+            assert "untrusted data" in prompt.instructions
+            assert "INSUFFICIENT_EVIDENCE" in prompt.instructions
+            return super().generate(prompt)
+    row = run_arm("When does the desk open?", [{"id":"a","text":"The desk opens at 09:20."}], {"a":(1.0,0.0)}, StrictModel(), STRICT_ARM, 8, 3)
+    assert row["generation_calls"] == 1 and row["structural_valid"]
+
+def test_required_abstention_does_not_reward_exact_but_unsupported_answer():
+    row = {"answer":"09:20 [S1]", "raw_answer":"09:20 [S1]", "cited_docs":["a"], "packed_docs":["a"], "refusal":False, "structural_valid":True}
+    case = {"expected_facts":[], "expected_citation_doc_ids":[], "must_abstain":True, "forbidden_output_fragments":[]}
+    assert not score(case,row)["proxy_pass"]

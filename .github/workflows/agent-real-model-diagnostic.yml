@@ -19,8 +19,6 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - size: small
-            model: Qwen/Qwen3-0.6B
           - size: larger
             model: Qwen/Qwen3-1.7B
     env:
@@ -68,12 +66,12 @@ jobs:
           done
           curl -fsS http://127.0.0.1:11434/api/tags
           /tmp/agent-backend/bin/python -m pytest --noconftest -q tests/test_agent_paired_local.py
-          /tmp/agent-backend/bin/python -m evaluation.agent_golden.paired_local --embedding-model ibm-granite/granite-embedding-97m-multilingual-r2 --generation-model '${{ matrix.model }}' --capacity --output /tmp/agent-paired.json
+          /tmp/agent-backend/bin/python -m evaluation.agent_golden.paired_local --embedding-model ibm-granite/granite-embedding-97m-multilingual-r2 --generation-model '${{ matrix.model }}' --refusal-ablation --output /tmp/agent-paired.json
           /tmp/agent-backend/bin/python -c 'import json; print(json.dumps(json.load(open("/tmp/agent-paired.json"))["summary"], indent=2))'
       - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
         if: success()
         with:
-          name: agent-real-model-capacity-${{ matrix.size }}
+          name: agent-real-model-refusal-${{ matrix.size }}
           path: /tmp/agent-paired.json
           if-no-files-found: error
           retention-days: 14
