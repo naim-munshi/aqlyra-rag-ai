@@ -112,8 +112,8 @@ def test_signed_tenant_assertion_denies_forgery_and_role_escape():
 
             # Signed/forced policy proof must cover all 20 tables, not just
             # users/conversations. Reuse the existing synthetic fixtures.
-            for subject in (one, two):
-                _seed_tenant_rows(connection, subject, include_identity=False)
+            for subject, suffix in ((one, "signed-one"), (two, "signed-two")):
+                _seed_tenant_rows(connection, subject, include_identity=False, row_suffix=suffix)
             # Capture each tenant's primary keys via the owner before switching.
             # Each fixture is inserted in owner order; use one scoped read via
             # the signed role below and compare disjoint sets in both directions.
