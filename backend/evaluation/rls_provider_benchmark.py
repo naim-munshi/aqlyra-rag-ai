@@ -9,6 +9,7 @@ Run from backend: python -m evaluation.rls_provider_benchmark
 Supply AQ_RLS_REHEARSAL_OWNER_URL, AQ_RLS_REHEARSAL_API_URL and
 AQ_RLS_REHEARSAL_KEY_HEX securely in the runner environment, never in Git.
 """
+import argparse
 import json
 import os
 import re
@@ -21,6 +22,7 @@ from sqlalchemy.engine import make_url
 from sqlalchemy.orm import Session
 
 from evaluation.rls_latency import measure_count_latency
+from evaluation.rls_provider_catalog import check_operator_diagnostic
 
 HOSTS = frozenset({
     "ep-purple-cell-bi2j6ga8.c-5.ap-southeast-1.aws.neon.tech",
@@ -47,7 +49,11 @@ def guarded_url(value, username):
     return url.set(drivername="postgresql+psycopg")
 
 
-def main():
+def main(argv=None):
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--provider-operator-diagnostic", action="store_true",
+                        help="Synthetic Neon diagnostic only; never passes strict acceptance")
+    args = parser.parse_args(argv)
     stage = "configuration"
     owner_engine = tenant_engine = None
     try:
@@ -71,12 +77,19 @@ def main():
         owner_engine = create_engine(owner,**options)
         tenant_engine = create_engine(tenant,**options)
         audit = Path(__file__).resolve().parents[1] / "security/rls/tenant_isolation_catalog_audit.sql"
-        with tenant_engine.connect() as raw:
+        with tenant_engine.connect().execution_options(isolation_level="REPEATABLE READ") as raw:
+            raw.exec_driver_sql("SET TRANSACTION READ ONLY")
             if raw.execute(text("SELECT current_database(),session_user")).one() != (DATABASE,"aqlyra_api_login"):
                 raise RuntimeError("Unexpected restricted login")
-            catalog = raw.execute(text(audit.read_text())).mappings().one()
-            if catalog["trusted_catalog_shape_met"] is not True or catalog["forced_private_tables"] != 20:
+            original = audit.read_text()
+            catalog = raw.execute(text(original)).mappings().one()
+            if catalog["forced_private_tables"] != 20:
                 raise RuntimeError("Signed schema not installed or catalog drift")
+            strict_pass = catalog["trusted_catalog_shape_met"] is True
+            if args.provider_operator_diagnostic:
+                check_operator_diagnostic(raw, original, catalog)
+            elif not strict_pass:
+                raise RuntimeError("Strict catalog acceptance failed")
         stage = "fixture"
         with owner_engine.connect() as raw:
             if raw.execute(text("SELECT current_database(),session_user")).one() != (DATABASE,"rehearsal_owner"):
@@ -102,8 +115,14 @@ def main():
         report = measure_count_latency(owner_engine,tenant_engine,subjects,bind_authenticated_tenant)
         report.update(environment="neon_synthetic_provider_network",transaction_setup_sql_calls=2,
                       synthetic_documents=40,synthetic_chunks=1000,
-                      client_pool_pre_ping=True,production_approved=False)
-        print("RLS_PROVIDER_EVIDENCE "+json.dumps(report,sort_keys=True),flush=True)
+                      client_pool_pre_ping=True,production_approved=False,
+                      strict_catalog_pass=strict_pass,
+                      provider_operator_diagnostic=args.provider_operator_diagnostic)
+        label = "RLS_PROVIDER_DIAGNOSTIC_EVIDENCE" if args.provider_operator_diagnostic else "RLS_PROVIDER_EVIDENCE"
+        print(label+" "+json.dumps(report,sort_keys=True),flush=True)
+        # A successful diagnostic timing cannot exit with acceptance success.
+        if args.provider_operator_diagnostic:
+            return 3 if report["performance_gate_met"] else 2
         return 0 if report["performance_gate_met"] else 2
     except Exception:
         # Exception text from DB/network libraries can contain secrets.

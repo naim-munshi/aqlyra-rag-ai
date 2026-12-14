@@ -1,0 +1,432 @@
+{
+  "source_commit": "49298dcb8cc51cdce551b3093bd710dd281d33a8",
+  "source_job": 151292530545,
+  "server_major": 18,
+  "independently_approved": false,
+  "fingerprints": {
+    "policy_fingerprints": [
+      {
+        "policy": "aqlyra_quota_record",
+        "sha256": "e62d0b771c706a22aec6556dc28b7396e7ec49f1790f54f6836e4d24067de198",
+        "table": "agent_daily_usage",
+        "verifier_dependency": false
+      },
+      {
+        "policy": "aqlyra_tenant_scope",
+        "sha256": "072310b8c17ea8b0f2b37f0f7354f222177cecf01c5530c4117e6d72a4d00458",
+        "table": "agent_daily_usage",
+        "verifier_dependency": true
+      },
+      {
+        "policy": "aqlyra_tenant_scope",
+        "sha256": "68574e7b136a7ab698a9038ab57696ff622a9983d92bfc293de8e0fe5f428f83",
+        "table": "agent_runs",
+        "verifier_dependency": true
+      },
+      {
+        "policy": "aqlyra_tenant_scope",
+        "sha256": "e833f07f68ceb15f0cbfcded7414d4513b2f1c3346d551021d20edd104d817af",
+        "table": "agent_steps",
+        "verifier_dependency": true
+      },
+      {
+        "policy": "aqlyra_metrics_read",
+        "sha256": "04b111fa543896d2c1f2dcec60cf158ca68f63dcd79a07616fe7163db2420470",
+        "table": "cloud_upload_intents",
+        "verifier_dependency": false
+      },
+      {
+        "policy": "aqlyra_tenant_scope",
+        "sha256": "a1aadba6d126cdba5e22924849d9b461cb464ed58becc604aab9983eea687292",
+        "table": "cloud_upload_intents",
+        "verifier_dependency": true
+      },
+      {
+        "policy": "aqlyra_tenant_scope",
+        "sha256": "fa7535eb54fa952c897c157a15ac67151b251f2200456165db63001e94a7cac1",
+        "table": "conversation_documents",
+        "verifier_dependency": true
+      },
+      {
+        "policy": "aqlyra_metrics_read",
+        "sha256": "1eec859840beaac9bb66cc403ba5f0f3d5baf6bf9c269c22e3f09651647df42f",
+        "table": "conversations",
+        "verifier_dependency": false
+      },
+      {
+        "policy": "aqlyra_tenant_scope",
+        "sha256": "fabd0eb2c3068f679dbb45d1e126474760cbcb2307e356cb7fb5d81705edb8b5",
+        "table": "conversations",
+        "verifier_dependency": true
+      },
+      {
+        "policy": "aqlyra_metrics_read",
+        "sha256": "3e2d5d133cec3e9bd1e8c87ae26242e534ff2c805fbde818d36859e08b0e5912",
+        "table": "document_chunks",
+        "verifier_dependency": false
+      },
+      {
+        "policy": "aqlyra_tenant_scope",
+        "sha256": "448b18acde6a3fb9baeb8a95d89dba1d0b09348ddbe27b05f54a8f58339e812c",
+        "table": "document_chunks",
+        "verifier_dependency": true
+      },
+      {
+        "policy": "aqlyra_tenant_scope",
+        "sha256": "19a057496c2bde4629989ab679362fa9fdfc678a46a45d981d848be2f00be09e",
+        "table": "document_units",
+        "verifier_dependency": true
+      },
+      {
+        "policy": "aqlyra_metrics_read",
+        "sha256": "1fc2a4ab7e08ab18f610f6133fbdcf939b4ceb0ad13ba09fe8c6e568b10a641c",
+        "table": "documents",
+        "verifier_dependency": false
+      },
+      {
+        "policy": "aqlyra_queue_claim",
+        "sha256": "b69951df2f0ea020b1a66d77580409ebfc1be12747365f0a6ddedb2fbdfc2b90",
+        "table": "documents",
+        "verifier_dependency": false
+      },
+      {
+        "policy": "aqlyra_tenant_scope",
+        "sha256": "5db86c483968b3f309adde9acbeca8d367402288af23c8892377c2bc40f61c3a",
+        "table": "documents",
+        "verifier_dependency": true
+      },
+      {
+        "policy": "aqlyra_metrics_read",
+        "sha256": "e0939da6f83bbae4b5b8d78180e6565e9e9e85b83254074a37c9c4e8fc170e89",
+        "table": "embedding_records",
+        "verifier_dependency": false
+      },
+      {
+        "policy": "aqlyra_tenant_scope",
+        "sha256": "8b96fa55b25a20a2e271693f9130fbecc0e7e4f99f33dacb9e4c26558c2da2d6",
+        "table": "embedding_records",
+        "verifier_dependency": true
+      },
+      {
+        "policy": "aqlyra_tenant_scope",
+        "sha256": "ad8748e9c700c6df0013146dc610362db1b1535762eb83ae9dcc5289c9f5e800",
+        "table": "memories",
+        "verifier_dependency": true
+      },
+      {
+        "policy": "aqlyra_tenant_scope",
+        "sha256": "a00769138475eb31ebdf17ce603b676fea362633299fe171eabe8cbcafb064fd",
+        "table": "memory_embeddings",
+        "verifier_dependency": true
+      },
+      {
+        "policy": "aqlyra_tenant_scope",
+        "sha256": "1b8a8a83573a601a936f70c4610a36745235a016ecda6ae5a2cc6d4fcadfa80d",
+        "table": "message_attachments",
+        "verifier_dependency": true
+      },
+      {
+        "policy": "aqlyra_metrics_read",
+        "sha256": "8909b2988e88bbaaf141f0fecd4f107fc0a5cf4417212889fb6c4d77f76a55e0",
+        "table": "messages",
+        "verifier_dependency": false
+      },
+      {
+        "policy": "aqlyra_tenant_scope",
+        "sha256": "3ad5bbd9f20423380a7592b31298fc00796cef4e057ce4cab82ac1424b50db74",
+        "table": "messages",
+        "verifier_dependency": true
+      },
+      {
+        "policy": "aqlyra_tenant_scope",
+        "sha256": "5202078b04ec8c9bbd8e790cb6fa2c5693db6bc1ea2e95cfcb8e473cf830c4f1",
+        "table": "projects",
+        "verifier_dependency": true
+      },
+      {
+        "policy": "aqlyra_tenant_scope",
+        "sha256": "10030ea2e55ad16a3819d4e45bc03852f1acd22bf508b5edc37fe67d282c9605",
+        "table": "study_case_documents",
+        "verifier_dependency": true
+      },
+      {
+        "policy": "aqlyra_tenant_scope",
+        "sha256": "919158ca6f70ea3caa7a399c6b3e60d6c4a8a5c44429c9e7a90a3db3d13b2209",
+        "table": "study_cases",
+        "verifier_dependency": true
+      },
+      {
+        "policy": "aqlyra_tenant_scope",
+        "sha256": "334f76eea1f30476c7fc52bd1b09b3a6a286fe98459b1dd87a93c40a83d03bfd",
+        "table": "study_research_reports",
+        "verifier_dependency": true
+      },
+      {
+        "policy": "aqlyra_tenant_scope",
+        "sha256": "19e7fbc83fe73589241a372fa530667bfd0e9be27a4f6a3653c4fcea45f975e7",
+        "table": "study_universities",
+        "verifier_dependency": true
+      },
+      {
+        "policy": "aqlyra_auth_lifecycle",
+        "sha256": "9cd32457aa2c75c739398d34e7dd96c56d20c7a5a89c1e26147638f75c27b581",
+        "table": "users",
+        "verifier_dependency": false
+      },
+      {
+        "policy": "aqlyra_enrollment_insert",
+        "sha256": "7a50f3fb0ccdf1c57314d487e34ff889156ad58e71e2e3dab0e48904b695b599",
+        "table": "users",
+        "verifier_dependency": false
+      },
+      {
+        "policy": "aqlyra_enrollment_read",
+        "sha256": "a0d6bd5e163a0ab8ab2011405ec5ca8f835a8d20d970ade1eead32541ef14183",
+        "table": "users",
+        "verifier_dependency": false
+      },
+      {
+        "policy": "aqlyra_enrollment_update",
+        "sha256": "0a0863ebe23fee9dadfcebfda42cc58d0beafccd59b25f198a17e8098956f99f",
+        "table": "users",
+        "verifier_dependency": false
+      },
+      {
+        "policy": "aqlyra_google_insert",
+        "sha256": "eed75267090105ed03c5fa4270af799a7bfefb68b1f6f3e7ef376a1d65b2dbff",
+        "table": "users",
+        "verifier_dependency": false
+      },
+      {
+        "policy": "aqlyra_google_read",
+        "sha256": "6f0b61fb6b919a1939a269b34b1e2726648662daee02133d77ac75bdd2deb6ba",
+        "table": "users",
+        "verifier_dependency": false
+      },
+      {
+        "policy": "aqlyra_google_update",
+        "sha256": "58f2767b7fa85a8857146d8702a8ca19f6c8fd3401b473385560ef011dfc5eed",
+        "table": "users",
+        "verifier_dependency": false
+      },
+      {
+        "policy": "aqlyra_metrics_read",
+        "sha256": "40a1cd3a23b36d8bac794d55c5e6bbb14e5e753ccf6dac3cf6d057cd8dbc293b",
+        "table": "users",
+        "verifier_dependency": false
+      },
+      {
+        "policy": "aqlyra_recovery_lifecycle",
+        "sha256": "ccb4f4236e099d246dee9b8de555358c6d481dbde50a45579024288b5bf7bb1c",
+        "table": "users",
+        "verifier_dependency": false
+      },
+      {
+        "policy": "aqlyra_tenant_scope",
+        "sha256": "07a31f871c324ac4153e3417aa4d2bfb8d4dd61f278321a643d8bf4abb321b68",
+        "table": "users",
+        "verifier_dependency": true
+      }
+    ],
+    "service_role_fingerprints": [
+      {
+        "name": "aqlyra_admin_login",
+        "sha256": "0d2d1dd229a5f51f69d043c94286924feaa29bb162add01f2358388adbe66bac"
+      },
+      {
+        "name": "aqlyra_admin_runtime",
+        "sha256": "1469f3540c8dcc9f718bd127eec310eb990ad87298f7aeae9d51b67e2998776c"
+      },
+      {
+        "name": "aqlyra_api_login",
+        "sha256": "6d0e2a140e919d3397baec42ed3e25ce82f868116a9ee2764077335b0605ba4b"
+      },
+      {
+        "name": "aqlyra_auth_login",
+        "sha256": "35ea9e1eb492b077ddce49a1ffeeed7ceb3e1ab0a28bbb3e4fa08141c06bb5a3"
+      },
+      {
+        "name": "aqlyra_auth_runtime",
+        "sha256": "86dd90b8a5dd7c08870f74165ecb77bde95d420b9044c787d8279903b3830452"
+      },
+      {
+        "name": "aqlyra_enrollment_login",
+        "sha256": "9f512ed9450c545773c0151a43e9f25282684bf452dd5617e1532aa3ced2982d"
+      },
+      {
+        "name": "aqlyra_enrollment_runtime",
+        "sha256": "e79624cbffd7a3f53d0833394d144c776953576746552d65cfff84a89d17cd9d"
+      },
+      {
+        "name": "aqlyra_google_login",
+        "sha256": "a58a8501452fc54126053cb207707733f38f72766099abc2a26c653e61c86bcd"
+      },
+      {
+        "name": "aqlyra_google_runtime",
+        "sha256": "9fbe00c60547236335a58873ea4dc4d794ad0e24bedffadcfe90f48cf78468f0"
+      },
+      {
+        "name": "aqlyra_identity_verifier",
+        "sha256": "2e229f33d363e1574ddb689dfd0adc098c8e79a2a731a11a678ec03bf2c3f8af"
+      },
+      {
+        "name": "aqlyra_metrics_owner",
+        "sha256": "e6ee9eda153bf223baa62cf164af599f4da47171d99c8d3f982dbbe31a752cbf"
+      },
+      {
+        "name": "aqlyra_migration_login",
+        "sha256": "45d6cc8e18ae1128f6918f7b1deebb6527ee647dd2443d876f233a959504e463"
+      },
+      {
+        "name": "aqlyra_migration_owner",
+        "sha256": "8fd853ee099d4c1efa60f20bd2f2b63c02c3ac236c81e434313de0f7c155cb24"
+      },
+      {
+        "name": "aqlyra_queue_owner",
+        "sha256": "ba599e5de32d427944be293ccbe4b1aceed166a8d0a6d78c2cd0eaa7af7b3f38"
+      },
+      {
+        "name": "aqlyra_quota_login",
+        "sha256": "d3f9540c0032a89456a2baa9d9f9ae781658f371b6407cf363a1e2caa196663b"
+      },
+      {
+        "name": "aqlyra_quota_owner",
+        "sha256": "8483ce002bdbeb1ff1a9729b76b26a166ae16a1fdbb28ac3fb2163cbb92589b6"
+      },
+      {
+        "name": "aqlyra_quota_runtime",
+        "sha256": "b2b57564e16328937dc4f79be6efccd5ff13d8840b084bb3ec8c267176c22ef5"
+      },
+      {
+        "name": "aqlyra_recovery_login",
+        "sha256": "5564c8f671b48446560f3e9a9abcc025d028d8096bd6aebd16f040c653e3a51c"
+      },
+      {
+        "name": "aqlyra_recovery_runtime",
+        "sha256": "9c976c009023bc90cc64f3369c11be8edf3ae9dbba61fb6a4aa85900c589201e"
+      },
+      {
+        "name": "aqlyra_tenant_runtime",
+        "sha256": "4ec418bc17dd9c7038264399f0a2920537837f634c4e6258ce58a4e8339ceeed"
+      },
+      {
+        "name": "aqlyra_worker_login",
+        "sha256": "aadb00362f769e46874ab0aec992fd639993cb826e184883d5947984885877b8"
+      },
+      {
+        "name": "aqlyra_worker_runtime",
+        "sha256": "b72a341429d1f4594129bcffa736cb766d44fe2cb89718eef020cc98e50c375c"
+      }
+    ],
+    "service_membership_inventory": [
+      {
+        "admin": false,
+        "inherit": false,
+        "member": "aqlyra_admin_login",
+        "role": "aqlyra_admin_runtime",
+        "set": true
+      },
+      {
+        "admin": false,
+        "inherit": false,
+        "member": "aqlyra_api_login",
+        "role": "aqlyra_tenant_runtime",
+        "set": true
+      },
+      {
+        "admin": false,
+        "inherit": false,
+        "member": "aqlyra_auth_login",
+        "role": "aqlyra_auth_runtime",
+        "set": true
+      },
+      {
+        "admin": false,
+        "inherit": false,
+        "member": "aqlyra_enrollment_login",
+        "role": "aqlyra_enrollment_runtime",
+        "set": true
+      },
+      {
+        "admin": false,
+        "inherit": false,
+        "member": "aqlyra_google_login",
+        "role": "aqlyra_google_runtime",
+        "set": true
+      },
+      {
+        "admin": false,
+        "inherit": false,
+        "member": "aqlyra_migration_login",
+        "role": "aqlyra_migration_owner",
+        "set": true
+      },
+      {
+        "admin": false,
+        "inherit": false,
+        "member": "aqlyra_quota_login",
+        "role": "aqlyra_quota_runtime",
+        "set": true
+      },
+      {
+        "admin": false,
+        "inherit": false,
+        "member": "aqlyra_recovery_login",
+        "role": "aqlyra_recovery_runtime",
+        "set": true
+      },
+      {
+        "admin": false,
+        "inherit": false,
+        "member": "aqlyra_worker_login",
+        "role": "aqlyra_worker_runtime",
+        "set": true
+      }
+    ],
+    "verifier_definition_sha256": "b1d6a6a0d8bce3f8c7ff70c8c6ffc72a43a0ace27d3f5a593ea717ef05fe8ea1",
+    "assertion_installer_sha256": "adcf2770331d8cd4964c062f4075f8f0f69194d9fb344bfada591bc38ab597c2",
+    "metrics_function_fingerprints": [
+      {
+        "function": "overview",
+        "sha256": "ccd427d1ebe797e3d5e3a0e88573fabc9bda555d551b9d0634265a671edab410"
+      },
+      {
+        "function": "rag_coverage",
+        "sha256": "06861667d7c25c8ad7cd1b084b16d2e22487739fd3915d3bb37b50bc40870074"
+      }
+    ],
+    "queue_function_fingerprints": [
+      {
+        "function": "claim_next",
+        "sha256": "7217563478c23fd0f1f115e44977599a78fe44f2b80cf240a120858d38e3f473"
+      },
+      {
+        "function": "reclaim_stale",
+        "sha256": "e780fd7a139cd863a5c87d40dd74f3f385822da390bc1a7a62a7b1ef9970a164"
+      }
+    ],
+    "quota_function_fingerprints": [
+      {
+        "function": "record_usage",
+        "sha256": "e56cf6504ea5ed1faeb7ce26eaa17c7cdb52779031ad54280abe64285b81382b"
+      }
+    ],
+    "account_challenge_policy_fingerprints": [
+      {
+        "policy": "aqlyra_enrollment_challenges",
+        "sha256": "6c27905a16663dadccec8d6c4bf108f3bd43369d91908b6f5bbd56be896306ae",
+        "table": "email_verification_codes"
+      },
+      {
+        "policy": "aqlyra_recovery_challenges",
+        "sha256": "cff5d84c41b07dd77c0b5781b63e9ff8fb554fac11ecb7aa04ea49aaffe6a270",
+        "table": "password_reset_codes"
+      },
+      {
+        "policy": "aqlyra_auth_refresh",
+        "sha256": "7cb879ea57159a746b568ece00e4e645f0490bf85a202567224e2ff01cf099c4",
+        "table": "refresh_sessions"
+      }
+    ]
+  }
+}
