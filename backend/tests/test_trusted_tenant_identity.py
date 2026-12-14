@@ -297,14 +297,29 @@ def test_signed_tenant_assertion_denies_forgery_and_role_escape():
                 "SELECT set_config('aqlyra.tenant_user_id',:id,true)"
             ), {"id": two})
             assert visible() == [one]
-            for bad in (
-                valid.replace(one, two), assertion(key=b"x" * 32),
-                assertion(transaction_id=str(int(xid) + 1)),
-                assertion(backend_pid=pid + 1), assertion(expires_at=now - 1),
-                assertion(expires_at=now + 121), valid + ".extra",
+            # Build time-sensitive cases against the current DB clock, not
+            # the timestamp captured before the 20-table/prepared-plan tests.
+            # A +121s token becomes valid once one second elapses. Use an
+            # unambiguously excessive lifetime for the asynchronous negative
+            # test and label failures without printing signed credentials.
+            for case in (
+                "tampered_subject", "wrong_key", "wrong_xid", "wrong_pid",
+                "expired", "excessive_lifetime", "extra_suffix",
             ):
+                checked_now = connection.execute(text(
+                    "SELECT floor(extract(epoch FROM statement_timestamp()))::bigint"
+                )).scalar_one()
+                bad = {
+                    "tampered_subject": lambda: valid.replace(one, two),
+                    "wrong_key": lambda: assertion(key=b"x" * 32),
+                    "wrong_xid": lambda: assertion(transaction_id=str(int(xid) + 1)),
+                    "wrong_pid": lambda: assertion(backend_pid=pid + 1),
+                    "expired": lambda: assertion(expires_at=checked_now - 60),
+                    "excessive_lifetime": lambda: assertion(expires_at=checked_now + 600),
+                    "extra_suffix": lambda: valid + ".extra",
+                }[case]()
                 install(bad)
-                assert visible() == [], "invalid assertion must fail closed"
+                assert visible() == [], f"invalid assertion must fail closed: {case}"
 
             install(valid)
             with connection.begin_nested() as savepoint:
