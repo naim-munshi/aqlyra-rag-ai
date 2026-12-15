@@ -112,3 +112,118 @@ def finish_definer_owners(connection, creator):
         "SELECT EXISTS (SELECT 1 FROM pg_catalog.pg_roles WHERE rolname=:creator)"
     ), {"creator": creator}).scalar_one():
         raise RuntimeError("Definer-owner membership cleanup incomplete")
+
+
+# Inventory from the existing synthetic Neon fixture; compare object OIDs
+# before/after rather than recreating tables, functions or policies.
+EXPECTED_DEPENDENCIES = {
+    "aqlyra_identity_verifier": 5, "aqlyra_metrics_owner": 36,
+    "aqlyra_queue_owner": 13, "aqlyra_quota_owner": 13,
+}
+OWNED_OBJECTS = {
+    "aqlyra_identity_verifier": (
+        ("SCHEMA", "aqlyra_identity"),
+        ("TABLE", "aqlyra_identity.signing_key"),
+        ("FUNCTION", "aqlyra_identity.current_tenant()"),
+        ("FUNCTION", "aqlyra_identity.install_assertion(text)"),
+    ),
+    "aqlyra_metrics_owner": (
+        ("SCHEMA", "aqlyra_admin_metrics"),
+        ("FUNCTION", "aqlyra_admin_metrics.overview()"),
+        ("FUNCTION", "aqlyra_admin_metrics.rag_coverage()"),
+    ),
+    "aqlyra_queue_owner": (
+        ("SCHEMA", "aqlyra_worker_queue"),
+        ("FUNCTION", "aqlyra_worker_queue.claim_next()"),
+        ("FUNCTION", "aqlyra_worker_queue.reclaim_stale()"),
+    ),
+    "aqlyra_quota_owner": (
+        ("SCHEMA", "aqlyra_quota"),
+        ("TABLE", "aqlyra_quota.usage_events"),
+        ("FUNCTION", "aqlyra_quota.record_usage(uuid,uuid,date,integer,integer,numeric)"),
+    ),
+}
+EXPECTED_GRANTS = {
+    "aqlyra_identity_verifier": 1, "aqlyra_metrics_owner": 8,
+    "aqlyra_queue_owner": 3, "aqlyra_quota_owner": 4,
+}
+EXPECTED_POLICIES = {
+    "aqlyra_identity_verifier": 0, "aqlyra_metrics_owner": 7,
+    "aqlyra_queue_owner": 1, "aqlyra_quota_owner": 1,
+}
+
+
+def _dependencies(connection, names):
+    rows = connection.execute(text(
+        "SELECT r.rolname::text,d.dbid,d.classid,d.objid,d.objsubid,d.deptype,"
+        " d.dbid=(SELECT oid FROM pg_catalog.pg_database"
+        " WHERE datname=pg_catalog.current_database()) AS local"
+        " FROM pg_catalog.pg_shdepend d JOIN pg_catalog.pg_roles r"
+        " ON d.refclassid='pg_catalog.pg_authid'::regclass AND d.refobjid=r.oid"
+        " WHERE r.rolname=ANY(:names)"
+    ), {"names": list(names)}).all()
+    inventory = {name: set() for name in names}
+    for name, dbid, cls, obj, sub, kind, local in rows:
+        if not local:
+            raise RuntimeError("Unexpected shared or cross-database owner dependency")
+        inventory[name].add((dbid, cls, obj, sub, kind))
+    return inventory
+
+
+def rotate_existing_definer_owners(connection, canonical_sql):
+    """Transactional *disposable CI only* remediation of the existing graph.
+
+    Never use DROP OWNED, CASCADE, REASSIGN OWNED, or recreate application
+    objects. Require exact known dependencies, grants and policy inventory,
+    transfer only named objects, and retire old roles only when dependency-free.
+    """
+    operator = _require_test_transaction(connection)
+    qoperator = _identifier(operator)
+    previous = _dependencies(connection, DEFINER_OWNERS)
+    if {name: len(rows) for name, rows in previous.items()} != EXPECTED_DEPENDENCIES:
+        raise RuntimeError("Unexpected existing definer dependency inventory")
+    memberships = connection.execute(text(
+        "SELECT t.rolname::text,m.rolname::text,g.rolsuper,"
+        " a.admin_option,a.inherit_option,a.set_option"
+        " FROM pg_catalog.pg_auth_members a"
+        " JOIN pg_catalog.pg_roles t ON t.oid=a.roleid"
+        " JOIN pg_catalog.pg_roles m ON m.oid=a.member"
+        " JOIN pg_catalog.pg_roles g ON g.oid=a.grantor"
+        " WHERE t.rolname=ANY(:names)"
+    ), {"names": list(DEFINER_OWNERS)}).all()
+    expected = {(name, operator, True, True, False, False) for name in DEFINER_OWNERS}
+    if set(map(tuple, memberships)) != expected or len(memberships) != 4:
+        raise RuntimeError("Unexpected pre-rotation owner membership graph")
+    grants, policies = {}, {}
+    for name in DEFINER_OWNERS:
+        grants[name] = re.findall(r"^GRANT ([^;]+?) TO " + name + r";", canonical_sql, re.MULTILINE)
+        policies[name] = re.findall(
+            r"^CREATE POLICY (\w+) ON (public\.\w+) FOR (?:SELECT|ALL) TO " + name + r"\b",
+            canonical_sql, re.MULTILINE)
+        if len(grants[name]) != EXPECTED_GRANTS[name] or len(policies[name]) != EXPECTED_POLICIES[name]:
+            raise RuntimeError("Canonical owner grant or policy inventory changed")
+    retired = {name: "aqlyra_retired_" + uuid4().hex for name in DEFINER_OWNERS}
+    for name, old in retired.items():
+        connection.exec_driver_sql(
+            "GRANT " + _identifier(name) + " TO " + qoperator
+            + " WITH ADMIN FALSE, INHERIT TRUE, SET TRUE GRANTED BY " + qoperator)
+        connection.exec_driver_sql("ALTER ROLE " + _identifier(name) + " RENAME TO " + _identifier(old))
+    creator, _ = prepare_definer_owners(connection, canonical_sql)
+    for name, old in retired.items():
+        for kind, obj in OWNED_OBJECTS[name]:
+            connection.exec_driver_sql("ALTER " + kind + " " + obj + " OWNER TO " + _identifier(name))
+        for grant in grants[name]:
+            connection.exec_driver_sql("GRANT " + grant + " TO " + _identifier(name))
+            connection.exec_driver_sql("REVOKE " + grant + " FROM " + _identifier(old))
+        for policy, table in policies[name]:
+            connection.exec_driver_sql("ALTER POLICY " + _identifier(policy) + " ON " + table
+                                       + " TO " + _identifier(name))
+    if _dependencies(connection, DEFINER_OWNERS) != previous:
+        raise RuntimeError("Owner dependency object identity changed")
+    if any(_dependencies(connection, retired.values()).values()):
+        raise RuntimeError("Unexpected remaining retired role dependency")
+    for old in retired.values():
+        connection.exec_driver_sql("DROP ROLE " + _identifier(old))
+    finish_definer_owners(connection, creator)
+    if _dependencies(connection, DEFINER_OWNERS) != previous:
+        raise RuntimeError("Owner dependency inventory changed during cleanup")

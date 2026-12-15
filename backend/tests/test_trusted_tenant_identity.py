@@ -175,6 +175,98 @@ def test_transient_non_superuser_definer_creator_leaves_strict_owner_graph():
                 transaction.rollback()
 
 
+def test_transient_creator_rotates_existing_owner_graph_without_object_drift():
+    """Existing synthetic role graph, real non-superuser role rotation.
+
+    CI initially builds the schema as its superuser, then transfers only its
+    disposable public tables/schema and crypto schema to the non-superuser
+    operator. Rotation itself must succeed without superuser.
+    """
+    import json
+    import re
+    from evaluation.rls_bootstrap_candidate import DEFINER_OWNERS, rotate_existing_definer_owners
+
+    assert test_engine.url.database.endswith("_test")
+    operator = "aqlyra_boot_operator_" + uuid4().hex
+    canonical = (RLS / "trusted_tenant_identity.sql").read_text()
+    audit = (RLS / "tenant_isolation_catalog_audit.sql").read_text()
+    one, two = str(uuid4()), str(uuid4())
+    with test_engine.connect() as raw:
+        transaction = raw.begin()
+        try:
+            raw.exec_driver_sql("CREATE ROLE " + operator +
+                                " LOGIN NOINHERIT CREATEROLE NOSUPERUSER NOCREATEDB NOREPLICATION NOBYPASSRLS")
+            database = raw.dialect.identifier_preparer.quote(test_engine.url.database)
+            raw.exec_driver_sql("GRANT CREATE ON DATABASE " + database + " TO " + operator)
+            raw.exec_driver_sql("SET LOCAL SESSION AUTHORIZATION " + operator)
+            remaining = canonical
+            for name in DEFINER_OWNERS:
+                declarations = re.findall(r"^CREATE ROLE " + name + r" [^;\n]+;$",
+                                          canonical, re.MULTILINE)
+                assert len(declarations) == 1
+                raw.exec_driver_sql(declarations[0])
+                remaining = remaining.replace(declarations[0], "", 1)
+            raw.exec_driver_sql("RESET SESSION AUTHORIZATION")
+            install_signed_fixture(raw, one, two, identity_sql=remaining)
+            # Reproduce the managed operator's ordinary object ownership, not
+            # a superuser or BYPASSRLS credential. All changes are rolled back.
+            for name in raw.execute(text(
+                "SELECT c.relname FROM pg_catalog.pg_class c"
+                " JOIN pg_catalog.pg_namespace n ON n.oid=c.relnamespace"
+                " WHERE n.nspname='public' AND c.relkind IN ('r','p') ORDER BY c.relname"
+            )).scalars().all():
+                raw.exec_driver_sql("ALTER TABLE public." + raw.dialect.identifier_preparer.quote(name)
+                                    + " OWNER TO " + operator)
+            raw.exec_driver_sql("ALTER SCHEMA public OWNER TO " + operator)
+            raw.exec_driver_sql("ALTER SCHEMA aqlyra_identity_crypto OWNER TO " + operator)
+            raw.exec_driver_sql("SET LOCAL SESSION AUTHORIZATION aqlyra_api_login")
+            before = dict(raw.execute(text(audit)).mappings().one())
+            assert before["catalog_prerequisites_met"] is True
+            assert before["trusted_catalog_shape_met"] is False
+            for field in ("isolated_metrics_function_candidates", "isolated_queue_function_candidates",
+                          "isolated_quota_function_candidates"):
+                assert before[field] == 0
+            raw.exec_driver_sql("RESET SESSION AUTHORIZATION")
+            raw.exec_driver_sql("SET LOCAL SESSION AUTHORIZATION aqlyra_admin_login")
+            raw.exec_driver_sql("SET LOCAL ROLE aqlyra_admin_runtime")
+            overview_before = raw.execute(text("SELECT aqlyra_admin_metrics.overview()")).scalar_one()
+            raw.exec_driver_sql("RESET SESSION AUTHORIZATION")
+            raw.exec_driver_sql("SET LOCAL SESSION AUTHORIZATION " + operator)
+            rotate_existing_definer_owners(raw, canonical)
+            raw.exec_driver_sql("RESET SESSION AUTHORIZATION")
+            raw.exec_driver_sql("SET LOCAL SESSION AUTHORIZATION aqlyra_api_login")
+            after = dict(raw.execute(text(audit)).mappings().one())
+            assert after["trusted_catalog_shape_met"] is True, after
+            changed = {"trusted_catalog_shape_met", "isolated_metrics_function_candidates",
+                       "isolated_queue_function_candidates", "isolated_quota_function_candidates"}
+            assert {k:v for k,v in before.items() if k not in changed} == {
+                k:v for k,v in after.items() if k not in changed}
+            assert after["production_approved"] is False
+            raw.exec_driver_sql("SET LOCAL ROLE aqlyra_tenant_runtime")
+            assert raw.execute(text("SELECT count(*) FROM public.users")).scalar_one() == 0
+            xid, pid, epoch = raw.execute(text(
+                "SELECT pg_catalog.pg_current_xact_id()::text,pg_catalog.pg_backend_pid(),"
+                " floor(extract(epoch FROM pg_catalog.statement_timestamp()))::bigint"
+            )).one()
+            assertion = sign_tenant_assertion(key=KEY, tenant_id=one, transaction_id=xid,
+                                              backend_pid=pid, expires_at=epoch + 90)
+            assert raw.execute(text("SELECT aqlyra_identity.install_assertion(:a)"),
+                               {"a": assertion}).scalar_one() == one
+            assert raw.execute(text("SELECT id FROM public.users")).scalars().all() == [one]
+            raw.exec_driver_sql("RESET SESSION AUTHORIZATION")
+            raw.exec_driver_sql("SET LOCAL SESSION AUTHORIZATION aqlyra_admin_login")
+            raw.exec_driver_sql("SET LOCAL ROLE aqlyra_admin_runtime")
+            assert raw.execute(text("SELECT aqlyra_admin_metrics.overview()")).scalar_one() == overview_before
+            print("RLS_OWNER_ROTATION_EVIDENCE " + json.dumps({
+                "non_superuser_rotation": True, "dependencies_preserved": 67,
+                "all_other_catalog_fields_unchanged": True, "signed_isolation_preserved": True,
+                "aggregate_service_preserved": True, "strict_catalog_pass": True,
+                "provider_remediation_proven": False, "production_approved": False,
+            }, sort_keys=True), flush=True)
+        finally:
+            transaction.rollback()
+
+
 def test_signed_tenant_assertion_denies_forgery_and_role_escape():
     assert test_engine.url.database.endswith("_test")
     one, two = str(uuid4()), str(uuid4())
