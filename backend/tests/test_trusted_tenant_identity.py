@@ -1541,10 +1541,10 @@ def test_signed_runtime_real_login_pool_reuse_and_concurrency(monkeypatch):
                     operator.exec_driver_sql(
                         "CREATE OR REPLACE FUNCTION aqlyra_identity.current_tenant() "
                         "RETURNS text LANGUAGE sql STABLE SECURITY DEFINER "
-                        "SET search_path = pg_catalog, pg_temp AS $ "
+                        "SET search_path = pg_catalog, pg_temp AS $principal_probe$ "
                         "SELECT CASE session_user::text WHEN '" + principal_roles[0] +
                         "' THEN '" + one + "'::text WHEN '" + principal_roles[1] +
-                        "' THEN '" + two + "'::text ELSE NULL::text END $"
+                        "' THEN '" + two + "'::text ELSE NULL::text END $principal_probe$"
                     )
                 for name in principal_roles:
                     principal_engines.append(create_engine(
