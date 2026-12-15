@@ -1406,6 +1406,8 @@ def test_signed_runtime_real_login_pool_reuse_and_concurrency(monkeypatch):
         restore_quoted = test_engine.dialect.identifier_preparer.quote(restore_name)
         restore_created = False
         restored_owner = restored_tenant = restored_auth = restored_quota = None
+        # Random synthetic database principals; never provision on a provider.
+        principal_roles = tuple("aqlyra_probe_" + uuid4().hex for _ in range(2))
 
         def service_command(args, **kwargs):
             # Do not include command output in failures: a dump/restore error
@@ -1513,6 +1515,111 @@ def test_signed_runtime_real_login_pool_reuse_and_concurrency(monkeypatch):
                 "cluster_roles_reused_not_restored":True,
                 "offsite_backup_verified":False,"production_approved":False,
             },sort_keys=True),flush=True)
+            # Alternative identity architecture diagnostic, after canonical restore
+            # evidence. Only the random restored database is modified. Original
+            # signed fixture, policies, benchmark and release gate remain intact.
+            # Database-authenticated session_user cannot be forged by a SQL
+            # caller without the other principal's login credential.
+            principal_engines = []
+            try:
+                secrets_by_role = {name: secrets.token_hex(32) for name in principal_roles}
+                with restored_owner.begin() as operator:
+                    for name in principal_roles:
+                        assert re.fullmatch(r"aqlyra_probe_[0-9a-f]{32}", name)
+                        operator.exec_driver_sql(
+                            "CREATE ROLE " + name + " LOGIN INHERIT NOSUPERUSER NOCREATEDB "
+                            "NOCREATEROLE NOREPLICATION NOBYPASSRLS PASSWORD '" + secrets_by_role[name] + "'"
+                        )
+                        operator.exec_driver_sql(
+                            "GRANT aqlyra_tenant_runtime TO " + name + " WITH INHERIT TRUE, SET FALSE"
+                        )
+                    for subject in (one, two):
+                        assert re.fullmatch(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}", subject)
+                    # Existing policies retain their expressions and FORCE flags.
+                    # The test-only mapping is hardcoded for the two synthetic
+                    # identities; no production provisioning/mapping is proposed.
+                    operator.exec_driver_sql(
+                        "CREATE OR REPLACE FUNCTION aqlyra_identity.current_tenant() "
+                        "RETURNS text LANGUAGE sql STABLE SECURITY DEFINER "
+                        "SET search_path = pg_catalog, pg_temp AS $ "
+                        "SELECT CASE session_user::text WHEN '" + principal_roles[0] +
+                        "' THEN '" + one + "'::text WHEN '" + principal_roles[1] +
+                        "' THEN '" + two + "'::text ELSE NULL::text END $"
+                    )
+                for name in principal_roles:
+                    principal_engines.append(create_engine(
+                        url.set(database=restore_name, username=name, password=secrets_by_role[name]),
+                        pool_size=1, max_overflow=0, hide_parameters=True,
+                    ))
+                for i, principal in enumerate(principal_engines):
+                    subject, other = (one, two) if i == 0 else (two, one)
+                    for _ in range(2):
+                        with principal.connect() as raw:
+                            assert raw.execute(text("SELECT session_user")).scalar_one() == principal_roles[i]
+                            assert raw.execute(text("SELECT aqlyra_identity.current_tenant()")).scalar_one() == subject
+                            # A caller can forge a custom setting but not the
+                            # authenticated login. Rollback and pooled reuse
+                            # must still resolve to the same principal.
+                            raw.execute(text("SELECT set_config('aqlyra.tenant_assertion',:fake,true)"), {"fake":other})
+                            raw.execute(text("SELECT set_config('aqlyra.tenant_user_id',:fake,true)"), {"fake":other})
+                            assert raw.execute(query,{"subject":subject}).scalar_one() == 500
+                            assert raw.execute(query,{"subject":other}).scalar_one() == 0
+                            assert raw.execute(text("SELECT count(*) FROM public.document_chunks")).scalar_one() == 500
+                            assert raw.execute(text("SELECT id FROM public.users")).scalars().all() == [subject]
+                            assert raw.execute(text(
+                                "DELETE FROM public.documents WHERE user_id=:subject"
+                            ), {"subject":other}).rowcount == 0
+                            for forbidden in (
+                                "SET ROLE " + principal_roles[1-i],
+                                "SET SESSION AUTHORIZATION " + principal_roles[1-i],
+                                "SET ROLE aqlyra_tenant_runtime",
+                                "SELECT hashed_password FROM public.users",
+                                "SELECT secret FROM aqlyra_identity.signing_key",
+                            ):
+                                with pytest.raises(DBAPIError) as error:
+                                    with raw.begin_nested():
+                                        raw.exec_driver_sql(forbidden)
+                                assert error.value.orig.sqlstate == "42501"
+                            raw.rollback()
+                # Shared API login has no mapped principal even after its
+                # permitted SET ROLE. The alternative does not trust old GUCs.
+                with restored_tenant.connect() as raw:
+                    raw.exec_driver_sql("SET LOCAL ROLE aqlyra_tenant_runtime")
+                    assert raw.execute(text("SELECT aqlyra_identity.current_tenant()")).scalar_one() is None
+                    assert raw.execute(text("SELECT count(*) FROM public.documents")).scalar_one() == 0
+                # Same count query, 5 warmups, 30 paired measured transactions,
+                # both include acquisition/query/rollback. Candidate uses a
+                # dedicated pool per synthetic identity: provisioning and
+                # connection scaling costs are not measured.
+                principal_samples = {"owner_ms": [], "principal_ms": []}
+                for i in range(35):
+                    subject = (one, two)[i % 2]
+                    for label, candidate_engine in (
+                        ("owner_ms", restored_owner),
+                        ("principal_ms", principal_engines[i % 2]),
+                    ):
+                        start = perf_counter()
+                        with candidate_engine.connect() as raw:
+                            assert raw.execute(query,{"subject":subject}).scalar_one() == 500
+                        if i >= 5:
+                            principal_samples[label].append((perf_counter()-start)*1000)
+                principal_report = {
+                    label:{"p50":percentile(values,.5),"p95":percentile(values,.95)}
+                    for label,values in principal_samples.items()
+                }
+                principal_report.update({
+                    "environment":"disposable_restored_local_ci_only",
+                    "p95_regression_pct":round((principal_report["principal_ms"]["p95"] /
+                        max(principal_report["owner_ms"]["p95"],.001)-1)*100,2),
+                    "samples_per_arm":30,"synthetic_tenants":2,
+                    "separate_pools_per_principal":True,"sql_role_escape_and_forgery_denied":True,
+                    "not_a_release_gate":True,"original_signed_gate_unchanged":True,
+                    "production_approved":False,
+                })
+                print("RLS_PRINCIPAL_PROBE_EVIDENCE "+json.dumps(principal_report,sort_keys=True),flush=True)
+            finally:
+                for principal in principal_engines:
+                    principal.dispose()
         finally:
             for restored_engine in (restored_quota,restored_auth,restored_tenant,restored_owner):
                 if restored_engine is not None:
@@ -1520,6 +1627,8 @@ def test_signed_runtime_real_login_pool_reuse_and_concurrency(monkeypatch):
             if restore_created:
                 with test_engine.connect().execution_options(isolation_level="AUTOCOMMIT") as admin:
                     admin.exec_driver_sql("DROP DATABASE " + restore_quoted)
+                    for name in principal_roles:
+                        admin.exec_driver_sql("DROP ROLE IF EXISTS " + name)
     finally:
         # Only the explicitly created, random disposable database is removed.
         if quota_engine is not None:
