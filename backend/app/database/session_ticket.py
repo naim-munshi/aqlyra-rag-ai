@@ -16,13 +16,13 @@ from uuid import UUID
 from sqlalchemy import event, text
 from sqlalchemy.exc import DBAPIError
 
+from app.database.role_guard import GUARD_CTE
+
 _STATE_KEY = "aqlyra_session_ticket_state"
 _PENDING_KEY = "aqlyra_session_ticket_pending"
 
 # Same role closure, privilege and ownership checks as the canonical v1 hook.
 # No cached role decision and no fallback to an owner connection.
-from app.database.role_guard import GUARD_CTE
-
 INSTALL_SQL = text(
     GUARD_CTE
     + ", switched AS MATERIALIZED (SELECT safe,CASE WHEN safe THEN "
@@ -90,7 +90,7 @@ def attach_session_ticket_initializer(engine) -> None:
     @event.listens_for(engine, "commit")
     @event.listens_for(engine, "rollback")
     def clear_pending(connection):
-        if not connection.invalidated:
+        if connection.dialect.server_version_info is not None and not connection.invalidated:
             connection.info.pop(_PENDING_KEY, None)
 
     @event.listens_for(engine, "checkin")
@@ -133,7 +133,9 @@ _DRIVER_INSTALL_SQL = str(INSTALL_SQL).replace(":ticket", "%(ticket)s").replace(
 
 
 def _execute_pending(cursor, statement, parameters, context, *, pipeline):
-    if context is None:
+    if context is None or context.dialect.server_version_info is None:
+        # SQLAlchemy uses an internal connection without a pool record for
+        # dialect discovery. No application ticket can be pending here.
         return None
     connection = context.root_connection
     pending = connection.info.pop(_PENDING_KEY, None)
