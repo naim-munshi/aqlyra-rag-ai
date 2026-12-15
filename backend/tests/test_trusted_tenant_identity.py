@@ -2040,6 +2040,92 @@ def test_signed_runtime_real_login_pool_reuse_and_concurrency(monkeypatch):
                     "not_a_release_gate":True,"original_signed_gate_unchanged":True,
                     "production_approved":False,
                 },sort_keys=True),flush=True)
+                # Compare an enabled-only covering index against the existing
+                # PK/name indexes using the same OID verifier and count query.
+                # The generated disabled names have no real login credentials.
+                # Treat them as enabled only for cardinality stress, not as
+                # proof of 10,002 active database connections.
+                with restored_owner.begin() as operator:
+                    assert operator.execute(text(
+                        "UPDATE aqlyra_identity.probe_principals SET enabled=true "
+                        "WHERE role_name::text LIKE 'probe_disabled_%'"
+                    )).rowcount==10000
+                with restored_owner.connect().execution_options(isolation_level="AUTOCOMMIT") as operator:
+                    operator.exec_driver_sql("VACUUM (ANALYZE) aqlyra_identity.probe_principals")
+                covering_batches=[]
+                for batch in range(3):
+                    variants=("existing","covering") if batch%2==0 else ("covering","existing")
+                    for variant in variants:
+                        with restored_owner.begin() as operator:
+                            if variant=="covering":
+                                operator.exec_driver_sql(
+                                    "CREATE INDEX IF NOT EXISTS ix_probe_enabled_principal "
+                                    "ON aqlyra_identity.probe_principals(role_oid,role_name) "
+                                    "INCLUDE (tenant_id) WHERE enabled"
+                                )
+                            else:
+                                operator.exec_driver_sql(
+                                    "DROP INDEX IF EXISTS aqlyra_identity.ix_probe_enabled_principal"
+                                )
+                            # Function-level EXPLAIN would conceal its internal
+                            # plan; inspect the equivalent indexed lookup as
+                            # the test operator, without disabling seq scans.
+                            plan=operator.execute(text(
+                                "EXPLAIN (ANALYZE,BUFFERS,FORMAT JSON) "
+                                "SELECT tenant_id FROM aqlyra_identity.probe_principals "
+                                "WHERE role_oid=pg_catalog.to_regrole(pg_catalog.quote_ident(CAST(:role AS text)))::oid "
+                                "AND role_name=CAST(:role AS name) AND enabled"
+                            ),{"role":principal_roles[0]}).scalar_one()
+                            if isinstance(plan,str):
+                                plan=json.loads(plan)
+                            lookup_plan=plan[0]["Plan"]
+                        for i,principal in enumerate(principal_engines):
+                            subject,other=(one,two) if i==0 else (two,one)
+                            with principal.connect() as raw:
+                                assert raw.execute(text(
+                                    "SELECT aqlyra_identity.current_tenant()"
+                                )).scalar_one()==subject
+                                assert raw.execute(query,{"subject":subject}).scalar_one()==500
+                                assert raw.execute(query,{"subject":other}).scalar_one()==0
+                        timings={"owner_ms":[],"registry_ms":[]}
+                        for i in range(65):
+                            subject=(one,two)[i%2]
+                            arms=[("owner_ms",restored_owner),("registry_ms",principal_engines[i%2])]
+                            if (i+batch)%2:
+                                arms.reverse()
+                            for label,candidate_engine in arms:
+                                start=perf_counter()
+                                with candidate_engine.connect() as raw:
+                                    assert raw.execute(query,{"subject":subject}).scalar_one()==500
+                                if i>=5:
+                                    timings[label].append((perf_counter()-start)*1000)
+                        result={label:{"p50":percentile(values,.5),"p95":percentile(values,.95)}
+                                for label,values in timings.items()}
+                        result.update({
+                            "batch":batch,"variant":variant,
+                            "p95_regression_pct":round((result["registry_ms"]["p95"] /
+                                max(result["owner_ms"]["p95"],.001)-1)*100,2),
+                            "lookup_node":lookup_plan["Node Type"],
+                            "lookup_index":lookup_plan.get("Index Name"),
+                            "lookup_heap_fetches":lookup_plan.get("Heap Fetches"),
+                            "lookup_actual_total_ms":lookup_plan.get("Actual Total Time"),
+                        })
+                        covering_batches.append(result)
+                # Preserve the original disabled-fixture state before session
+                # drain. The covering index does not cache stale identity.
+                with restored_owner.begin() as operator:
+                    assert operator.execute(text(
+                        "UPDATE aqlyra_identity.probe_principals SET enabled=false "
+                        "WHERE role_name::text LIKE 'probe_disabled_%'"
+                    )).rowcount==10000
+                print("RLS_COVERING_REGISTRY_PROBE_EVIDENCE "+json.dumps({
+                    "environment":"disposable_restored_local_ci_only",
+                    "batches":covering_batches,"samples_per_arm_per_batch":60,
+                    "registry_rows":10002,"enabled_rows_during_benchmark":10002,
+                    "real_synthetic_logins":2,"all_variants_reported":True,
+                    "not_a_release_gate":True,"original_signed_gate_unchanged":True,
+                    "production_approved":False,
+                },sort_keys=True),flush=True)
                 # Revocation is not complete until new logins are denied AND
                 # existing snapshots are drained. Demonstrate the ordered
                 # lifecycle on our two disposable roles, never on live Neon.
