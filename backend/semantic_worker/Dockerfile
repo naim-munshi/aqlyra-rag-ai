@@ -4,7 +4,7 @@ RUN apt-get update && apt-get upgrade --yes --no-install-recommends \
 ENV PYTHONDONTWRITEBYTECODE=1 PIP_DISABLE_PIP_VERSION_CHECK=1 HF_HOME=/opt/hf-cache
 WORKDIR /build
 COPY semantic_worker/requirements.txt ./requirements.txt
-RUN pip install --no-cache-dir --target=/opt/packages -r requirements.txt
+RUN pip install --no-cache-dir --only-binary=:all: --target=/opt/packages -r requirements.txt
 COPY semantic_worker/model.py ./semantic_worker/model.py
 RUN PYTHONPATH=/opt/packages:/build python -c "from semantic_worker.model import download_public_model; download_public_model()"
 
