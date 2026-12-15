@@ -969,6 +969,70 @@ def test_signed_runtime_real_login_pool_reuse_and_concurrency(monkeypatch):
             assert coverage.json()["semantic_index"]["indexed_chunks"]==0
             assert one not in overview.text and two not in overview.text
             assert one not in coverage.text and two not in coverage.text
+
+            # Same real authenticated router, matched serial pools and fixtures.
+            # Local ASGI timing only; no production configuration or external calls.
+            from evaluation.rls_latency import percentile
+            request_samples = {}
+            request_headers = {subject: bearer(subject) for subject in (one,two)}
+            baseline_engine = create_engine(
+                url.set(database=dbname), pool_size=2, max_overflow=0,
+                pool_timeout=5, hide_parameters=True,
+            )
+            try:
+                for scenario in ("list", "own_detail", "foreign_detail"):
+                    samples = {"baseline": [], "signed": []}
+                    for i in range(48):
+                        subject = (one,two)[(i // 2) % 2]
+                        other = two if subject == one else one
+                        path = "/api/v1/documents?limit=20" if scenario == "list" else (
+                            "/api/v1/documents/" + (subject if scenario == "own_detail" else other) + "-doc-1"
+                        )
+                        responses = {}
+                        order = ("baseline","signed") if i % 2 == 0 else ("signed","baseline")
+                        for arm in order:
+                            signed = arm == "signed"
+                            engine = tenant_engine if signed else baseline_engine
+                            with monkeypatch.context() as scope:
+                                scope.setattr(settings,"TENANT_RLS_ENABLED",signed)
+                                scope.setattr(settings,"TENANT_RLS_SIGNED_ASSERTIONS",signed)
+                                def benchmark_db():
+                                    with Session(engine) as session:
+                                        yield session
+                                scope.setitem(test_app.dependency_overrides,get_db,benchmark_db)
+                                started = perf_counter()
+                                response = client.get(path,headers=request_headers[subject])
+                                elapsed = (perf_counter()-started)*1000
+                            expected_status = 404 if scenario == "foreign_detail" else 200
+                            assert response.status_code == expected_status, (scenario,arm)
+                            assert other not in response.text, (scenario,arm)
+                            payload = response.json()
+                            if scenario == "list":
+                                assert payload["total"] == 20 and len(payload["items"]) == 20
+                                assert all(item["id"].startswith(subject) for item in payload["items"])
+                            elif scenario == "own_detail":
+                                assert payload["id"] == subject+"-doc-1"
+                            responses[arm] = payload
+                            if i >= 8:
+                                samples[arm].append(elapsed)
+                        assert responses["baseline"] == responses["signed"], scenario
+                    result = {arm: {"p50":percentile(values,.5),"p95":percentile(values,.95)}
+                              for arm,values in samples.items()}
+                    baseline = result["baseline"]["p95"]
+                    signed = result["signed"]["p95"]
+                    result["p95_added_ms"] = round(signed-baseline,3)
+                    result["p95_regression_pct"] = round((signed/max(baseline,.001)-1)*100,2)
+                    request_samples[scenario] = result
+            finally:
+                baseline_engine.dispose()
+            print("RLS_AUTHENTICATED_REQUEST_EVIDENCE "+json.dumps({
+                "environment":"disposable_local_asgi_ci_not_provider",
+                "routes":request_samples,"warmups_per_arm":8,"samples_per_arm":40,
+                "synthetic_documents":40,"synthetic_chunks":1000,
+                "paired_response_equality":True,"two_account_isolation":True,
+                "original_sql_gate_unchanged":True,"production_approved":False,
+                "network_latency_included":False,"request_gate_approved":False,
+            },sort_keys=True),flush=True)
         with admin_engine.connect() as admin:
             admin.exec_driver_sql("SET LOCAL ROLE aqlyra_admin_runtime")
             assert admin.execute(text("SELECT aqlyra_admin_metrics.overview()")).scalar_one()["users"]["documents_total"]==40
