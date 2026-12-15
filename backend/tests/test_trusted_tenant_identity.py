@@ -238,10 +238,10 @@ def test_transient_creator_rotates_existing_owner_graph_without_object_drift():
             projected = projected_api_audit(audit)
             assert dict(raw.execute(text(projected)).mappings().one()) == before
             # Unexpected dependency must fail before role rename or DDL.
-            raw.exec_driver_sql("GRANT SELECT ON public.conversations TO aqlyra_metrics_owner")
+            raw.exec_driver_sql("GRANT SELECT ON public.projects TO aqlyra_metrics_owner")
             with pytest.raises(RuntimeError, match="Unexpected existing definer dependency"):
                 rotate_existing_definer_owners(raw, canonical)
-            raw.exec_driver_sql("REVOKE SELECT ON public.conversations FROM aqlyra_metrics_owner")
+            raw.exec_driver_sql("REVOKE SELECT ON public.projects FROM aqlyra_metrics_owner")
             rotate_existing_definer_owners(raw, canonical)
             projected_after = dict(raw.execute(text(projected)).mappings().one())
             verify_rotation_delta(before, projected_after)
@@ -276,7 +276,7 @@ def test_transient_creator_rotates_existing_owner_graph_without_object_drift():
             raw.exec_driver_sql("SET LOCAL ROLE aqlyra_quota_runtime")
             event = str(uuid4())
             quota = text("SELECT aqlyra_quota.record_usage(CAST(:event AS uuid), CAST(:owner AS uuid),"
-                         " DATE '2026-01-01', 1, 1, 0.0001)")
+                         " (pg_catalog.statement_timestamp() AT TIME ZONE 'UTC')::date, 1, 1, 0.0001)")
             assert raw.execute(quota, {"event":event, "owner":one}).scalar_one() is True
             assert raw.execute(quota, {"event":event, "owner":one}).scalar_one() is False
             print("RLS_OWNER_ROTATION_EVIDENCE " + json.dumps({
