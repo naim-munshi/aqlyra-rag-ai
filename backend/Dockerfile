@@ -23,7 +23,8 @@ RUN python -m pip install \
     && python -m pip install \
         --no-cache-dir \
         -r requirements.txt \
-    && python -m pip check
+    && python -m pip check \
+    && python -c "import importlib.util as u, importlib.metadata as m, sys; sys.exit('Unpatched orjson must not be installed') if u.find_spec('orjson') is not None or any(d.metadata.get('Name', '').lower() == 'orjson' for d in m.distributions()) else None"
 
 
 FROM python:3.13-slim AS runtime
