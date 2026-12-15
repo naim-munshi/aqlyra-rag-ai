@@ -1617,6 +1617,106 @@ def test_signed_runtime_real_login_pool_reuse_and_concurrency(monkeypatch):
                     "production_approved":False,
                 })
                 print("RLS_PRINCIPAL_PROBE_EVIDENCE "+json.dumps(principal_report,sort_keys=True),flush=True)
+                # Isolate the remaining policy cost: direct tenant ownership
+                # on chunks, enforced by a validated composite FK. Only this
+                # random restored CI database is changed. No app migration,
+                # no production role/pool architecture or gate change.
+                with restored_owner.begin() as operator:
+                    owner_type = operator.execute(text(
+                        "SELECT format_type(atttypid,atttypmod) FROM pg_attribute "
+                        "WHERE attrelid='public.documents'::regclass AND attname='user_id' "
+                        "AND NOT attisdropped"
+                    )).scalar_one()
+                    assert re.fullmatch(r"text|uuid|character varying(?:[(][0-9]+[)])?", owner_type)
+                    operator.exec_driver_sql(
+                        "ALTER TABLE public.document_chunks ADD COLUMN probe_tenant_id " + owner_type
+                    )
+                    operator.exec_driver_sql(
+                        "UPDATE public.document_chunks c SET probe_tenant_id=d.user_id "
+                        "FROM public.documents d WHERE d.id=c.document_id"
+                    )
+                    operator.exec_driver_sql(
+                        "ALTER TABLE public.document_chunks ALTER COLUMN probe_tenant_id SET NOT NULL"
+                    )
+                    operator.exec_driver_sql(
+                        "ALTER TABLE public.documents ADD CONSTRAINT uq_probe_document_tenant "
+                        "UNIQUE (id,user_id)"
+                    )
+                    operator.exec_driver_sql(
+                        "ALTER TABLE public.document_chunks ADD CONSTRAINT fk_probe_chunk_tenant "
+                        "FOREIGN KEY (document_id,probe_tenant_id) "
+                        "REFERENCES public.documents(id,user_id) ON DELETE CASCADE"
+                    )
+                    operator.exec_driver_sql(
+                        "CREATE INDEX ix_probe_chunk_tenant ON public.document_chunks(probe_tenant_id,document_id)"
+                    )
+                    operator.exec_driver_sql(
+                        "ALTER POLICY aqlyra_tenant_scope ON public.document_chunks "
+                        "USING (probe_tenant_id=(SELECT aqlyra_identity.current_tenant())) "
+                        "WITH CHECK (probe_tenant_id=(SELECT aqlyra_identity.current_tenant()))"
+                    )
+                    operator.exec_driver_sql("ANALYZE public.documents")
+                    operator.exec_driver_sql("ANALYZE public.document_chunks")
+                    assert operator.execute(text(
+                        "SELECT convalidated FROM pg_constraint "
+                        "WHERE conrelid='public.document_chunks'::regclass "
+                        "AND conname='fk_probe_chunk_tenant'"
+                    )).scalar_one() is True
+                for i, principal in enumerate(principal_engines):
+                    subject, other = (one,two) if i == 0 else (two,one)
+                    with principal.connect() as raw:
+                        assert raw.execute(query,{"subject":subject}).scalar_one() == 500
+                        assert raw.execute(query,{"subject":other}).scalar_one() == 0
+                        assert raw.execute(text("SELECT count(*) FROM public.document_chunks")).scalar_one() == 500
+                        assert raw.execute(text(
+                            "DELETE FROM public.document_chunks WHERE probe_tenant_id=:other"
+                        ),{"other":other}).rowcount == 0
+                        own_chunk = subject+"-doc-1-chunk-1"
+                        # Change the parent but retain own tenant -> FK denial;
+                        # change the tenant too -> RLS WITH CHECK denial.
+                        for sql, code in (
+                            ("UPDATE public.document_chunks SET document_id=:foreign_doc WHERE id=:id","23503"),
+                            ("UPDATE public.document_chunks SET document_id=:foreign_doc,probe_tenant_id=:other WHERE id=:id","42501"),
+                            ("UPDATE public.document_chunks SET probe_tenant_id=NULL WHERE id=:id","42501"),
+                        ):
+                            with pytest.raises(DBAPIError) as error:
+                                with raw.begin_nested():
+                                    raw.execute(text(sql),{"id":own_chunk,"foreign_doc":other+"-doc-1","other":other})
+                            # PostgreSQL may check NOT NULL before the RLS
+                            # expression; either fail-closed outcome is valid.
+                            allowed = ("42501","23502") if "NULL" in sql else (code,)
+                            assert error.value.orig.sqlstate in allowed
+                        assert raw.execute(text(
+                            "UPDATE public.document_chunks SET probe_tenant_id=:subject WHERE id=:id"
+                        ),{"subject":subject,"id":own_chunk}).rowcount == 1
+                        raw.rollback()
+                direct_samples = {"owner_ms": [], "direct_ms": []}
+                for i in range(35):
+                    subject = (one,two)[i % 2]
+                    arms = [("owner_ms",restored_owner),("direct_ms",principal_engines[i % 2])]
+                    if i % 2:
+                        arms.reverse()
+                    for label, candidate_engine in arms:
+                        start = perf_counter()
+                        with candidate_engine.connect() as raw:
+                            assert raw.execute(query,{"subject":subject}).scalar_one() == 500
+                        if i >= 5:
+                            direct_samples[label].append((perf_counter()-start)*1000)
+                direct_report = {
+                    label:{"p50":percentile(values,.5),"p95":percentile(values,.95)}
+                    for label,values in direct_samples.items()
+                }
+                direct_report.update({
+                    "environment":"disposable_restored_local_ci_only",
+                    "p95_regression_pct":round((direct_report["direct_ms"]["p95"] /
+                        max(direct_report["owner_ms"]["p95"],.001)-1)*100,2),
+                    "samples_per_arm":30,"synthetic_tenants":2,
+                    "validated_composite_fk":True,"foreign_reassignment_denied":True,
+                    "owner_baseline_remeasured_after_schema_change":True,
+                    "not_a_release_gate":True,"original_signed_gate_unchanged":True,
+                    "production_approved":False,
+                })
+                print("RLS_DIRECT_OWNER_PROBE_EVIDENCE "+json.dumps(direct_report,sort_keys=True),flush=True)
             finally:
                 for principal in principal_engines:
                     principal.dispose()
