@@ -20,7 +20,7 @@ UNSIGNED = "NULLIF(current_setting('aqlyra.tenant_user_id', true), '')"
 SIGNED = "(SELECT aqlyra_identity.current_tenant())"
 
 
-def install_signed_fixture(connection, one, two, key=KEY):
+def install_signed_fixture(connection, one, two, key=KEY, *, identity_sql=None):
     # Reuse the canonical 20 policies. Swap the identity expression and
     # optimize the chunk policy only after its same-document unit FK is
     # installed and validated by the signed fixture DDL below.
@@ -69,7 +69,7 @@ def install_signed_fixture(connection, one, two, key=KEY):
         elif statement.strip():
             connection.exec_driver_sql(statement)
     connection.exec_driver_sql(
-        (RLS / "trusted_tenant_identity.sql").read_text()
+        (RLS / "trusted_tenant_identity.sql").read_text() if identity_sql is None else identity_sql
     )
     connection.execute(text(
         "INSERT INTO aqlyra_identity.signing_key(singleton,secret) VALUES(true,:key)"
@@ -97,6 +97,82 @@ def install_signed_fixture(connection, one, two, key=KEY):
     for table in tables:
         identifier = connection.dialect.identifier_preparer.quote(table)
         connection.exec_driver_sql("ALTER TABLE public." + identifier + " FORCE ROW LEVEL SECURITY")
+
+
+def test_transient_non_superuser_definer_creator_leaves_strict_owner_graph():
+    """Model Neon PG16+ creator memberships without relaxing the strict audit.
+
+    The role lifecycle itself runs as a non-superuser CREATEROLE installer.
+    The existing canonical fixture DDL still runs as the CI database owner.
+    No provider mutation or production acceptance is inferred.
+    """
+    import json
+    from evaluation.rls_bootstrap_candidate import (
+        DEFINER_OWNERS, prepare_definer_owners, finish_definer_owners,
+    )
+
+    assert test_engine.url.database.endswith("_test")
+    operator = "aqlyra_boot_operator_" + uuid4().hex
+    one, two = str(uuid4()), str(uuid4())
+    canonical = (RLS / "trusted_tenant_identity.sql").read_text()
+    audit = (RLS / "tenant_isolation_catalog_audit.sql").read_text()
+    with test_engine.connect() as raw:
+        with raw.begin() as transaction:
+            try:
+                raw.exec_driver_sql("CREATE ROLE " + operator +
+                                    " LOGIN NOINHERIT CREATEROLE NOSUPERUSER NOCREATEDB NOREPLICATION NOBYPASSRLS")
+                database = raw.dialect.identifier_preparer.quote(test_engine.url.database)
+                raw.exec_driver_sql("GRANT CREATE ON DATABASE " + database + " TO " + operator)
+                raw.exec_driver_sql("SET LOCAL SESSION AUTHORIZATION " + operator)
+                creator, identity_sql = prepare_definer_owners(raw, canonical)
+                # Show that the temporary installer actually can create a
+                # schema and transfer definer-function ownership without superuser.
+                scratch = "aqlyra_boot_scratch_" + uuid4().hex
+                for name in DEFINER_OWNERS:
+                    raw.exec_driver_sql("CREATE SCHEMA " + scratch + " AUTHORIZATION " + name)
+                    raw.exec_driver_sql("CREATE FUNCTION " + scratch +
+                                        ".proof() RETURNS integer LANGUAGE sql SECURITY DEFINER "
+                                        "SET search_path=pg_catalog,pg_temp AS 'SELECT 1'")
+                    raw.exec_driver_sql("ALTER FUNCTION " + scratch + ".proof() OWNER TO " + name)
+                    actual = raw.execute(text(
+                        "SELECT pg_catalog.pg_get_userbyid(p.proowner) FROM pg_catalog.pg_proc p"
+                        " JOIN pg_catalog.pg_namespace n ON n.oid=p.pronamespace"
+                        " WHERE n.nspname=:schema AND p.proname='proof'"
+                    ), {"schema": scratch}).scalar_one()
+                    assert actual == name
+                    raw.exec_driver_sql("DROP FUNCTION " + scratch + ".proof()")
+                    raw.exec_driver_sql("DROP SCHEMA " + scratch)
+                raw.exec_driver_sql("RESET SESSION AUTHORIZATION")
+                install_signed_fixture(raw, one, two, identity_sql=identity_sql)
+                raw.exec_driver_sql("SET LOCAL SESSION AUTHORIZATION " + operator)
+                finish_definer_owners(raw, creator)
+                assert raw.execute(text(
+                    "SELECT count(*) FROM pg_catalog.pg_auth_members m"
+                    " JOIN pg_catalog.pg_roles t ON t.oid=m.roleid"
+                    " WHERE t.rolname=ANY(:owners)"
+                ), {"owners": list(DEFINER_OWNERS)}).scalar_one() == 0
+                raw.exec_driver_sql("RESET SESSION AUTHORIZATION")
+                raw.exec_driver_sql("SET LOCAL SESSION AUTHORIZATION aqlyra_api_login")
+                report = raw.execute(text(audit)).mappings().one()
+                assert report["trusted_catalog_shape_met"] is True, dict(report)
+                assert report["isolated_metrics_function_candidates"] == 2
+                assert report["isolated_queue_function_candidates"] == 2
+                assert report["isolated_quota_function_candidates"] == 1
+                assert report["production_approved"] is False
+                raw.exec_driver_sql("SET LOCAL ROLE aqlyra_tenant_runtime")
+                assert raw.execute(text("SELECT aqlyra_identity.current_tenant()")).scalar_one() is None
+                assert raw.execute(text("SELECT count(*) FROM public.users")).scalar_one() == 0
+                print("RLS_TRANSIENT_CREATOR_EVIDENCE " + json.dumps({
+                    "non_superuser_creator_lifecycle": True,
+                    "temporary_owner_grants_removed": True,
+                    "bootstrap_role_removed": True,
+                    "strict_catalog_pass": True,
+                    "unbound_tenant_denied": True,
+                    "provider_remediation_proven": False,
+                    "production_approved": False,
+                }, sort_keys=True), flush=True)
+            finally:
+                transaction.rollback()
 
 
 def test_signed_tenant_assertion_denies_forgery_and_role_escape():
