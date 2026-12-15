@@ -1744,6 +1744,17 @@ def test_signed_runtime_real_login_pool_reuse_and_concurrency(monkeypatch):
             principal_engines = []
             try:
                 secrets_by_role = {name: secrets.token_hex(32) for name in principal_roles}
+                # Capture the canonical signed verifier/policy before the principal-only probe.
+                with restored_owner.connect() as operator:
+                    canonical_verifier = operator.execute(text(
+                        "SELECT pg_get_functiondef('aqlyra_identity.current_tenant()'::regprocedure)"
+                    )).scalar_one()
+                    canonical_chunk_policy = operator.execute(text(
+                        "SELECT pg_get_expr(polqual,polrelid),pg_get_expr(polwithcheck,polrelid) "
+                        "FROM pg_policy WHERE polrelid='public.document_chunks'::regclass "
+                        "AND polname='aqlyra_tenant_scope'"
+                    )).one()
+                    assert all(canonical_chunk_policy)
                 with restored_owner.begin() as operator:
                     for name in principal_roles:
                         assert re.fullmatch(r"aqlyra_probe_[0-9a-f]{32}", name)
@@ -1944,6 +1955,96 @@ def test_signed_runtime_real_login_pool_reuse_and_concurrency(monkeypatch):
                     "production_approved":False,
                 })
                 print("RLS_DIRECT_OWNER_PROBE_EVIDENCE "+json.dumps(direct_report,sort_keys=True),flush=True)
+                # Factorial diagnostic: reuse the already validated direct-owner
+                # column/FK but restore the real signed verifier. Do not confuse
+                # a principal-only timing win with a signed-transaction win.
+                # Compare both policies on the same physical restored schema.
+                direct_predicate = "probe_tenant_id=(SELECT aqlyra_identity.current_tenant())"
+                direct_policy = (direct_predicate, direct_predicate)
+
+                def set_probe_chunk_policy(operator, predicates):
+                    using, check = predicates
+                    operator.exec_driver_sql(
+                        "ALTER POLICY aqlyra_tenant_scope ON public.document_chunks "
+                        "USING (" + using + ") WITH CHECK (" + check + ")"
+                    )
+
+                with restored_owner.begin() as operator:
+                    principal_verifier = operator.execute(text(
+                        "SELECT pg_get_functiondef('aqlyra_identity.current_tenant()'::regprocedure)"
+                    )).scalar_one()
+                    assert principal_verifier != canonical_verifier
+                    operator.exec_driver_sql(canonical_verifier)
+                try:
+                    # The actual shared API login and application after_begin
+                    # hook must still enforce signed subject, not a writable GUC.
+                    prior_assertion = None
+                    for subject, other in ((one,two),(two,one)):
+                        with Session(restored_tenant) as session:
+                            bind_authenticated_tenant(session,subject)
+                            assert session.execute(query,{"subject":subject}).scalar_one() == 500
+                            assert session.execute(query,{"subject":other}).scalar_one() == 0
+                            assert session.execute(text(
+                                "SELECT count(*) FROM public.document_chunks"
+                            )).scalar_one() == 500
+                            assert session.execute(text(
+                                "DELETE FROM public.document_chunks WHERE probe_tenant_id=:other"
+                            ),{"other":other}).rowcount == 0
+                            own_chunk = subject+"-doc-1-chunk-1"
+                            for sql, code in (
+                                ("UPDATE public.document_chunks SET document_id=:foreign_doc,chunk_index=100000 WHERE id=:id","23503"),
+                                ("UPDATE public.document_chunks SET document_id=:foreign_doc,probe_tenant_id=:other,chunk_index=100000 WHERE id=:id","42501"),
+                            ):
+                                with pytest.raises(DBAPIError) as error:
+                                    with session.begin_nested():
+                                        session.execute(text(sql),{"id":own_chunk,
+                                            "foreign_doc":other+"-doc-1","other":other})
+                                assert error.value.orig.sqlstate == code
+                                if code == "23503":
+                                    assert error.value.orig.diag.constraint_name == "fk_probe_chunk_tenant"
+                            valid_assertion = session.execute(text(
+                                "SELECT current_setting('aqlyra.tenant_assertion',true)"
+                            )).scalar_one()
+                            assert valid_assertion
+                            session.execute(text(
+                                "SELECT set_config('aqlyra.tenant_assertion',:value,true)"
+                            ),{"value":prior_assertion or "invalid"})
+                            assert session.execute(text(
+                                "SELECT count(*) FROM public.document_chunks"
+                            )).scalar_one() == 0
+                            prior_assertion = valid_assertion
+                    # Check replay/forgery did not poison the same pooled login.
+                    with Session(restored_tenant) as session:
+                        bind_authenticated_tenant(session,one)
+                        assert session.execute(query,{"subject":one}).scalar_one() == 500
+                    signed_direct_batches = []
+                    for batch in range(3):
+                        variants = [("semijoin",canonical_chunk_policy),("direct",direct_policy)]
+                        if batch % 2:
+                            variants.reverse()
+                        for variant, predicates in variants:
+                            with restored_owner.begin() as operator:
+                                set_probe_chunk_policy(operator,predicates)
+                            measured = measure_count_latency(
+                                restored_owner,restored_tenant,(one,two),bind_authenticated_tenant
+                            )
+                            signed_direct_batches.append({"batch":batch,"variant":variant,**measured})
+                    print("RLS_SIGNED_DIRECT_OWNER_PROBE_EVIDENCE "+json.dumps({
+                        "environment":"disposable_restored_local_ci_only",
+                        "batches":signed_direct_batches,
+                        "shared_api_login":True,"original_signed_hook":True,
+                        "same_physical_schema":True,"all_variants_reported":True,
+                        "validated_composite_fk":True,"foreign_reassignment_denied":True,
+                        "forgery_and_rollback_replay_denied":True,
+                        "not_a_release_gate":True,"original_signed_gate_unchanged":True,
+                        "production_approved":False,
+                    },sort_keys=True),flush=True)
+                finally:
+                    # The existing principal/invoker/registry probes follow;
+                    # return them to their exact expected diagnostic state.
+                    with restored_owner.begin() as operator:
+                        operator.exec_driver_sql(principal_verifier)
+                        set_probe_chunk_policy(operator,direct_policy)
                 # A principal-derived identity needs no elevated privileges:
                 # this exact synthetic SQL body only reads session_user and
                 # uses literal mappings. Unlike signed v1, it has no private
