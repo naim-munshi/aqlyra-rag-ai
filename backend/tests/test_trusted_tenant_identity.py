@@ -184,7 +184,10 @@ def test_transient_creator_rotates_existing_owner_graph_without_object_drift():
     """
     import json
     import re
-    from evaluation.rls_bootstrap_candidate import DEFINER_OWNERS, rotate_existing_definer_owners
+    from evaluation.rls_bootstrap_candidate import (
+        DEFINER_OWNERS, rotate_existing_definer_owners, projected_api_audit,
+        verify_rotation_delta,
+    )
 
     assert test_engine.url.database.endswith("_test")
     operator = "aqlyra_boot_operator_" + uuid4().hex
@@ -232,15 +235,21 @@ def test_transient_creator_rotates_existing_owner_graph_without_object_drift():
             overview_before = raw.execute(text("SELECT aqlyra_admin_metrics.overview()")).scalar_one()
             raw.exec_driver_sql("RESET SESSION AUTHORIZATION")
             raw.exec_driver_sql("SET LOCAL SESSION AUTHORIZATION " + operator)
+            projected = projected_api_audit(audit)
+            assert dict(raw.execute(text(projected)).mappings().one()) == before
+            # Unexpected dependency must fail before role rename or DDL.
+            raw.exec_driver_sql("GRANT SELECT ON public.conversations TO aqlyra_metrics_owner")
+            with pytest.raises(RuntimeError, match="Unexpected existing definer dependency"):
+                rotate_existing_definer_owners(raw, canonical)
+            raw.exec_driver_sql("REVOKE SELECT ON public.conversations FROM aqlyra_metrics_owner")
             rotate_existing_definer_owners(raw, canonical)
+            projected_after = dict(raw.execute(text(projected)).mappings().one())
+            verify_rotation_delta(before, projected_after)
             raw.exec_driver_sql("RESET SESSION AUTHORIZATION")
             raw.exec_driver_sql("SET LOCAL SESSION AUTHORIZATION aqlyra_api_login")
             after = dict(raw.execute(text(audit)).mappings().one())
-            assert after["trusted_catalog_shape_met"] is True, after
-            changed = {"trusted_catalog_shape_met", "isolated_metrics_function_candidates",
-                       "isolated_queue_function_candidates", "isolated_quota_function_candidates"}
-            assert {k:v for k,v in before.items() if k not in changed} == {
-                k:v for k,v in after.items() if k not in changed}
+            assert after == projected_after
+            verify_rotation_delta(before, after)
             assert after["production_approved"] is False
             raw.exec_driver_sql("SET LOCAL ROLE aqlyra_tenant_runtime")
             assert raw.execute(text("SELECT count(*) FROM public.users")).scalar_one() == 0
@@ -257,10 +266,25 @@ def test_transient_creator_rotates_existing_owner_graph_without_object_drift():
             raw.exec_driver_sql("SET LOCAL SESSION AUTHORIZATION aqlyra_admin_login")
             raw.exec_driver_sql("SET LOCAL ROLE aqlyra_admin_runtime")
             assert raw.execute(text("SELECT aqlyra_admin_metrics.overview()")).scalar_one() == overview_before
+            raw.exec_driver_sql("RESET SESSION AUTHORIZATION")
+            raw.exec_driver_sql("SET LOCAL SESSION AUTHORIZATION aqlyra_worker_login")
+            raw.exec_driver_sql("SET LOCAL ROLE aqlyra_worker_runtime")
+            assert raw.execute(text("SELECT * FROM aqlyra_worker_queue.claim_next()")).all() == []
+            assert raw.execute(text("SELECT aqlyra_worker_queue.reclaim_stale()")).scalar_one() == 0
+            raw.exec_driver_sql("RESET SESSION AUTHORIZATION")
+            raw.exec_driver_sql("SET LOCAL SESSION AUTHORIZATION aqlyra_quota_login")
+            raw.exec_driver_sql("SET LOCAL ROLE aqlyra_quota_runtime")
+            event = str(uuid4())
+            quota = text("SELECT aqlyra_quota.record_usage(CAST(:event AS uuid), CAST(:owner AS uuid),"
+                         " DATE '2026-01-01', 1, 1, 0.0001)")
+            assert raw.execute(quota, {"event":event, "owner":one}).scalar_one() is True
+            assert raw.execute(quota, {"event":event, "owner":one}).scalar_one() is False
             print("RLS_OWNER_ROTATION_EVIDENCE " + json.dumps({
                 "non_superuser_rotation": True, "dependencies_preserved": 67,
                 "all_other_catalog_fields_unchanged": True, "signed_isolation_preserved": True,
-                "aggregate_service_preserved": True, "strict_catalog_pass": True,
+                "aggregate_service_preserved": True, "queue_service_preserved": True,
+                "quota_service_preserved": True, "extra_dependency_denied": True,
+                "owner_projection_matches_real_login": True, "strict_catalog_pass": True,
                 "provider_remediation_proven": False, "production_approved": False,
             }, sort_keys=True), flush=True)
         finally:

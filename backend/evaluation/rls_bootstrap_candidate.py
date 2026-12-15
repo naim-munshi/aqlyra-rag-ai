@@ -4,10 +4,11 @@ Ordinary CREATEROLE users cannot revoke bootstrap-superuser ADMIN grants.
 Use a short-lived role to create exactly the four definer owners, remove
 temporary installer memberships, and drop the short-lived creator. This
 module is NOT a migration, does not rotate existing roles, and never runs
-against production. Test callers must wrap the entire operation in a
-rollback-capable transaction.
+against production. CI and the exact synthetic provider rollback runner must
+wrap the entire operation in a rollback-only transaction.
 """
 from uuid import uuid4
+import os
 import re
 
 from sqlalchemy import text
@@ -25,21 +26,28 @@ def _identifier(value):
     return '"' + value + '"'
 
 
-def _require_test_transaction(connection):
+def _require_test_transaction(connection, *, provider_rollback=False):
     db, current, login, superuser, createrole, major = connection.execute(text(
         "SELECT pg_catalog.current_database(), current_user::text, session_user::text,"
         " rolsuper,rolcreaterole,pg_catalog.current_setting('server_version_num')::int/10000"
         " FROM pg_catalog.pg_roles WHERE rolname=current_user"
     )).one()
     if (not connection.in_transaction() or connection.get_isolation_level() == "AUTOCOMMIT"
-            or not db.endswith("_test") or not current.startswith("aqlyra_boot_operator_")
             or current != login or superuser or not createrole or major not in (16, 18)):
+        raise RuntimeError("Requires a non-superuser transactional installer")
+    if provider_rollback:
+        from evaluation.rls_provider_benchmark import guarded_url, DATABASE
+        url = guarded_url(connection.engine.url, "rehearsal_owner")
+        if (db != DATABASE or current != "rehearsal_owner" or major != 18
+                or "-pooler" in url.host or os.environ.get("APP_ENV", "").lower() == "production"):
+            raise RuntimeError("Only the dedicated direct synthetic Neon rollback target is allowed")
+    elif not db.endswith("_test") or not current.startswith("aqlyra_boot_operator_"):
         raise RuntimeError("Requires isolated CI database and non-superuser disposable installer")
     return current
 
 
-def prepare_definer_owners(connection, canonical_sql):
-    operator = _require_test_transaction(connection)
+def prepare_definer_owners(connection, canonical_sql, *, provider_rollback=False):
+    operator = _require_test_transaction(connection, provider_rollback=provider_rollback)
     declarations = {}
     for name in DEFINER_OWNERS:
         matches = re.findall(r"^CREATE ROLE " + name + r" [^;\n]+;$",
@@ -90,8 +98,8 @@ def prepare_definer_owners(connection, canonical_sql):
     return creator, canonical_sql
 
 
-def finish_definer_owners(connection, creator):
-    operator = _require_test_transaction(connection)
+def finish_definer_owners(connection, creator, *, provider_rollback=False):
+    operator = _require_test_transaction(connection, provider_rollback=provider_rollback)
     if not re.fullmatch(r"aqlyra_boot_creator_[0-9a-f]{32}", creator):
         raise ValueError("Only the new disposable bootstrap role can be retired")
     qcreator, qoperator = _identifier(creator), _identifier(operator)
@@ -170,14 +178,14 @@ def _dependencies(connection, names):
     return inventory
 
 
-def rotate_existing_definer_owners(connection, canonical_sql):
-    """Transactional *disposable CI only* remediation of the existing graph.
+def rotate_existing_definer_owners(connection, canonical_sql, *, provider_rollback=False):
+    """Transactional remediation candidate, for disposable CI or rollback-only runner.
 
     Never use DROP OWNED, CASCADE, REASSIGN OWNED, or recreate application
     objects. Require exact known dependencies, grants and policy inventory,
     transfer only named objects, and retire old roles only when dependency-free.
     """
-    operator = _require_test_transaction(connection)
+    operator = _require_test_transaction(connection, provider_rollback=provider_rollback)
     qoperator = _identifier(operator)
     previous = _dependencies(connection, DEFINER_OWNERS)
     if {name: len(rows) for name, rows in previous.items()} != EXPECTED_DEPENDENCIES:
@@ -208,7 +216,7 @@ def rotate_existing_definer_owners(connection, canonical_sql):
             "GRANT " + _identifier(name) + " TO " + qoperator
             + " WITH ADMIN FALSE, INHERIT TRUE, SET TRUE GRANTED BY " + qoperator)
         connection.exec_driver_sql("ALTER ROLE " + _identifier(name) + " RENAME TO " + _identifier(old))
-    creator, _ = prepare_definer_owners(connection, canonical_sql)
+    creator, _ = prepare_definer_owners(connection, canonical_sql, provider_rollback=provider_rollback)
     for name, old in retired.items():
         for kind, obj in OWNED_OBJECTS[name]:
             connection.exec_driver_sql("ALTER " + kind + " " + obj + " OWNER TO " + _identifier(name))
@@ -224,6 +232,42 @@ def rotate_existing_definer_owners(connection, canonical_sql):
         raise RuntimeError("Unexpected remaining retired role dependency")
     for old in retired.values():
         connection.exec_driver_sql("DROP ROLE " + _identifier(old))
-    finish_definer_owners(connection, creator)
+    finish_definer_owners(connection, creator, provider_rollback=provider_rollback)
     if _dependencies(connection, DEFINER_OWNERS) != previous:
         raise RuntimeError("Owner dependency inventory changed during cleanup")
+
+
+def projected_api_audit(original):
+    """Catalog-only projection for uncommitted DDL in a different session.
+
+    NEVER use the projected result as a real-login or release acceptance
+    result. Keep all string literals (including deparsed policy comparisons)
+    untouched. The caller must prove the pre-DDL projection exactly matches
+    the real restricted-login report and verify that rollback restored it.
+    """
+    if not isinstance(original, str) or not original.startswith("-- Read-only catalog audit."):
+        raise ValueError("Expected the canonical read-only catalog audit")
+    parts = re.split(r"('(?:[^']|'')*')", original)
+    return "".join(
+        part if index % 2 else re.sub(
+            r"(?<![\w.])(?:session_user|current_user)(?!\w)",
+            "'aqlyra_api_login'::pg_catalog.name", part, flags=re.IGNORECASE)
+        for index, part in enumerate(parts)
+    )
+
+
+def verify_rotation_delta(before, after):
+    changed = {"trusted_catalog_shape_met", "isolated_metrics_function_candidates",
+               "isolated_queue_function_candidates", "isolated_quota_function_candidates"}
+    expected = {"isolated_metrics_function_candidates": 2,
+                "isolated_queue_function_candidates": 2,
+                "isolated_quota_function_candidates": 1}
+    if (before.get("trusted_catalog_shape_met") is not False
+            or before.get("catalog_prerequisites_met") is not True
+            or after.get("trusted_catalog_shape_met") is not True
+            or before.get("production_approved") is not False
+            or after.get("production_approved") is not False
+            or any(before.get(k) != 0 or after.get(k) != v for k, v in expected.items())
+            or {k:v for k,v in before.items() if k not in changed} !=
+               {k:v for k,v in after.items() if k not in changed}):
+        raise RuntimeError("Unexpected catalog delta during owner rotation")
