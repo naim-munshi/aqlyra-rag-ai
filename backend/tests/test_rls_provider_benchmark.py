@@ -34,3 +34,90 @@ def test_provider_runner_cannot_silently_use_failed_ticket_protocol():
     source = (Path(__file__).resolve().parents[1] / "evaluation/rls_provider_benchmark.py").read_text()
     assert 'TENANT_RLS_SESSION_TICKETS="false"' in source
     assert 'TENANT_RLS_SESSION_TICKET_PIPELINE="false"' in source
+
+
+@pytest.mark.parametrize("failure", [None, "rotation", "rollback", "drift"])
+def test_rotation_runner_checks_actual_catalog_even_on_failure(monkeypatch, capsys, failure):
+    """Exercise success and failure control flow without a DB or credentials."""
+    from contextlib import nullcontext
+    from types import SimpleNamespace
+    from evaluation import rls_provider_rotation_rollback as runner
+
+    events = []
+    host = next(host for host in HOSTS if "-pooler" not in host)
+    for username, name in (
+        ("rehearsal_owner", "AQ_RLS_REHEARSAL_OWNER_URL"),
+        ("aqlyra_api_login", "AQ_RLS_REHEARSAL_API_URL"),
+    ):
+        monkeypatch.setenv(name, f"postgresql://{username}:synthetic@{host}/{DATABASE}?sslmode=verify-full")
+    monkeypatch.setenv("AQ_RLS_ROTATION_ROLLBACK_ONLY", "REVIEWED-SYNTHETIC-ROLLBACK")
+    monkeypatch.setenv("APP_ENV", "development")
+    old = {"strict": False}
+    new = {"strict": True}
+    old_oids = {name: i+10 for i, name in enumerate(runner.DEFINER_OWNERS)}
+    new_oids = {name: i+20 for i, name in enumerate(runner.DEFINER_OWNERS)}
+    rotated = False
+
+    class Raw:
+        def execution_options(self, **kwargs):
+            return nullcontext(self)
+
+        def begin(self):
+            return SimpleNamespace(rollback=self.rollback)
+
+        def rollback(self):
+            events.append("rollback")
+            if failure == "rollback":
+                raise RuntimeError("synthetic rollback error")
+
+        def exec_driver_sql(self, sql):
+            pass
+
+        def execute(self, statement):
+            sql = str(statement)
+            if sql.startswith("SELECT current_database()"):
+                return SimpleNamespace(one=lambda: (DATABASE, "rehearsal_owner", "rehearsal_owner"))
+            if sql.startswith("SELECT (SELECT count(*)"):
+                return SimpleNamespace(one=lambda: (2,40,1000,40,2))
+            return SimpleNamespace(mappings=lambda: SimpleNamespace(one=lambda: new if rotated else old))
+
+    class Engine:
+        def __init__(self, name):
+            self.name = name
+
+        def connect(self):
+            return Raw()
+
+        def dispose(self):
+            events.append("dispose-" + self.name)
+
+    monkeypatch.setattr(runner, "create_engine", lambda url, **kw: Engine(url.username))
+    monkeypatch.setattr(runner, "projected_api_audit", lambda audit: "projection")
+    monkeypatch.setattr(runner, "_role_oids", lambda raw: new_oids if rotated else old_oids)
+    monkeypatch.setattr(runner, "verify_rotation_delta", lambda before, after: None)
+
+    def read_api(engine, audit):
+        events.append("read-api")
+        if events.count("read-api") == 2 and failure == "drift":
+            return new, new_oids
+        return old, old_oids
+
+    def rotate(raw, canonical, **kwargs):
+        nonlocal rotated
+        events.append("rotate")
+        rotated = True
+        if failure == "rotation":
+            raise RuntimeError("synthetic rotation failure")
+
+    monkeypatch.setattr(runner, "_read_real_api", read_api)
+    monkeypatch.setattr(runner, "rotate_existing_definer_owners", rotate)
+    assert runner.main() == (0 if failure is None else 1)
+    output = capsys.readouterr().out
+    assert events[:5] == ["read-api", "rotate", "rollback", "dispose-rehearsal_owner", "read-api"]
+    assert ("RLS_PROVIDER_OWNER_ROTATION_ROLLBACK_EVIDENCE" in output) == (failure is None)
+    if failure == "rotation":
+        assert "actual_catalog_restored=true rollback_completed=true" in output
+    elif failure == "rollback":
+        assert "actual_catalog_restored=true rollback_completed=false" in output
+    elif failure == "drift":
+        assert "stage=actual restricted rollback verification" in output

@@ -61,42 +61,64 @@ def main():
         if len(old_oids) != 4:
             raise RuntimeError("Unexpected old role inventory")
         stage = "owner preflight"
-        with owner_engine.connect().execution_options(isolation_level="REPEATABLE READ") as raw:
-            transaction = raw.begin()
-            try:
-                raw.exec_driver_sql("SET LOCAL lock_timeout='5s'")
-                raw.exec_driver_sql("SET LOCAL statement_timeout='15s'")
-                if raw.execute(text("SELECT current_database(),session_user,current_user")).one() != (
-                        DATABASE,"rehearsal_owner","rehearsal_owner"):
-                    raise RuntimeError("Unexpected rehearsal owner")
-                shape = raw.execute(text(
-                    "SELECT (SELECT count(*) FROM public.users),"
-                    "(SELECT count(*) FROM public.documents),"
-                    "(SELECT count(*) FROM public.document_chunks),"
-                    "(SELECT count(*) FROM public.embedding_records),"
-                    "(SELECT count(*) FROM public.users WHERE email=id||'@example.com')"
-                )).one()
-                if shape != (2,40,1000,40,2):
-                    raise RuntimeError("Not the dedicated synthetic fixture")
-                if _role_oids(raw) != old_oids:
-                    raise RuntimeError("Role inventory changed")
-                projected = projected_api_audit(audit)
-                if dict(raw.execute(text(projected)).mappings().one()) != before:
-                    raise RuntimeError("Projection does not match real preflight")
-                stage = "uncommitted owner rotation"
-                rotate_existing_definer_owners(raw,canonical,provider_rollback=True)
-                after = dict(raw.execute(text(projected)).mappings().one())
-                verify_rotation_delta(before,after)
-                new_oids = _role_oids(raw)
-                if set(new_oids) != set(old_oids) or any(new_oids[k]==old_oids[k] for k in old_oids):
-                    raise RuntimeError("Unexpected replacement role identity")
-            finally:
-                # Intentionally no commit branch, even on success.
-                transaction.rollback()
+        owner_failure_stage = None
+        rollback_completed = False
+        # A failed probe is still a rollback proof obligation. Never silently
+        # skip the actual-login postcheck because DDL or a later audit failed.
+        try:
+            with owner_engine.connect().execution_options(isolation_level="REPEATABLE READ") as raw:
+                transaction = raw.begin()
+                try:
+                    raw.exec_driver_sql("SET LOCAL lock_timeout='5s'")
+                    raw.exec_driver_sql("SET LOCAL statement_timeout='15s'")
+                    if raw.execute(text("SELECT current_database(),session_user,current_user")).one() != (
+                            DATABASE,"rehearsal_owner","rehearsal_owner"):
+                        raise RuntimeError("Unexpected rehearsal owner")
+                    shape = raw.execute(text(
+                        "SELECT (SELECT count(*) FROM public.users),"
+                        "(SELECT count(*) FROM public.documents),"
+                        "(SELECT count(*) FROM public.document_chunks),"
+                        "(SELECT count(*) FROM public.embedding_records),"
+                        "(SELECT count(*) FROM public.users WHERE email=id||'@example.com')"
+                    )).one()
+                    if shape != (2,40,1000,40,2):
+                        raise RuntimeError("Not the dedicated synthetic fixture")
+                    if _role_oids(raw) != old_oids:
+                        raise RuntimeError("Role inventory changed")
+                    projected = projected_api_audit(audit)
+                    if dict(raw.execute(text(projected)).mappings().one()) != before:
+                        raise RuntimeError("Projection does not match real preflight")
+                    stage = "uncommitted owner rotation"
+                    rotate_existing_definer_owners(raw,canonical,provider_rollback=True)
+                    after = dict(raw.execute(text(projected)).mappings().one())
+                    verify_rotation_delta(before,after)
+                    new_oids = _role_oids(raw)
+                    if set(new_oids) != set(old_oids) or any(new_oids[k]==old_oids[k] for k in old_oids):
+                        raise RuntimeError("Unexpected replacement role identity")
+                finally:
+                    # Intentionally no commit branch, even on success.
+                    transaction.rollback()
+                    rollback_completed = True
+
+        except Exception:
+            owner_failure_stage = stage
+        # Dispose the owner pool before the separate API observes the catalog.
+        # If the transaction rollback itself failed, matching old catalog
+        # snapshots alone cannot prove the transaction was closed.
+        stage = "owner connection disposal"
+        owner_engine.dispose()
+        owner_engine = None
         stage = "actual restricted rollback verification"
-        restored, restored_oids = _read_real_api(tenant_engine,audit)
+        restored, restored_oids = _read_real_api(tenant_engine, audit)
         if restored != before or restored_oids != old_oids:
             raise RuntimeError("Rollback verification failed")
+        if owner_failure_stage is not None:
+            print("RLS_PROVIDER_ROTATION_BLOCKED stage="+owner_failure_stage+
+                  " actual_catalog_restored=true rollback_completed="+
+                  str(rollback_completed).lower(), flush=True)
+            return 1
+        if not rollback_completed:
+            raise RuntimeError("Rollback completion not confirmed")
         print("RLS_PROVIDER_OWNER_ROTATION_ROLLBACK_EVIDENCE "+json.dumps({
             "environment":"dedicated_neon_synthetic_rehearsal",
             "provider_rollback_only":True,
