@@ -29,6 +29,11 @@ engine = create_engine(
 )
 
 
+if settings.TENANT_RLS_SESSION_TICKETS:
+    from app.database.session_ticket import attach_session_ticket_initializer
+    attach_session_ticket_initializer(engine)
+
+
 SessionLocal = sessionmaker(
     autocommit=False,
     autoflush=False,
@@ -308,6 +313,18 @@ def _install_scoped_tenant_role(
             verified = connection.execute(text("SELECT aqlyra_identity.current_tenant()")).scalar_one_or_none()
             if verified != user_id:
                 raise RuntimeError("Nested transaction tenant assertion verification failed")
+            return
+        if settings.TENANT_RLS_SESSION_TICKETS:
+            from app.database.session_ticket import install_session_ticket
+            key_hex = settings.TENANT_ASSERTION_KEY_HEX.get_secret_value()
+            try:
+                key = bytes.fromhex(key_hex)
+            except ValueError as exc:
+                raise RuntimeError("Invalid staged assertion key") from exc
+            if (len(key) != 32 or key_hex.casefold() == settings.SECRET_KEY.casefold()
+                    or key == settings.SECRET_KEY.encode("utf-8")):
+                raise RuntimeError("Missing independent staged assertion key")
+            install_session_ticket(connection, key, user_id)
             return
         # Keep the privilege check on every real transaction. Fetch its
         # signing coordinates in the same round trip, without caching a role

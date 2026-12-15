@@ -1515,6 +1515,105 @@ def test_signed_runtime_real_login_pool_reuse_and_concurrency(monkeypatch):
                 "cluster_roles_reused_not_restored":True,
                 "offsite_backup_verified":False,"production_approved":False,
             },sort_keys=True),flush=True)
+            # Shared-role alternative: actual staged hook, direct physical
+            # connection handshake, original signed policies and workload.
+            from app.database.session_ticket import (
+                attach_session_ticket_initializer, issue_for_connection, INSTALL_SQL,
+            )
+            with restored_owner.begin() as operator:
+                operator.exec_driver_sql((RLS / "session_ticket_candidate.sql").read_text())
+            v2_engine = create_engine(
+                url.set(database=restore_name,username="aqlyra_api_login",password=password),
+                pool_size=2,max_overflow=0,hide_parameters=True,
+            )
+            attach_session_ticket_initializer(v2_engine)
+            try:
+                # Exercise both physical connections, including a signed
+                # unused ticket attempted on the wrong connection.
+                with v2_engine.connect() as a, v2_engine.connect() as b:
+                    assert a.connection.driver_connection.info.backend_pid != b.connection.driver_connection.info.backend_pid
+                    ticket = issue_for_connection(a,key,one)
+                    with pytest.raises(DBAPIError) as error:
+                        b.execute(INSTALL_SQL,{"ticket":ticket})
+                    assert error.value.orig.sqlstate=="42501"
+                    b.rollback()
+                    assert a.execute(INSTALL_SQL,{"ticket":ticket}).scalar_one()==one
+                    assert a.execute(query,{"subject":one}).scalar_one()==500
+                    assert a.execute(query,{"subject":two}).scalar_one()==0
+                    # The second valid ticket in the same transaction must
+                    # not switch identity, even if the caller clears its GUC.
+                    second=issue_for_connection(a,key,two)
+                    a.execute(text("SELECT set_config('aqlyra.tenant_assertion','',true)"))
+                    with pytest.raises(DBAPIError) as error:
+                        with a.begin_nested():
+                            a.execute(text("SELECT aqlyra_ticket.install(:ticket)"),{"ticket":second})
+                    assert error.value.orig.sqlstate=="42501"
+                    for forbidden in (
+                        "SELECT nonce FROM pg_temp.aqlyra_ticket_nonce",
+                        "SELECT setval('pg_temp.aqlyra_ticket_counter'::regclass,1,true)",
+                        "SELECT setval('pg_temp.aqlyra_ticket_xid'::regclass,1,true)",
+                        "ALTER TABLE pg_temp.aqlyra_ticket_nonce RENAME TO forged_nonce",
+                        "SELECT secret FROM aqlyra_identity.signing_key",
+                    ):
+                        with pytest.raises(DBAPIError) as error:
+                            with a.begin_nested():
+                                a.exec_driver_sql(forbidden)
+                        assert error.value.orig.sqlstate=="42501"
+                    a.rollback()
+                    # Rollback cannot undo the consumed counter.
+                    with pytest.raises(DBAPIError) as error:
+                        a.execute(INSTALL_SQL,{"ticket":ticket})
+                    assert error.value.orig.sqlstate=="42501"
+                    a.rollback()
+                    replacement=issue_for_connection(a,key,two)
+                    assert a.execute(INSTALL_SQL,{"ticket":replacement}).scalar_one()==two
+                    assert a.execute(query,{"subject":one}).scalar_one()==0
+                    assert a.execute(query,{"subject":two}).scalar_one()==500
+                    a.rollback()
+                    # Fresh server generation after DISCARD TEMP rejects
+                    # old tickets. App normally invalidates on such drift.
+                    stale=issue_for_connection(a,key,one)
+                    a.exec_driver_sql("DISCARD TEMP")
+                    a.commit()
+                    a.execute(text("SELECT aqlyra_ticket.initialize()")).scalar_one()
+                    a.commit()
+                    with pytest.raises(DBAPIError) as error:
+                        a.execute(INSTALL_SQL,{"ticket":stale})
+                    assert error.value.orig.sqlstate=="42501"
+                    a.rollback()
+                v2_engine.dispose()
+                monkeypatch.setattr(settings,"TENANT_RLS_SESSION_TICKETS",True)
+                try:
+                    for subject,other in ((one,two),(two,one)):
+                        with Session(v2_engine) as session:
+                            bind_authenticated_tenant(session,subject)
+                            assert session.execute(query,{"subject":subject}).scalar_one()==500
+                            assert session.execute(query,{"subject":other}).scalar_one()==0
+                            assert session.execute(text("SELECT id FROM public.users")).scalars().all()==[subject]
+                            with session.begin_nested():
+                                assert session.execute(query,{"subject":subject}).scalar_one()==500
+                            session.rollback()
+                            assert session.execute(query,{"subject":subject}).scalar_one()==500
+                    v2_reports=[]
+                    for _ in range(3):
+                        v2_reports.append(measure_count_latency(
+                            restored_owner,v2_engine,(one,two),bind_authenticated_tenant
+                        ))
+                    print("RLS_SESSION_TICKET_CANDIDATE_EVIDENCE "+json.dumps({
+                        "environment":"disposable_restored_local_ci_only",
+                        "batches":v2_reports,"setup_sql_calls_after_handshake":1,
+                        "actual_staged_orm_hook":True,"original_workload_unchanged":True,
+                        "cross_connection_first_use_denied":True,"rollback_replay_denied":True,
+                        "same_transaction_rebinding_denied":True,"private_temp_state_acl_passed":True,
+                        "generation_reset_replay_denied":True,"direct_connections_only":True,
+                        "provider_and_crash_validation_not_proven":True,
+                        "not_a_release_gate":True,"original_signed_gate_unchanged":True,
+                        "production_approved":False,
+                    },sort_keys=True),flush=True)
+                finally:
+                    monkeypatch.setattr(settings,"TENANT_RLS_SESSION_TICKETS",False)
+            finally:
+                v2_engine.dispose()
             # Alternative identity architecture diagnostic, after canonical restore
             # evidence. Only the random restored database is modified. Original
             # signed fixture, policies, benchmark and release gate remain intact.
