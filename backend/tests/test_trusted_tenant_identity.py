@@ -1515,21 +1515,35 @@ def test_signed_runtime_real_login_pool_reuse_and_concurrency(monkeypatch):
                 "cluster_roles_reused_not_restored":True,
                 "offsite_backup_verified":False,"production_approved":False,
             },sort_keys=True),flush=True)
-            # Session-local relations must never shadow the canonical role
-            # guard. A real restricted login can create ordinary temp tables.
+            # A real restricted login can create ordinary temporary tables.
+            # Both the runtime guard and the read-only catalog audit must use
+            # the actual system relations rather than these caller-owned names.
+            shadow_names = (
+                "pg_roles", "pg_auth_members", "pg_class", "pg_namespace",
+                "pg_proc", "pg_policy", "pg_depend", "pg_policies",
+                "pg_constraint", "pg_attribute",
+            )
             with restored_tenant.begin() as raw:
-                raw.exec_driver_sql("CREATE TEMP TABLE pg_roles (bogus integer)")
-                raw.exec_driver_sql("CREATE TEMP TABLE pg_auth_members (bogus integer)")
-                raw.exec_driver_sql("CREATE TEMP TABLE pg_class (bogus integer)")
-                raw.exec_driver_sql("CREATE TEMP TABLE pg_namespace (bogus integer)")
+                before_shadow = dict(raw.execute(text(audit_sql)).mappings().one())
+                assert before_shadow["trusted_catalog_shape_met"] is True
+                for name in shadow_names:
+                    raw.exec_driver_sql("CREATE TEMP TABLE " + name + " (bogus integer)")
             try:
+                with restored_tenant.connect() as raw:
+                    after_shadow = dict(raw.execute(text(audit_sql)).mappings().one())
+                    assert after_shadow == before_shadow
                 with Session(restored_tenant) as session:
                     bind_authenticated_tenant(session,one)
                     assert session.execute(query,{"subject":one}).scalar_one()==500
                     assert session.execute(query,{"subject":two}).scalar_one()==0
+                print("RLS_CATALOG_SHADOW_EVIDENCE " + json.dumps({
+                    "real_restricted_login": True, "shadowed_catalog_names": len(shadow_names),
+                    "strict_audit_unchanged": True, "runtime_isolation_unchanged": True,
+                    "production_approved": False,
+                },sort_keys=True),flush=True)
             finally:
                 with restored_tenant.begin() as raw:
-                    raw.exec_driver_sql("DROP TABLE pg_temp.pg_roles,pg_temp.pg_auth_members,pg_temp.pg_class,pg_temp.pg_namespace")
+                    raw.exec_driver_sql("DROP TABLE " + ",".join("pg_temp."+name for name in shadow_names))
             # Alternative identity architecture diagnostic, after canonical restore
             # evidence. Only the random restored database is modified. Original
             # signed fixture, policies, benchmark and release gate remain intact.

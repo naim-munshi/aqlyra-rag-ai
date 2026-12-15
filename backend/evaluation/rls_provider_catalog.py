@@ -12,23 +12,23 @@ from pathlib import Path
 from sqlalchemy import text
 
 
-STRICT_CLAUSE = "AND NOT EXISTS (SELECT 1 FROM pg_auth_members m WHERE m.roleid=o.oid)"
+STRICT_CLAUSE = "AND NOT EXISTS (SELECT 1 FROM pg_catalog.pg_auth_members m WHERE m.roleid=o.oid)"
 DIAGNOSTIC_CLAUSE = (
-    "AND NOT EXISTS (SELECT 1 FROM pg_auth_members m "
-    "JOIN pg_roles member ON member.oid=m.member "
-    "JOIN pg_roles grantor ON grantor.oid=m.grantor WHERE m.roleid=o.oid "
+    "AND NOT EXISTS (SELECT 1 FROM pg_catalog.pg_auth_members m "
+    "JOIN pg_catalog.pg_roles member ON member.oid=m.member "
+    "JOIN pg_catalog.pg_roles grantor ON grantor.oid=m.grantor WHERE m.roleid=o.oid "
     "AND NOT (member.rolname='rehearsal_owner' AND grantor.rolname='cloud_admin' "
     "AND m.admin_option AND NOT m.inherit_option AND NOT m.set_option "
     "AND member.rolcanlogin AND member.rolbypassrls AND member.rolcreaterole))"
 )
 OWNER_EDGE_SQL = text(
-    "SELECT target.rolname::text AS target,member.rolname::text AS member,"
-    "grantor.rolname::text AS grantor,m.admin_option,m.inherit_option,m.set_option,"
+    "SELECT target.rolname::pg_catalog.text AS target,member.rolname::pg_catalog.text AS member,"
+    "grantor.rolname::pg_catalog.text AS grantor,m.admin_option,m.inherit_option,m.set_option,"
     "member.rolcanlogin AS member_login,member.rolbypassrls AS member_bypass,"
-    "member.rolcreaterole AS member_createrole FROM pg_auth_members m "
-    "JOIN pg_roles target ON target.oid=m.roleid "
-    "JOIN pg_roles member ON member.oid=m.member "
-    "JOIN pg_roles grantor ON grantor.oid=m.grantor "
+    "member.rolcreaterole AS member_createrole FROM pg_catalog.pg_auth_members m "
+    "JOIN pg_catalog.pg_roles target ON target.oid=m.roleid "
+    "JOIN pg_catalog.pg_roles member ON member.oid=m.member "
+    "JOIN pg_catalog.pg_roles grantor ON grantor.oid=m.grantor "
     "WHERE target.rolname IN ('aqlyra_identity_verifier','aqlyra_metrics_owner',"
     "'aqlyra_queue_owner','aqlyra_quota_owner') ORDER BY 1,2,3"
 )
