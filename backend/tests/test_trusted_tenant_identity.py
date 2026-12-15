@@ -1932,6 +1932,114 @@ def test_signed_runtime_real_login_pool_reuse_and_concurrency(monkeypatch):
                     "not_a_release_gate":True,"original_signed_gate_unchanged":True,
                     "production_approved":False,
                 },sort_keys=True),flush=True)
+                # PG16 registry overhead is materially higher than PG18.
+                # Resolve the authenticated role name through PostgreSQL's
+                # regrole lookup rather than joining the pg_roles view.
+                # Both OID and exact name remain mandatory, and the registry
+                # must be read on every statement. No identity caching.
+                with restored_owner.begin() as operator:
+                    operator.exec_driver_sql(
+                        "CREATE OR REPLACE FUNCTION aqlyra_identity.current_tenant() "
+                        "RETURNS text LANGUAGE sql STABLE SECURITY DEFINER "
+                        "SET search_path = pg_catalog, pg_temp AS $registry_oid_probe$ "
+                        "SELECT p.tenant_id FROM aqlyra_identity.probe_principals p "
+                        "WHERE p.role_oid=pg_catalog.to_regrole(pg_catalog.quote_ident(session_user::text))::oid "
+                        "AND p.role_name=session_user AND p.enabled $registry_oid_probe$"
+                    )
+                for i,principal in enumerate(principal_engines):
+                    subject,other = (one,two) if i == 0 else (two,one)
+                    with principal.connect() as raw:
+                        assert raw.execute(text("SELECT aqlyra_identity.current_tenant()")).scalar_one()==subject
+                        raw.execute(text("SELECT set_config('aqlyra.tenant_user_id',:fake,true)"),{"fake":other})
+                        raw.exec_driver_sql("SET LOCAL search_path TO pg_temp,public,pg_catalog")
+                        assert raw.execute(query,{"subject":subject}).scalar_one()==500
+                        assert raw.execute(query,{"subject":other}).scalar_one()==0
+                        for forbidden in (
+                            "SELECT * FROM aqlyra_identity.probe_principals",
+                            "UPDATE aqlyra_identity.probe_principals SET enabled=true",
+                            "SET ROLE "+principal_roles[1-i],
+                            "SET SESSION AUTHORIZATION "+principal_roles[1-i],
+                        ):
+                            with pytest.raises(DBAPIError) as error:
+                                with raw.begin_nested():
+                                    raw.exec_driver_sql(forbidden)
+                                assert error.value.orig.sqlstate=="42501"
+                        raw.rollback()
+                with restored_tenant.connect() as raw:
+                    raw.exec_driver_sql("SET LOCAL ROLE aqlyra_tenant_runtime")
+                    assert raw.execute(text("SELECT aqlyra_identity.current_tenant()")).scalar_one() is None
+                    assert raw.execute(text("SELECT count(*) FROM public.document_chunks")).scalar_one()==0
+                with principal_engines[0].connect().execution_options(isolation_level="READ COMMITTED") as raw:
+                    assert raw.execute(query,{"subject":one}).scalar_one()==500
+                    with restored_owner.begin() as operator:
+                        assert operator.execute(text(
+                            "UPDATE aqlyra_identity.probe_principals SET enabled=false WHERE role_name=:role"
+                        ),{"role":principal_roles[0]}).rowcount==1
+                    assert raw.execute(query,{"subject":one}).scalar_one()==0
+                    raw.rollback()
+                with principal_engines[0].connect() as raw:
+                    assert raw.execute(query,{"subject":one}).scalar_one()==0
+                with restored_owner.begin() as operator:
+                    assert operator.execute(text(
+                        "UPDATE aqlyra_identity.probe_principals SET enabled=true,role_oid=999999999::oid "
+                        "WHERE role_name=:role"
+                    ),{"role":principal_roles[0]}).rowcount==1
+                with principal_engines[0].connect() as raw:
+                    assert raw.execute(query,{"subject":one}).scalar_one()==0
+                with principal_engines[1].connect() as raw:
+                    assert raw.execute(query,{"subject":two}).scalar_one()==500
+                with restored_owner.begin() as operator:
+                    assert operator.execute(text(
+                        "UPDATE aqlyra_identity.probe_principals p SET role_oid=r.oid "
+                        "FROM pg_catalog.pg_roles r WHERE p.role_name=:role AND r.rolname=p.role_name"
+                    ),{"role":principal_roles[0]}).rowcount==1
+                # Explicitly expose the revocation limitation under a retained
+                # transaction snapshot. This is a diagnostic, not a fix.
+                with principal_engines[0].connect().execution_options(isolation_level="REPEATABLE READ") as raw:
+                    assert raw.execute(query,{"subject":one}).scalar_one()==500
+                    with restored_owner.begin() as operator:
+                        assert operator.execute(text(
+                            "UPDATE aqlyra_identity.probe_principals SET enabled=false WHERE role_name=:role"
+                        ),{"role":principal_roles[0]}).rowcount==1
+                    stale_snapshot_rows=raw.execute(query,{"subject":one}).scalar_one()
+                    assert stale_snapshot_rows==500
+                    raw.rollback()
+                with principal_engines[0].connect() as raw:
+                    assert raw.execute(query,{"subject":one}).scalar_one()==0
+                with restored_owner.begin() as operator:
+                    assert operator.execute(text(
+                        "UPDATE aqlyra_identity.probe_principals SET enabled=true WHERE role_name=:role"
+                    ),{"role":principal_roles[0]}).rowcount==1
+                oid_registry_batches=[]
+                for batch in range(3):
+                    timings={"owner_ms":[],"registry_ms":[]}
+                    for i in range(35):
+                        subject=(one,two)[i%2]
+                        arms=[("owner_ms",restored_owner),("registry_ms",principal_engines[i%2])]
+                        if (i+batch)%2:
+                            arms.reverse()
+                        for label,candidate_engine in arms:
+                            start=perf_counter()
+                            with candidate_engine.connect() as raw:
+                                assert raw.execute(query,{"subject":subject}).scalar_one()==500
+                            if i>=5:
+                                timings[label].append((perf_counter()-start)*1000)
+                    result={label:{"p50":percentile(values,.5),"p95":percentile(values,.95)}
+                            for label,values in timings.items()}
+                    result["p95_regression_pct"]=round((result["registry_ms"]["p95"] /
+                        max(result["owner_ms"]["p95"],.001)-1)*100,2)
+                    oid_registry_batches.append(result)
+                print("RLS_OID_REGISTRY_PROBE_EVIDENCE "+json.dumps({
+                    "environment":"disposable_restored_local_ci_only",
+                    "batches":oid_registry_batches,"samples_per_arm_per_batch":30,
+                    "registry_rows":10002,"real_synthetic_logins":2,
+                    "read_committed_revocation_passed":True,"wrong_role_oid_denied":True,
+                    "registry_acl_passed":True,"repeatable_read_stale_rows":stale_snapshot_rows,
+                    "long_snapshot_revocation_requires_session_drain":True,
+                    "provider_role_or_pool_scalability_not_proven":True,
+                    "not_a_release_gate":True,"original_signed_gate_unchanged":True,
+                    "production_approved":False,
+                },sort_keys=True),flush=True)
             finally:
                 for principal in principal_engines:
                     principal.dispose()
