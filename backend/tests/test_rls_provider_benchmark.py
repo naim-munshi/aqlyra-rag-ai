@@ -27,3 +27,10 @@ def test_provider_guard_rejects_wrong_target_or_tls(value):
 
 def test_original_nearest_rank_quantile():
     assert percentile(list(range(1,31)),.95)==29
+
+
+def test_provider_runner_cannot_silently_use_failed_ticket_protocol():
+    from pathlib import Path
+    source = (Path(__file__).resolve().parents[1] / "evaluation/rls_provider_benchmark.py").read_text()
+    assert 'TENANT_RLS_SESSION_TICKETS="false"' in source
+    assert 'TENANT_RLS_SESSION_TICKET_PIPELINE="false"' in source

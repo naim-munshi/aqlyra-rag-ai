@@ -232,19 +232,12 @@ def test_recovery_url_rejects_login_role_and_other_database(signed_mode):
         candidate.validate_provider_configuration()
 
 
-def test_ticket_pipeline_does_not_touch_dialect_discovery_pool_info():
-    from app.database.session_ticket import _execute_pending, _take_pending, PendingTicket, _PENDING_KEY
 
-    class DiscoveryConnection:
-        @property
-        def info(self):
-            raise NotImplementedError("SQLAlchemy ad-hoc connection")
-
-    connection = DiscoveryConnection()
-    context = SimpleNamespace(root_connection=connection)
-    assert _execute_pending(None, "select version()", None, context, pipeline=True) is None
-    assert _take_pending(connection) is None
-    pending = PendingTicket("test-only", "verified-subject")
-    setattr(connection, _PENDING_KEY, pending)
-    assert _take_pending(connection) is pending
-    assert _take_pending(connection) is None
+@pytest.mark.parametrize("flag", ["TENANT_RLS_SESSION_TICKETS", "TENANT_RLS_SESSION_TICKET_PIPELINE"])
+def test_failed_ticket_protocol_configuration_is_rejected(flag):
+    candidate = settings.model_copy(update={"APP_ENV": "development",
+                                            "TENANT_RLS_ENABLED": False,
+                                            "TENANT_RLS_SIGNED_ASSERTIONS": False,
+                                            flag: True})
+    with pytest.raises(ValueError, match="Rejected session ticket protocol"):
+        candidate.validate_provider_configuration()

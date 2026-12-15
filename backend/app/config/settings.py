@@ -92,7 +92,7 @@ class Settings(BaseSettings):
     TENANT_RLS_ENABLED: bool = False
     # Staging-only signed binding. Never use a JWT key as the assertion key.
     TENANT_RLS_SIGNED_ASSERTIONS: bool = False
-    # Direct-session ticket candidate; staged only, default off.
+    # Retired experimental settings: true is rejected, not silently ignored.
     TENANT_RLS_SESSION_TICKETS: bool = False
     TENANT_RLS_SESSION_TICKET_PIPELINE: bool = False
     TENANT_ASSERTION_KEY_HEX: SecretStr = SecretStr("")
@@ -653,21 +653,10 @@ class Settings(BaseSettings):
                     or bytes.fromhex(key) == self.SECRET_KEY.encode("utf-8")):
                 raise ValueError("Signed tenant assertions require an independent 32-byte hex key")
 
-        if self.TENANT_RLS_SESSION_TICKET_PIPELINE and not self.TENANT_RLS_SESSION_TICKETS:
-            raise ValueError("Ticket pipeline requires staged session tickets")
-        if self.TENANT_RLS_SESSION_TICKETS:
-            if not self.TENANT_RLS_SIGNED_ASSERTIONS or self.APP_ENV.strip().lower() == "production":
-                raise ValueError("Session tickets require staged signed RLS")
-            try:
-                ticket_db = make_url(self.DATABASE_URL)
-                valid_ticket_db = (ticket_db.get_backend_name() == "postgresql"
-                                   and ticket_db.get_driver_name() == "psycopg"
-                                   and ticket_db.username == "aqlyra_api_login"
-                                   and "-pooler" not in (ticket_db.host or "").lower())
-            except Exception:
-                valid_ticket_db = False
-            if not valid_ticket_db:
-                raise ValueError("Session tickets require the isolated direct psycopg API login")
+        # Reject stale experimental configuration instead of silently
+        # falling back to another identity protocol.
+        if self.TENANT_RLS_SESSION_TICKETS or self.TENANT_RLS_SESSION_TICKET_PIPELINE:
+            raise ValueError("Rejected session ticket protocol cannot be enabled")
 
         for auth_url, expected_login in (
             (self.TENANT_RLS_AUTH_DATABASE_URL.get_secret_value(), "aqlyra_auth_login"),

@@ -68,6 +68,7 @@ def main(argv=None):
         os.environ.update(APP_ENV="development", DATABASE_URL=tenant.render_as_string(hide_password=False),
                           SECRET_KEY=secrets.token_hex(32), TENANT_RLS_ENABLED="true",
                           TENANT_RLS_SIGNED_ASSERTIONS="true", TENANT_ASSERTION_KEY_HEX=key,
+                          TENANT_RLS_SESSION_TICKETS="false", TENANT_RLS_SESSION_TICKET_PIPELINE="false",
                           EMBEDDING_PROVIDER="deterministic", LLM_PROVIDER="deterministic")
         from app.database.connection import bind_authenticated_tenant
 
@@ -92,6 +93,7 @@ def main(argv=None):
                 raise RuntimeError("Strict catalog acceptance failed")
         stage = "fixture"
         with owner_engine.connect() as raw:
+            raw.exec_driver_sql("SET TRANSACTION READ ONLY")
             if raw.execute(text("SELECT current_database(),session_user")).one() != (DATABASE,"rehearsal_owner"):
                 raise RuntimeError("Unexpected rehearsal owner")
             rows = raw.execute(text("SELECT id,email FROM public.users ORDER BY id")).all()
