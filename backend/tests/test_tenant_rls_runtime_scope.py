@@ -230,3 +230,21 @@ def test_recovery_url_rejects_login_role_and_other_database(signed_mode):
         "postgresql+psycopg://aqlyra_recovery_login:synthetic@localhost/other_database")
     with pytest.raises(ValueError, match="designated service login"):
         candidate.validate_provider_configuration()
+
+
+def test_ticket_pipeline_does_not_touch_dialect_discovery_pool_info():
+    from app.database.session_ticket import _execute_pending, _take_pending, PendingTicket, _PENDING_KEY
+
+    class DiscoveryConnection:
+        @property
+        def info(self):
+            raise NotImplementedError("SQLAlchemy ad-hoc connection")
+
+    connection = DiscoveryConnection()
+    context = SimpleNamespace(root_connection=connection)
+    assert _execute_pending(None, "select version()", None, context, pipeline=True) is None
+    assert _take_pending(connection) is None
+    pending = PendingTicket("test-only", "verified-subject")
+    setattr(connection, _PENDING_KEY, pending)
+    assert _take_pending(connection) is pending
+    assert _take_pending(connection) is None

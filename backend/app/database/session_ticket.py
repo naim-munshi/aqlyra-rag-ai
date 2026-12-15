@@ -90,12 +90,7 @@ def attach_session_ticket_initializer(engine) -> None:
     @event.listens_for(engine, "commit")
     @event.listens_for(engine, "rollback")
     def clear_pending(connection):
-        if connection.dialect.server_version_info is not None and not connection.invalidated:
-            connection.info.pop(_PENDING_KEY, None)
-
-    @event.listens_for(engine, "checkin")
-    def clear_pool_pending(dbapi_connection, record):
-        record.info.pop(_PENDING_KEY, None)
+        _take_pending(connection)
 
     @event.listens_for(engine, "do_execute")
     def execute(cursor, statement, parameters, context):
@@ -120,11 +115,20 @@ class PendingTicket:
 
 def defer_session_ticket(connection, key: bytes, subject: str) -> None:
     if (connection.connection.driver_connection.autocommit
-            or _PENDING_KEY in connection.info):
+            or getattr(connection, _PENDING_KEY, None) is not None):
         raise RuntimeError("Unexpected pending ticket or autocommit")
-    connection.info[_PENDING_KEY] = PendingTicket(
+    # Deferred commands belong to this checkout, not the pooled physical
+    # connection. A later checkout cannot inherit a pending identity.
+    setattr(connection, _PENDING_KEY, PendingTicket(
         issue_for_connection(connection, key, subject), subject
-    )
+    ))
+
+
+def _take_pending(connection):
+    pending = getattr(connection, _PENDING_KEY, None)
+    if pending is not None:
+        delattr(connection, _PENDING_KEY)
+    return pending
 
 
 _DRIVER_INSTALL_SQL = str(INSTALL_SQL).replace(":ticket", "%(ticket)s").replace(
@@ -133,12 +137,13 @@ _DRIVER_INSTALL_SQL = str(INSTALL_SQL).replace(":ticket", "%(ticket)s").replace(
 
 
 def _execute_pending(cursor, statement, parameters, context, *, pipeline):
-    if context is None or context.dialect.server_version_info is None:
-        # SQLAlchemy uses an internal connection without a pool record for
-        # dialect discovery. No application ticket can be pending here.
+    if context is None:
         return None
     connection = context.root_connection
-    pending = connection.info.pop(_PENDING_KEY, None)
+    # Dialect discovery uses an ad-hoc connection whose .info is unsupported,
+    # including after server_version_info is populated. Never access pool info
+    # here unless an application checkout explicitly deferred its ticket.
+    pending = _take_pending(connection)
     if pending is None:
         return None
     driver = connection.connection.driver_connection

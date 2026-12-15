@@ -1,5 +1,6 @@
 -- STAGING ONLY: direct physical connection ticket protocol candidate.
--- The original v1 SQL file and release gate remain unchanged. This candidate\n-- replaces the verifier body only in its separate staged database.
+-- The original v1 SQL file and release gate remain unchanged. This candidate
+-- replaces the verifier body only in its separate staged database.
 -- Install only after trusted_tenant_identity.sql on a disposable fixture.
 CREATE SCHEMA aqlyra_ticket AUTHORIZATION aqlyra_identity_verifier;
 REVOKE ALL ON SCHEMA aqlyra_ticket FROM PUBLIC;
@@ -72,9 +73,10 @@ CREATE OR REPLACE FUNCTION aqlyra_identity.current_tenant() RETURNS text
 LANGUAGE plpgsql STABLE SECURITY DEFINER
 SET search_path = pg_catalog, pg_temp
 AS $private_context$
-DECLARE subject text;
-DECLARE xid_text text;
-DECLARE now_epoch bigint;
+DECLARE
+    subject text;
+    xid_text text;
+    now_epoch bigint;
 BEGIN
     IF session_user <> 'aqlyra_api_login'
        OR current_setting('role',true) IS DISTINCT FROM 'aqlyra_tenant_runtime' THEN
