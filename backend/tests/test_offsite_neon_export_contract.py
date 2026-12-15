@@ -167,11 +167,15 @@ def test_pg_dump_docker_invocation_never_places_database_url_in_argv_or_containe
 
     with patch.object(backup.subprocess, "Popen", return_value=process) as spawn:
         with patch.object(backup, "_age_encrypt_stream") as encrypt:
-            backup._dump_pg18_to_encrypted_file(tmp_path / "database.dump.age", "age1" + "q" * 60)
+            backup._dump_pg18_to_encrypted_file(
+                tmp_path / "database.dump.age", "age1" + "q" * 60,
+                snapshot="00000003-0000001B-1",
+            )
 
     command = spawn.call_args.args[0]
     docker_environment = spawn.call_args.kwargs["env"]
     assert database_url not in command
+    assert "--snapshot=00000003-0000001B-1" in command
     assert "AQ_NEON_DATABASE_URL" not in docker_environment
     assert docker_environment["PGDATABASE"] == "aqlyra"
     assert docker_environment["PGPASSWORD"] == "secret"
@@ -239,3 +243,81 @@ def test_pg_dump_defaults_to_hostname_verified_system_ca():
     )
     assert environment["PGSSLMODE"] == "verify-full"
     assert environment["PGSSLROOTCERT"] == "system"
+
+
+@pytest.mark.parametrize("snapshot", ["", None, "--no-privileges", "bad; SELECT 1"])
+def test_export_rejects_invalid_snapshot_before_spawning_process(tmp_path, snapshot):
+    from unittest.mock import patch
+    with patch.object(backup.subprocess, "Popen") as spawn:
+        with pytest.raises(backup.BackupRefused, match="snapshot"):
+            backup._dump_pg18_to_encrypted_file(tmp_path / "dump.age", "synthetic", snapshot=snapshot)
+        spawn.assert_not_called()
+
+
+def test_export_rejects_neon_pooler_before_opening_database(monkeypatch, tmp_path):
+    from unittest.mock import patch
+    monkeypatch.setenv("AQ_NEON_DATABASE_URL",
+        "postgresql://backup:synthetic@ep-test-pooler.neon.tech/aqlyra?sslmode=verify-full")
+    with patch("psycopg.connect") as connect:
+        with pytest.raises(backup.BackupRefused, match="Direct database"):
+            backup._dump_and_inventory(tmp_path / "dump.age", "synthetic")
+        connect.assert_not_called()
+
+
+def test_real_postgres_snapshot_and_rls_export_guard(monkeypatch, tmp_path):
+    """Synthetic local test DB only: verify cross-connection snapshot and RLS denial."""
+    from conftest import test_engine
+    from sqlalchemy import text
+    import psycopg
+    from psycopg import sql
+
+    url = test_engine.url
+    # Never allow this integration test to connect to an external database.
+    assert url.host in ("localhost", "127.0.0.1")
+    assert url.database == "aqlyra_rag_ai_test"
+    kwargs = dict(host=url.host, port=url.port or 5432, user=url.username,
+                  password=url.password, dbname=url.database)
+    monkeypatch.setenv("AQ_NEON_DATABASE_URL", "synthetic-test-only")
+    monkeypatch.setattr(backup, "_psycopg_connection_kwargs", lambda _: kwargs)
+    table = "offsite_probe_" + uuid4().hex
+    with test_engine.begin() as conn:
+        conn.exec_driver_sql("CREATE TABLE public." + table + " (marker integer)")
+        conn.exec_driver_sql("INSERT INTO public." + table + " VALUES (1)")
+    observed = []
+    try:
+        def inventory(db):
+            assert db.execute("SHOW transaction_isolation").fetchone()[0] == "repeatable read"
+            assert db.execute("SHOW transaction_read_only").fetchone()[0] == "on"
+            before = db.execute(sql.SQL("SELECT marker FROM public.{}").format(sql.Identifier(table))).fetchone()[0]
+            with test_engine.begin() as writer:
+                writer.execute(text("UPDATE public." + table + " SET marker=2"))
+            return [before]
+
+        def dump(output, recipient, *, snapshot):
+            with psycopg.connect(**kwargs) as imported:
+                imported.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY")
+                imported.execute(sql.SQL("SET TRANSACTION SNAPSHOT {}").format(sql.Literal(snapshot)))
+                observed.append(imported.execute(
+                    sql.SQL("SELECT marker FROM public.{}").format(sql.Identifier(table))
+                ).fetchone()[0])
+
+        monkeypatch.setattr(backup, "_load_cloud_inventory", inventory)
+        monkeypatch.setattr(backup, "_dump_pg18_to_encrypted_file", dump)
+        assert backup._dump_and_inventory(tmp_path / "dump.age", "synthetic") == [1]
+        assert observed == [1]
+        with test_engine.begin() as conn:
+            assert conn.execute(text("SELECT marker FROM public." + table)).scalar_one() == 2
+            conn.exec_driver_sql("ALTER TABLE public." + table + " ENABLE ROW LEVEL SECURITY")
+        with pytest.raises(backup.BackupRefused, match="ownership/ACL"):
+            backup._dump_and_inventory(tmp_path / "dump.age", "synthetic")
+        assert observed == [1]
+        # An existing policy is also unsafe when RLS is currently disabled.
+        with test_engine.begin() as conn:
+            conn.exec_driver_sql("CREATE POLICY probe ON public." + table + " USING (false)")
+            conn.exec_driver_sql("ALTER TABLE public." + table + " DISABLE ROW LEVEL SECURITY")
+        with pytest.raises(backup.BackupRefused, match="ownership/ACL"):
+            backup._dump_and_inventory(tmp_path / "dump.age", "synthetic")
+        assert observed == [1]
+    finally:
+        with test_engine.begin() as conn:
+            conn.exec_driver_sql("DROP TABLE public." + table)

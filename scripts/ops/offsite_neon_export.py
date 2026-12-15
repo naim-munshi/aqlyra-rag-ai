@@ -210,7 +210,10 @@ def _age_encrypt_stream(input_handle, output: Path, recipient: str):
         raise BackupRefused("Public-key encryption failed")
 
 
-def _dump_pg18_to_encrypted_file(output: Path, recipient: str):
+def _dump_pg18_to_encrypted_file(output: Path, recipient: str, *, snapshot: str):
+    # The snapshot is a PostgreSQL-generated identifier, not SQL or a credential.
+    if not isinstance(snapshot, str) or not re.fullmatch(r"[0-9A-Fa-f]{8}-[0-9A-Fa-f]{8}-[0-9]+", snapshot):
+        raise BackupRefused("Invalid exported database snapshot")
     # libpq reads individual PG* parameters. PGDATABASE is the database NAME,
     # not the complete DATABASE_URL; the URL is never placed in process argv.
     connection_env = _pg_dump_environment(_required("AQ_NEON_DATABASE_URL"))
@@ -222,7 +225,7 @@ def _dump_pg18_to_encrypted_file(output: Path, recipient: str):
         command.extend(["-e", name])
     command.extend([
         _pinned_pg18_image(), "pg_dump",
-        "-Fc", "--no-owner", "--no-privileges",
+        "-Fc", "--no-owner", "--no-privileges", "--snapshot=" + snapshot,
     ])
     dump = subprocess.Popen(command, stdout=subprocess.PIPE,
                             stderr=subprocess.DEVNULL, env=docker_env)
@@ -261,13 +264,11 @@ class _VerifyingObjectReader:
             raise BackupRefused("Private object checksum verification failed")
 
 
-def _load_cloud_inventory():
-    import psycopg
-
+def _load_cloud_inventory(db):
     sql = """SELECT i.final_object_key, i.user_id, i.expected_sha256,
                      i.expected_size
-              FROM cloud_upload_intents AS i
-              JOIN documents AS d
+              FROM public.cloud_upload_intents AS i
+              JOIN public.documents AS d
                 ON d.id=i.document_id AND d.user_id=i.user_id
                AND d.checksum_sha256=i.expected_sha256
                AND d.file_size=i.expected_size
@@ -275,9 +276,7 @@ def _load_cloud_inventory():
               WHERE i.status='completed' AND i.deleted_at IS NULL
                 AND i.final_object_key IS NOT NULL
               ORDER BY i.id"""
-    connection = _psycopg_connection_kwargs(_required("AQ_NEON_DATABASE_URL"))
-    with psycopg.connect(**connection) as db:
-        rows = db.execute(sql).fetchall()
+    rows = db.execute(sql).fetchall()
     if len(rows) > 10000:
         raise BackupRefused("Too many completed cloud documents for a bounded backup")
     result = []
@@ -298,6 +297,48 @@ def _load_cloud_inventory():
             "size": int(size), "archive_name": filename,
         })
     return result
+
+
+def _require_legacy_export_contract(db):
+    # The current offsite format omits ACLs. Never silently export a signed
+    # RLS database into this format, even if a privileged role could dump it.
+    permitted = db.execute("""
+        SELECT NOT (
+            EXISTS (SELECT 1 FROM pg_catalog.pg_namespace
+                WHERE nspname IN ('aqlyra_identity','aqlyra_identity_crypto',
+                    'aqlyra_admin_metrics','aqlyra_worker_queue','aqlyra_quota'))
+            OR EXISTS (
+                SELECT 1 FROM pg_catalog.pg_class c
+                JOIN pg_catalog.pg_namespace n ON n.oid=c.relnamespace
+                WHERE n.nspname NOT IN ('pg_catalog','information_schema')
+                  AND n.nspname NOT LIKE 'pg_temp_%'
+                  AND n.nspname NOT LIKE 'pg_toast%'
+                  AND (c.relrowsecurity OR c.relforcerowsecurity
+                       OR EXISTS (SELECT 1 FROM pg_catalog.pg_policy p WHERE p.polrelid=c.oid))
+            )
+        )
+    """).fetchone()
+    if permitted is None or permitted[0] is not True:
+        raise BackupRefused("RLS database requires ownership/ACL-preserving offsite recovery")
+
+
+def _dump_and_inventory(output: Path, recipient: str):
+    """Bind the DB dump and private object inventory to one source snapshot."""
+    import psycopg
+
+    connection = _psycopg_connection_kwargs(_required("AQ_NEON_DATABASE_URL"))
+    if "-pooler." in str(connection["host"]).lower():
+        raise BackupRefused("Direct database endpoint required for exported snapshot")
+    # The exporting transaction must remain open until pg_dump exits.
+    # Both inventory and dump use the same committed database snapshot;
+    # S3 remains outside the database transaction and is verified by SHA.
+    with psycopg.connect(**connection) as db:
+        db.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY")
+        _require_legacy_export_contract(db)
+        snapshot = db.execute("SELECT pg_catalog.pg_export_snapshot()").fetchone()[0]
+        inventory = _load_cloud_inventory(db)
+        _dump_pg18_to_encrypted_file(output, recipient, snapshot=snapshot)
+        return inventory
 
 
 def _objects_to_encrypted_tar(output: Path, recipient: str, inventory, source_s3, source_bucket):
@@ -379,8 +420,7 @@ def main():
         os.chmod(root, 0o700)
         db_archive = root / "postgres.dump.age"
         object_archive = root / "cloud-objects.tar.age"
-        inventory = _load_cloud_inventory()
-        _dump_pg18_to_encrypted_file(db_archive, recipient)
+        inventory = _dump_and_inventory(db_archive, recipient)
         _objects_to_encrypted_tar(
             object_archive, recipient, inventory, source_s3, source_bucket,
         )

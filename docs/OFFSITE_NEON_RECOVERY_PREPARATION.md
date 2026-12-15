@@ -35,3 +35,8 @@ Do not bypass the reviewer gate, weaken branch protection, create secrets with g
 The existing [disposable local DB+upload restore CI run](https://github.com/naim-munshi/aqlyra-rag-ai/actions/runs/42764481022) passed with public/synthetic data. This cannot substitute for encrypted off-host Neon private-object restore and does not include the inaccessible legacy local PNG bytes.
 
 **Failure policy:** A missing source, missing age recipient, unverified owner key, mismatched hash, unavailable backup provider, incorrect destination, or missing approval must fail without touching the real database or claiming success.
+
+
+### 15 December candidate: consistent database snapshot and RLS fail-closed export
+
+The current offsite exporter strips privileges and is not a signed-RLS recovery format. It now refuses RLS/FORCE, existing non-system policies, and signed security schemas before encryption/export; no live RLS backup claim. Inventory and custom-format dump share a single exported PostgreSQL REPEATABLE READ READ ONLY snapshot; the direct (not transaction-pooler) backup endpoint and an open exporting transaction are required until pg_dump completes. This prevents ordinary concurrent committed database changes from making inventory and dump disagree. Object storage is still not atomically snapshotted; checksum validation must succeed. Concurrent migration/DDL must be excluded by the operator. No production data export, credential change, schedule activation or release integration performed. Synthetic tests include cross-connection snapshot visibility and refusal of active RLS or a disabled table with an existing policy. Fresh CI and independent review required; the reviewed release branch still needs reconciliation before manual offsite operation.
