@@ -1249,6 +1249,15 @@ def test_signed_runtime_real_login_pool_reuse_and_concurrency(monkeypatch):
         from evaluation.rls_latency import measure_count_latency, percentile
         report = measure_count_latency(owner_engine, tenant_engine, (one,two), bind_authenticated_tenant)
         report["signed_policy_expression"] = "statement_initplan_chunk_unit_embedding_semijoins_validated_unit_fk"
+        # Bounded falsification experiment: preserve original gate and frozen
+        # runtime. Try pipelining the second v1 exchange with the read-only
+        # count, and compare against sequential transport and owner baseline.
+        from evaluation.rls_pipeline_probe import measure_pipeline_probe
+        pipeline_report = measure_pipeline_probe(
+            owner_engine, tenant_engine, (one,two), bind_authenticated_tenant,
+            connection_module._install_scoped_tenant_role,
+        )
+        print("RLS_PIPELINE_PROBE_EVIDENCE "+json.dumps(pipeline_report,sort_keys=True),flush=True)
         # Report a bounded EXPLAIN ANALYZE diagnostic, outside timed samples.
         # No query text, private rows or full plan is logged.
         with Session(tenant_engine) as session:
