@@ -1,6 +1,6 @@
 """Shared, paired signed-RLS latency measurement. No model calls or writes."""
 from math import ceil
-from time import perf_counter
+from time import perf_counter_ns
 
 from sqlalchemy import text
 from sqlalchemy.orm import Session
@@ -14,6 +14,40 @@ COUNT_QUERY = text(
 
 def percentile(values, fraction):
     return round(sorted(values)[ceil(len(values)*fraction)-1],3)
+
+
+def summarize_count_samples(samples):
+    """Decide the original gate on exact integer nanoseconds, not display rounding.
+
+    Both complete arms must contain exactly 30 positive measured transactions.
+    The nearest-rank p95 remains the 29th observation. Reject invalid evidence.
+    """
+    labels = ("baseline_ms", "signed_ms")
+    if set(samples) != set(labels) or any(
+        len(samples[label]) != 30
+        or any(type(value) is not int or value <= 0 for value in samples[label])
+        for label in labels
+    ):
+        raise ValueError("Exactly 30 positive integer-nanosecond samples per arm required")
+    ordered = {label: sorted(samples[label]) for label in labels}
+    raw_p95 = {label: values[28] for label, values in ordered.items()}
+    baseline, signed = (raw_p95[label] for label in labels)
+    # signed / baseline <= 1.20, with no rounding or denominator floor.
+    gate_met = 5 * signed <= 6 * baseline
+    report = {
+        label: {"p50": round(values[14] / 1_000_000, 3),
+                "p95": round(values[28] / 1_000_000, 3)}
+        for label, values in ordered.items()
+    }
+    report.update(
+        p95_regression_pct=round((signed / baseline - 1) * 100, 2),
+        regression_over_20_pct=not gate_met,
+        performance_gate_met=gate_met,
+        p95_added_ms=round((signed - baseline) / 1_000_000, 3),
+        p95_exact_ns=raw_p95,
+        samples_per_arm=30,
+    )
+    return report
 
 
 def measure_count_latency(owner_engine, tenant_engine, subjects, bind_tenant):
@@ -30,7 +64,7 @@ def measure_count_latency(owner_engine, tenant_engine, subjects, bind_tenant):
     for i in range(35):
         subject = subjects[i % 2]
         for label, db_engine in (("baseline_ms",owner_engine),("signed_ms",tenant_engine)):
-            start = perf_counter()
+            start = perf_counter_ns()
             if label == "baseline_ms":
                 with db_engine.connect() as raw:
                     if raw.execute(COUNT_QUERY,{"subject":subject}).scalar_one() != 500:
@@ -39,25 +73,18 @@ def measure_count_latency(owner_engine, tenant_engine, subjects, bind_tenant):
                 with Session(db_engine) as session:
                     bind_tenant(session,subject)
                     session.connection()
-                    ready = perf_counter()
+                    ready = perf_counter_ns()
                     if session.execute(COUNT_QUERY,{"subject":subject}).scalar_one() != 500:
                         raise RuntimeError("Unexpected synthetic signed row count")
-                    finished = perf_counter()
+                    finished = perf_counter_ns()
                     if i >= 5:
-                        phase_samples["signed_setup_ms"].append((ready-start)*1000)
-                        phase_samples["signed_statement_ms"].append((finished-ready)*1000)
+                        phase_samples["signed_setup_ms"].append((ready-start)/1_000_000)
+                        phase_samples["signed_statement_ms"].append((finished-ready)/1_000_000)
             if i >= 5:
-                samples[label].append((perf_counter()-start)*1000)
-    report = {label: {"p50":percentile(values,.5), "p95":percentile(values,.95)}
-              for label,values in samples.items()}
-    report["p95_regression_pct"] = round(
-        (report["signed_ms"]["p95"]/max(report["baseline_ms"]["p95"],0.001)-1)*100,2)
-    report["regression_over_20_pct"] = report["p95_regression_pct"] > 20
-    report["performance_gate_met"] = not report["regression_over_20_pct"]
-    report["p95_added_ms"] = round(report["signed_ms"]["p95"]-report["baseline_ms"]["p95"],3)
+                samples[label].append(perf_counter_ns()-start)
+    report = summarize_count_samples(samples)
     report["phase_diagnostics"] = {
         label: {"p50":percentile(values,.5), "p95":percentile(values,.95)}
         for label,values in phase_samples.items()
     }
-    report["samples_per_arm"] = 30
     return report

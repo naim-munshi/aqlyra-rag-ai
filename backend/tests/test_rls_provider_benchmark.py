@@ -29,6 +29,32 @@ def test_original_nearest_rank_quantile():
     assert percentile(list(range(1,31)),.95)==29
 
 
+@pytest.mark.parametrize("signed,expected", [(1199999,True),(1200000,True),(1200001,False)])
+def test_exact_latency_gate_does_not_round_to_pass(signed, expected):
+    from evaluation.rls_latency import summarize_count_samples
+    report = summarize_count_samples({"baseline_ms":[1000000]*30, "signed_ms":[signed]*30})
+    assert report["performance_gate_met"] is expected
+    assert report["regression_over_20_pct"] is not expected
+    assert report["p95_exact_ns"]["signed_ms"] == signed
+
+
+@pytest.mark.parametrize("bad", [[0]*30, [1]*29, [1.0]*30, [True]*30, [-1]*30])
+def test_exact_latency_gate_rejects_incomplete_or_invalid_measurements(bad):
+    from evaluation.rls_latency import summarize_count_samples
+    with pytest.raises(ValueError,match="30 positive"):
+        summarize_count_samples({"baseline_ms":bad, "signed_ms":[1]*30})
+
+
+def test_exact_latency_gate_nearest_rank_ignores_only_largest_sample():
+    from evaluation.rls_latency import summarize_count_samples
+    report = summarize_count_samples({
+        "baseline_ms":[1_000_000]*29+[9_000_000],
+        "signed_ms":[1_200_000]*29+[99_000_000],
+    })
+    assert report["performance_gate_met"] is True
+    assert report["p95_exact_ns"] == {"baseline_ms":1_000_000,"signed_ms":1_200_000}
+
+
 def test_provider_runner_cannot_silently_use_failed_ticket_protocol():
     from pathlib import Path
     source = (Path(__file__).resolve().parents[1] / "evaluation/rls_provider_benchmark.py").read_text()
