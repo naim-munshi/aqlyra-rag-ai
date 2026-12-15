@@ -1662,6 +1662,8 @@ def test_signed_runtime_real_login_pool_reuse_and_concurrency(monkeypatch):
                         "WHERE conrelid='public.document_chunks'::regclass "
                         "AND conname='fk_probe_chunk_tenant'"
                     )).scalar_one() is True
+                with restored_owner.connect() as operator:
+                    assert operator.execute(text("SELECT count(*) FROM public.document_chunks WHERE chunk_index=100000")).scalar_one() == 0
                 for i, principal in enumerate(principal_engines):
                     subject, other = (one,two) if i == 0 else (two,one)
                     with principal.connect() as raw:
@@ -1672,20 +1674,24 @@ def test_signed_runtime_real_login_pool_reuse_and_concurrency(monkeypatch):
                             "DELETE FROM public.document_chunks WHERE probe_tenant_id=:other"
                         ),{"other":other}).rowcount == 0
                         own_chunk = subject+"-doc-1-chunk-1"
+                        # A unique-index collision can mask the intended composite FK check.
+                        # Reserve an unused chunk index in the foreign document, verified by owner below.
                         # Change the parent but retain own tenant -> FK denial;
                         # change the tenant too -> RLS WITH CHECK denial.
                         for sql, code in (
-                            ("UPDATE public.document_chunks SET document_id=:foreign_doc WHERE id=:id","23503"),
-                            ("UPDATE public.document_chunks SET document_id=:foreign_doc,probe_tenant_id=:other WHERE id=:id","42501"),
+                            ("UPDATE public.document_chunks SET document_id=:foreign_doc,chunk_index=:unused_index WHERE id=:id","23503"),
+                            ("UPDATE public.document_chunks SET document_id=:foreign_doc,probe_tenant_id=:other,chunk_index=:unused_index WHERE id=:id","42501"),
                             ("UPDATE public.document_chunks SET probe_tenant_id=NULL WHERE id=:id","42501"),
                         ):
                             with pytest.raises(DBAPIError) as error:
                                 with raw.begin_nested():
-                                    raw.execute(text(sql),{"id":own_chunk,"foreign_doc":other+"-doc-1","other":other})
+                                    raw.execute(text(sql),{"id":own_chunk,"foreign_doc":other+"-doc-1","other":other,"unused_index":100000})
                             # PostgreSQL may check NOT NULL before the RLS
                             # expression; either fail-closed outcome is valid.
                             allowed = ("42501","23502") if "NULL" in sql else (code,)
                             assert error.value.orig.sqlstate in allowed
+                            if code == "23503":
+                                assert error.value.orig.diag.constraint_name == "fk_probe_chunk_tenant"
                         assert raw.execute(text(
                             "UPDATE public.document_chunks SET probe_tenant_id=:subject WHERE id=:id"
                         ),{"subject":subject,"id":own_chunk}).rowcount == 1
