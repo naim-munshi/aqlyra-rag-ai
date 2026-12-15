@@ -8,6 +8,7 @@ from sqlalchemy.orm import Session, sessionmaker
 
 from app.config.settings import settings
 from app.database.tenant_assertion import sign_tenant_assertion
+from app.database.role_guard import V1_GUARD_SQL
 
 
 def connection_pool_kwargs() -> dict:
@@ -231,14 +232,14 @@ def _install_auth_service_role(session, transaction, connection, *, service="aut
     expected = role if nested else login
     safe = connection.execute(text(
         "SELECT session_user=:login AND current_user=:expected "
-        "AND EXISTS (SELECT 1 FROM pg_roles WHERE rolname=session_user AND rolcanlogin AND NOT rolinherit) "
-        "AND EXISTS (SELECT 1 FROM pg_roles WHERE rolname=:role AND NOT rolcanlogin "
-        "AND pg_has_role(session_user,oid,'SET')) "
-        "AND NOT EXISTS (SELECT 1 FROM pg_roles r WHERE pg_has_role(session_user,r.oid,'MEMBER') "
+        "AND EXISTS (SELECT 1 FROM pg_catalog.pg_roles WHERE rolname=session_user AND rolcanlogin AND NOT rolinherit) "
+        "AND EXISTS (SELECT 1 FROM pg_catalog.pg_roles WHERE rolname=:role AND NOT rolcanlogin "
+        "AND pg_catalog.pg_has_role(session_user,oid,'SET')) "
+        "AND NOT EXISTS (SELECT 1 FROM pg_catalog.pg_roles r WHERE pg_catalog.pg_has_role(session_user,r.oid,'MEMBER') "
         "AND (r.rolsuper OR r.rolbypassrls OR r.rolcreaterole OR r.rolcreatedb OR r.rolreplication "
         "OR r.rolname NOT IN (:login,:role))) "
-        "AND NOT EXISTS (SELECT 1 FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace "
-        "WHERE n.nspname='public' AND pg_has_role(session_user,c.relowner,'MEMBER'))"
+        "AND NOT EXISTS (SELECT 1 FROM pg_catalog.pg_class c JOIN pg_catalog.pg_namespace n ON n.oid=c.relnamespace "
+        "WHERE n.nspname='public' AND pg_catalog.pg_has_role(session_user,c.relowner,'MEMBER'))"
     ), {"expected": expected,"login":login,"role":role}).scalar_one_or_none()
     if safe is not True:
         raise RuntimeError("Auth service requires the isolated auth login")
@@ -315,7 +316,7 @@ def _install_scoped_tenant_role(
                 raise RuntimeError("Nested transaction tenant assertion verification failed")
             return
         if settings.TENANT_RLS_SESSION_TICKETS:
-            from app.database.session_ticket import install_session_ticket
+            from app.database.session_ticket import defer_session_ticket, install_session_ticket
             key_hex = settings.TENANT_ASSERTION_KEY_HEX.get_secret_value()
             try:
                 key = bytes.fromhex(key_hex)
@@ -324,35 +325,15 @@ def _install_scoped_tenant_role(
             if (len(key) != 32 or key_hex.casefold() == settings.SECRET_KEY.casefold()
                     or key == settings.SECRET_KEY.encode("utf-8")):
                 raise RuntimeError("Missing independent staged assertion key")
-            install_session_ticket(connection, key, user_id)
+            if settings.TENANT_RLS_SESSION_TICKET_PIPELINE:
+                defer_session_ticket(connection, key, user_id)
+            else:
+                install_session_ticket(connection, key, user_id)
             return
         # Keep the privilege check on every real transaction. Fetch its
         # signing coordinates in the same round trip, without caching a role
         # decision or a signed assertion across pooled transactions.
-        safe_login, xid, pid, epoch, installed_role = connection.execute(text(
-            # The allowlist is exactly two roles. Once SET membership is
-            # established, reachability stays within the pair iff neither
-            # has an outgoing edge to any third role. This checks ALL edges,
-            # including non-INHERIT/non-SET, without a recursive graph scan.
-            "WITH allowed AS MATERIALIZED (SELECT oid,rolname,rolsuper,rolbypassrls,"
-            "rolcreaterole,rolcreatedb,rolreplication,rolcanlogin,rolinherit FROM pg_roles "
-            "WHERE rolname IN ('aqlyra_api_login','aqlyra_tenant_runtime')), "
-            "checked AS MATERIALIZED (SELECT session_user = 'aqlyra_api_login' AND current_user = session_user "
-            "AND NOT pg_has_role(session_user,'pg_database_owner','MEMBER') "
-            "AND EXISTS (SELECT 1 FROM allowed WHERE rolname=session_user AND rolcanlogin AND NOT rolinherit) "
-            "AND EXISTS (SELECT 1 FROM allowed WHERE rolname='aqlyra_tenant_runtime' "
-            "AND NOT rolcanlogin AND pg_has_role(session_user,oid,'SET')) "
-            "AND NOT EXISTS (SELECT 1 FROM allowed WHERE "
-            "rolsuper OR rolbypassrls OR rolcreaterole OR rolcreatedb OR rolreplication) "
-            "AND NOT EXISTS (SELECT 1 FROM pg_auth_members m JOIN allowed a ON a.oid=m.member "
-            "WHERE NOT EXISTS (SELECT 1 FROM allowed b WHERE b.oid=m.roleid)) "
-            "AND NOT EXISTS (SELECT 1 FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace "
-            "JOIN allowed a ON a.oid=c.relowner WHERE n.nspname='public') AS safe, "
-            "pg_current_xact_id()::text AS xid, pg_backend_pid() AS pid, "
-            "floor(extract(epoch FROM statement_timestamp()))::bigint AS epoch) "
-            "SELECT safe,xid,pid,epoch,CASE WHEN safe THEN "
-            "set_config('role','aqlyra_tenant_runtime',true) ELSE NULL END FROM checked"
-        )).one()
+        safe_login, xid, pid, epoch, installed_role = connection.execute(V1_GUARD_SQL).one()
         if safe_login is not True or installed_role != _TENANT_ROLE:
             raise RuntimeError("Signed tenant RLS requires the isolated API login")
         key_hex = settings.TENANT_ASSERTION_KEY_HEX.get_secret_value()
@@ -381,7 +362,7 @@ def _install_scoped_tenant_role(
     # after SET LOCAL ROLE. This transitional mode must never be enabled
     # while the application still connects as neondb_owner/BYPASSRLS.
     privileged = connection.execute(text(
-        "SELECT rolsuper OR rolbypassrls FROM pg_roles "
+        "SELECT rolsuper OR rolbypassrls FROM pg_catalog.pg_roles "
         "WHERE rolname = session_user"
     )).scalar_one_or_none()
     if privileged is not False:
@@ -389,7 +370,7 @@ def _install_scoped_tenant_role(
     # No dynamic SQL identifiers. Fail closed on missing/grantless role.
     connection.exec_driver_sql("SET LOCAL ROLE aqlyra_tenant_runtime")
     connection.execute(
-        text("SELECT set_config('aqlyra.tenant_user_id', :id, true)"),
+        text("SELECT pg_catalog.set_config('aqlyra.tenant_user_id', :id, true)"),
         {"id": user_id},
     )
 

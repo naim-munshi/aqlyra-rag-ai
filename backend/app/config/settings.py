@@ -94,6 +94,7 @@ class Settings(BaseSettings):
     TENANT_RLS_SIGNED_ASSERTIONS: bool = False
     # Direct-session ticket candidate; staged only, default off.
     TENANT_RLS_SESSION_TICKETS: bool = False
+    TENANT_RLS_SESSION_TICKET_PIPELINE: bool = False
     TENANT_ASSERTION_KEY_HEX: SecretStr = SecretStr("")
     # Optional dedicated staging auth login. Never log this URL or reuse owner credentials.
     TENANT_RLS_AUTH_DATABASE_URL: SecretStr = SecretStr("")
@@ -652,6 +653,8 @@ class Settings(BaseSettings):
                     or bytes.fromhex(key) == self.SECRET_KEY.encode("utf-8")):
                 raise ValueError("Signed tenant assertions require an independent 32-byte hex key")
 
+        if self.TENANT_RLS_SESSION_TICKET_PIPELINE and not self.TENANT_RLS_SESSION_TICKETS:
+            raise ValueError("Ticket pipeline requires staged session tickets")
         if self.TENANT_RLS_SESSION_TICKETS:
             if not self.TENANT_RLS_SIGNED_ASSERTIONS or self.APP_ENV.strip().lower() == "production":
                 raise ValueError("Session tickets require staged signed RLS")

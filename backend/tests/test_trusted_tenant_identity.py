@@ -1520,7 +1520,25 @@ def test_signed_runtime_real_login_pool_reuse_and_concurrency(monkeypatch):
             from app.database.session_ticket import (
                 attach_session_ticket_initializer, issue_for_connection, INSTALL_SQL,
             )
+            # Session-local relations must never shadow the canonical role
+            # guard. A real restricted login can create ordinary temp tables.
+            with restored_tenant.begin() as raw:
+                raw.exec_driver_sql("CREATE TEMP TABLE pg_roles (bogus integer)")
+                raw.exec_driver_sql("CREATE TEMP TABLE pg_auth_members (bogus integer)")
+                raw.exec_driver_sql("CREATE TEMP TABLE pg_class (bogus integer)")
+                raw.exec_driver_sql("CREATE TEMP TABLE pg_namespace (bogus integer)")
+            try:
+                with Session(restored_tenant) as session:
+                    bind_authenticated_tenant(session,one)
+                    assert session.execute(query,{"subject":one}).scalar_one()==500
+                    assert session.execute(query,{"subject":two}).scalar_one()==0
+            finally:
+                with restored_tenant.begin() as raw:
+                    raw.exec_driver_sql("DROP TABLE pg_temp.pg_roles,pg_temp.pg_auth_members,pg_temp.pg_class,pg_temp.pg_namespace")
             with restored_owner.begin() as operator:
+                v1_definition=operator.execute(text(
+                    "SELECT pg_get_functiondef('aqlyra_identity.current_tenant()'::regprocedure)"
+                )).scalar_one()
                 operator.exec_driver_sql((RLS / "session_ticket_candidate.sql").read_text())
             v2_engine = create_engine(
                 url.set(database=restore_name,username="aqlyra_api_login",password=password),
@@ -1534,22 +1552,26 @@ def test_signed_runtime_real_login_pool_reuse_and_concurrency(monkeypatch):
                     assert a.connection.driver_connection.info.backend_pid != b.connection.driver_connection.info.backend_pid
                     ticket = issue_for_connection(a,key,one)
                     with pytest.raises(DBAPIError) as error:
-                        b.execute(INSTALL_SQL,{"ticket":ticket})
+                        b.execute(INSTALL_SQL,{"ticket":ticket,"expected_subject":one})
                     assert error.value.orig.sqlstate=="42501"
                     b.rollback()
-                    assert a.execute(INSTALL_SQL,{"ticket":ticket}).scalar_one()==one
+                    assert a.execute(INSTALL_SQL,{"ticket":ticket,"expected_subject":one}).scalar_one()==one
                     assert a.execute(query,{"subject":one}).scalar_one()==500
                     assert a.execute(query,{"subject":two}).scalar_one()==0
                     # The second valid ticket in the same transaction must
                     # not switch identity, even if the caller clears its GUC.
                     second=issue_for_connection(a,key,two)
                     a.execute(text("SELECT set_config('aqlyra.tenant_assertion','',true)"))
+                    a.execute(text("SELECT set_config('aqlyra.tenant_user_id',:other,true)"),{"other":two})
+                    assert a.execute(query,{"subject":one}).scalar_one()==500
+                    assert a.execute(query,{"subject":two}).scalar_one()==0
                     with pytest.raises(DBAPIError) as error:
                         with a.begin_nested():
-                            a.execute(text("SELECT aqlyra_ticket.install(:ticket)"),{"ticket":second})
+                            a.execute(text("SELECT aqlyra_ticket.install(:ticket,:expected_subject)"),{"ticket":second,"expected_subject":two})
                     assert error.value.orig.sqlstate=="42501"
                     for forbidden in (
                         "SELECT nonce FROM pg_temp.aqlyra_ticket_nonce",
+                        "UPDATE pg_temp.aqlyra_ticket_nonce SET bound_tenant=NULL",
                         "SELECT setval('pg_temp.aqlyra_ticket_counter'::regclass,1,true)",
                         "SELECT setval('pg_temp.aqlyra_ticket_xid'::regclass,1,true)",
                         "ALTER TABLE pg_temp.aqlyra_ticket_nonce RENAME TO forged_nonce",
@@ -1562,11 +1584,11 @@ def test_signed_runtime_real_login_pool_reuse_and_concurrency(monkeypatch):
                     a.rollback()
                     # Rollback cannot undo the consumed counter.
                     with pytest.raises(DBAPIError) as error:
-                        a.execute(INSTALL_SQL,{"ticket":ticket})
+                        a.execute(INSTALL_SQL,{"ticket":ticket,"expected_subject":one})
                     assert error.value.orig.sqlstate=="42501"
                     a.rollback()
                     replacement=issue_for_connection(a,key,two)
-                    assert a.execute(INSTALL_SQL,{"ticket":replacement}).scalar_one()==two
+                    assert a.execute(INSTALL_SQL,{"ticket":replacement,"expected_subject":two}).scalar_one()==two
                     assert a.execute(query,{"subject":one}).scalar_one()==0
                     assert a.execute(query,{"subject":two}).scalar_one()==500
                     a.rollback()
@@ -1578,7 +1600,7 @@ def test_signed_runtime_real_login_pool_reuse_and_concurrency(monkeypatch):
                     a.execute(text("SELECT aqlyra_ticket.initialize()")).scalar_one()
                     a.commit()
                     with pytest.raises(DBAPIError) as error:
-                        a.execute(INSTALL_SQL,{"ticket":stale})
+                        a.execute(INSTALL_SQL,{"ticket":stale,"expected_subject":one})
                     assert error.value.orig.sqlstate=="42501"
                     a.rollback()
                 v2_engine.dispose()
@@ -1594,26 +1616,77 @@ def test_signed_runtime_real_login_pool_reuse_and_concurrency(monkeypatch):
                                 assert session.execute(query,{"subject":subject}).scalar_one()==500
                             session.rollback()
                             assert session.execute(query,{"subject":subject}).scalar_one()==500
+                    monkeypatch.setattr(settings,"TENANT_RLS_SESSION_TICKET_PIPELINE",True)
+                    with restored_owner.begin() as operator:
+                        operator.exec_driver_sql("CREATE SEQUENCE aqlyra_ticket.probe_pipeline_effect")
+                        operator.exec_driver_sql(
+                            "GRANT USAGE ON SEQUENCE aqlyra_ticket.probe_pipeline_effect "
+                            "TO aqlyra_api_login,aqlyra_tenant_runtime"
+                        )
+                        operator.exec_driver_sql("GRANT pg_read_all_data TO aqlyra_api_login")
+                    try:
+                        with Session(v2_engine) as session:
+                            bind_authenticated_tenant(session,one)
+                            # nextval is deliberately nontransactional. If an
+                            # unsafe guard merely returns NULL, this would
+                            # leave evidence even after rollback.
+                            with pytest.raises(DBAPIError):
+                                session.execute(text("SELECT nextval('aqlyra_ticket.probe_pipeline_effect')"))
+                            session.rollback()
+                    finally:
+                        with restored_owner.begin() as operator:
+                            operator.exec_driver_sql("REVOKE pg_read_all_data FROM aqlyra_api_login")
+                            assert operator.execute(text(
+                                "SELECT is_called FROM aqlyra_ticket.probe_pipeline_effect"
+                            )).scalar_one() is False
+                    # The first ORM query can be a write. Its setup must be
+                    # complete in the same guarded wire batch, with normal
+                    # rollback and tenant write isolation.
+                    for subject,other in ((one,two),(two,one)):
+                        with Session(v2_engine) as session:
+                            bind_authenticated_tenant(session,subject)
+                            assert session.execute(text(
+                                "UPDATE public.documents SET status=status WHERE id=:id"
+                            ),{"id":subject+"-doc-1"}).rowcount==1
+                            assert session.execute(text(
+                                "UPDATE public.documents SET status=status WHERE id=:id"
+                            ),{"id":other+"-doc-1"}).rowcount==0
+                            assert session.execute(query,{"subject":subject}).scalar_one()==500
+                            with session.begin_nested():
+                                assert session.execute(query,{"subject":other}).scalar_one()==0
+                            session.rollback()
+                            assert session.execute(query,{"subject":subject}).scalar_one()==500
+                            session.commit()
+                            assert session.execute(query,{"subject":other}).scalar_one()==0
                     v2_reports=[]
-                    for _ in range(3):
-                        v2_reports.append(measure_count_latency(
-                            restored_owner,v2_engine,(one,two),bind_authenticated_tenant
-                        ))
+                    for batch in range(3):
+                        variants=(False,True) if batch%2==0 else (True,False)
+                        for pipeline in variants:
+                            monkeypatch.setattr(settings,"TENANT_RLS_SESSION_TICKET_PIPELINE",pipeline)
+                            result=measure_count_latency(
+                                restored_owner,v2_engine,(one,two),bind_authenticated_tenant
+                            )
+                            result.update({"batch":batch,"pipeline":pipeline})
+                            v2_reports.append(result)
                     print("RLS_SESSION_TICKET_CANDIDATE_EVIDENCE "+json.dumps({
                         "environment":"disposable_restored_local_ci_only",
                         "batches":v2_reports,"setup_sql_calls_after_handshake":1,
                         "actual_staged_orm_hook":True,"original_workload_unchanged":True,
                         "cross_connection_first_use_denied":True,"rollback_replay_denied":True,
                         "same_transaction_rebinding_denied":True,"private_temp_state_acl_passed":True,
-                        "generation_reset_replay_denied":True,"direct_connections_only":True,
-                        "provider_and_crash_validation_not_proven":True,
+                        "private_xid_context_not_guc":True,"unsafe_pipeline_write_not_executed":True,
+                        "catalog_shadow_denied":True,"generation_reset_replay_denied":True,
+                        "direct_connections_only":True,"provider_and_crash_validation_not_proven":True,
                         "not_a_release_gate":True,"original_signed_gate_unchanged":True,
                         "production_approved":False,
                     },sort_keys=True),flush=True)
                 finally:
+                    monkeypatch.setattr(settings,"TENANT_RLS_SESSION_TICKET_PIPELINE",False)
                     monkeypatch.setattr(settings,"TENANT_RLS_SESSION_TICKETS",False)
             finally:
                 v2_engine.dispose()
+                with restored_owner.begin() as operator:
+                    operator.exec_driver_sql(v1_definition)
             # Alternative identity architecture diagnostic, after canonical restore
             # evidence. Only the random restored database is modified. Original
             # signed fixture, policies, benchmark and release gate remain intact.

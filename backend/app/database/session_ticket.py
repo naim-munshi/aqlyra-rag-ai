@@ -2,8 +2,8 @@
 
 A committed physical-connection handshake creates verifier-owned private
 temporary state. The trusted app issues one monotonically increasing signed
-ticket per transaction. The database consumes it and creates the existing v1
-XID/PID-bound assertion internally. No tenant SQL can reset the counters.
+ticket per transaction. The database consumes it and writes a private
+XID-bound identity row, never a caller-controlled identity GUC. No tenant SQL can reset the counters.
 Transaction poolers are incompatible; a remapped session fails closed.
 """
 from dataclasses import dataclass, field
@@ -17,33 +17,18 @@ from sqlalchemy import event, text
 from sqlalchemy.exc import DBAPIError
 
 _STATE_KEY = "aqlyra_session_ticket_state"
+_PENDING_KEY = "aqlyra_session_ticket_pending"
 
 # Same role closure, privilege and ownership checks as the canonical v1 hook.
 # No cached role decision and no fallback to an owner connection.
-GUARD_CTE = (
-    "WITH allowed AS MATERIALIZED (SELECT oid,rolname,rolsuper,rolbypassrls,"
-    "rolcreaterole,rolcreatedb,rolreplication,rolcanlogin,rolinherit FROM pg_roles "
-    "WHERE rolname IN ('aqlyra_api_login','aqlyra_tenant_runtime')), "
-    "checked AS MATERIALIZED (SELECT session_user = 'aqlyra_api_login' AND current_user = session_user "
-    "AND NOT pg_has_role(session_user,'pg_database_owner','MEMBER') "
-    "AND EXISTS (SELECT 1 FROM allowed WHERE rolname=session_user AND rolcanlogin AND NOT rolinherit) "
-    "AND EXISTS (SELECT 1 FROM allowed WHERE rolname='aqlyra_tenant_runtime' "
-    "AND NOT rolcanlogin AND pg_has_role(session_user,oid,'SET')) "
-    "AND NOT EXISTS (SELECT 1 FROM allowed WHERE "
-    "rolsuper OR rolbypassrls OR rolcreaterole OR rolcreatedb OR rolreplication) "
-    "AND NOT EXISTS (SELECT 1 FROM pg_auth_members m JOIN allowed a ON a.oid=m.member "
-    "WHERE NOT EXISTS (SELECT 1 FROM allowed b WHERE b.oid=m.roleid)) "
-    "AND NOT EXISTS (SELECT 1 FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace "
-    "JOIN allowed a ON a.oid=c.relowner WHERE n.nspname='public') AS safe, "
-    "pg_current_xact_id()::text AS xid, pg_backend_pid() AS pid, "
-    "floor(extract(epoch FROM statement_timestamp()))::bigint AS epoch) "
-)
+from app.database.role_guard import GUARD_CTE
+
 INSTALL_SQL = text(
     GUARD_CTE
     + ", switched AS MATERIALIZED (SELECT safe,CASE WHEN safe THEN "
-    "set_config('role','aqlyra_tenant_runtime',true) ELSE NULL END AS installed_role FROM checked) "
+    "pg_catalog.set_config('role','aqlyra_tenant_runtime',true) ELSE NULL END AS installed_role FROM checked) "
     "SELECT CASE WHEN safe AND installed_role='aqlyra_tenant_runtime' "
-    "THEN aqlyra_ticket.install(:ticket) ELSE NULL END FROM switched"
+    "THEN aqlyra_ticket.install(:ticket,:expected_subject) ELSE aqlyra_ticket.reject() END FROM switched"
 )
 
 
@@ -102,6 +87,91 @@ def attach_session_ticket_initializer(engine) -> None:
             dbapi_connection.rollback()
             raise
 
+    @event.listens_for(engine, "commit")
+    @event.listens_for(engine, "rollback")
+    def clear_pending(connection):
+        if not connection.invalidated:
+            connection.info.pop(_PENDING_KEY, None)
+
+    @event.listens_for(engine, "checkin")
+    def clear_pool_pending(dbapi_connection, record):
+        record.info.pop(_PENDING_KEY, None)
+
+    @event.listens_for(engine, "do_execute")
+    def execute(cursor, statement, parameters, context):
+        return _execute_pending(cursor, statement, parameters, context, pipeline=True)
+
+    @event.listens_for(engine, "do_execute_no_params")
+    def execute_no_params(cursor, statement, context):
+        return _execute_pending(cursor, statement, None, context, pipeline=True)
+
+    @event.listens_for(engine, "do_executemany")
+    def executemany(cursor, statement, parameters, context):
+        # Keep the same protocol but finish the guard before unsupported bulk
+        # execution. No downgrade to v1 or to an unscoped connection.
+        return _execute_pending(cursor, statement, parameters, context, pipeline=False)
+
+
+@dataclass(repr=False, frozen=True)
+class PendingTicket:
+    ticket: str
+    subject: str
+
+
+def defer_session_ticket(connection, key: bytes, subject: str) -> None:
+    if (connection.connection.driver_connection.autocommit
+            or _PENDING_KEY in connection.info):
+        raise RuntimeError("Unexpected pending ticket or autocommit")
+    connection.info[_PENDING_KEY] = PendingTicket(
+        issue_for_connection(connection, key, subject), subject
+    )
+
+
+_DRIVER_INSTALL_SQL = str(INSTALL_SQL).replace(":ticket", "%(ticket)s").replace(
+    ":expected_subject", "%(expected_subject)s"
+)
+
+
+def _execute_pending(cursor, statement, parameters, context, *, pipeline):
+    if context is None:
+        return None
+    connection = context.root_connection
+    pending = connection.info.pop(_PENDING_KEY, None)
+    if pending is None:
+        return None
+    driver = connection.connection.driver_connection
+    values = {"ticket": pending.ticket, "expected_subject": pending.subject}
+    try:
+        if driver.autocommit:
+            raise RuntimeError("Ticket pipeline requires a real transaction")
+        # A failed guard raises on the server, aborting the transaction
+        # before the queued statement executes. Never pipeline a guard
+        # that merely returns NULL on unsafe role or mismatched subject.
+        use_pipeline = (pipeline
+                        and not context.execution_options.get("stream_results")
+                        and not getattr(context, "_is_server_side", False))
+        with driver.cursor() as setup:
+            if use_pipeline:
+                # Context exit synchronizes both commands once.
+                with driver.pipeline():
+                    setup.execute(_DRIVER_INSTALL_SQL, values)
+                    if parameters is None:
+                        cursor.execute(statement)
+                    else:
+                        cursor.execute(statement, parameters)
+                if setup.fetchone()[0] != pending.subject:
+                    raise RuntimeError("Database ticket verification failed")
+                return True
+            setup.execute(_DRIVER_INSTALL_SQL, values)
+            if setup.fetchone()[0] != pending.subject:
+                raise RuntimeError("Database ticket verification failed")
+        return None
+    except Exception:
+        # Failed guard or first command: invalidate rather than let a stale
+        # direct connection or pending token escape into the pool.
+        connection.invalidate()
+        raise
+
 
 def issue_for_connection(connection, key: bytes, subject: str) -> str:
     state = connection.info.get(_STATE_KEY)
@@ -114,7 +184,7 @@ def issue_for_connection(connection, key: bytes, subject: str) -> str:
 def install_session_ticket(connection, key: bytes, subject: str) -> None:
     try:
         ticket = issue_for_connection(connection, key, subject)
-        verified = connection.execute(INSTALL_SQL, {"ticket": ticket}).scalar_one_or_none()
+        verified = connection.execute(INSTALL_SQL, {"ticket": ticket, "expected_subject": subject}).scalar_one_or_none()
         if verified != subject:
             raise RuntimeError("Database session ticket verification failed")
     except (DBAPIError, RuntimeError):
