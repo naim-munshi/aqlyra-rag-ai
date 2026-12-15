@@ -2040,6 +2040,86 @@ def test_signed_runtime_real_login_pool_reuse_and_concurrency(monkeypatch):
                     "not_a_release_gate":True,"original_signed_gate_unchanged":True,
                     "production_approved":False,
                 },sort_keys=True),flush=True)
+                # Revocation is not complete until new logins are denied AND
+                # existing snapshots are drained. Demonstrate the ordered
+                # lifecycle on our two disposable roles, never on live Neon.
+                # All termination predicates are restricted to the random
+                # restored database, the exact generated role and known PID.
+                revoked_role=principal_roles[0]
+                assert re.fullmatch(r"aqlyra_probe_[0-9a-f]{32}",revoked_role)
+                with principal_engines[0].connect().execution_options(
+                    isolation_level="REPEATABLE READ"
+                ) as revoked, principal_engines[1].connect() as unaffected:
+                    revoked_pid=revoked.execute(text("SELECT pg_backend_pid()")).scalar_one()
+                    unaffected_pid=unaffected.execute(text("SELECT pg_backend_pid()")).scalar_one()
+                    assert revoked_pid!=unaffected_pid
+                    assert revoked.execute(query,{"subject":one}).scalar_one()==500
+                    assert unaffected.execute(query,{"subject":two}).scalar_one()==500
+                    with restored_owner.begin() as operator:
+                        assert operator.execute(text("SELECT current_database()")).scalar_one()==restore_name
+                        assert operator.execute(text(
+                            "UPDATE aqlyra_identity.probe_principals SET enabled=false WHERE role_name=:role"
+                        ),{"role":revoked_role}).rowcount==1
+                        operator.exec_driver_sql("ALTER ROLE "+revoked_role+" NOLOGIN")
+                    # NOLOGIN and registry disable must commit before drain.
+                    # A fresh direct login may not sneak in between these steps.
+                    fresh=create_engine(
+                        url.set(database=restore_name,username=revoked_role,password=secrets_by_role[revoked_role]),
+                        pool_size=1,max_overflow=0,hide_parameters=True,
+                    )
+                    try:
+                        with pytest.raises(DBAPIError) as error:
+                            with fresh.connect():
+                                pytest.fail("revoked principal obtained a fresh database login")
+                        # Startup errors may not expose SQLSTATE through libpq.
+                        assert (
+                            getattr(error.value.orig,"sqlstate",None)=="28000"
+                            or "not permitted to log in" in str(error.value.orig).lower()
+                        )
+                    finally:
+                        fresh.dispose()
+                    # Disabling future auth alone does not invalidate an old snapshot.
+                    assert revoked.execute(query,{"subject":one}).scalar_one()==500
+                    with restored_owner.begin() as operator:
+                        assert operator.execute(text(
+                            "SELECT pg_terminate_backend(pid,5000) FROM pg_catalog.pg_stat_activity "
+                            "WHERE pid=:pid AND datname=:db AND usename=:role "
+                            "AND pid<>pg_backend_pid() AND backend_type='client backend'"
+                        ),{"pid":revoked_pid,"db":restore_name,"role":revoked_role}).scalar_one() is True
+                    with pytest.raises(DBAPIError) as error:
+                        revoked.execute(query,{"subject":one})
+                    assert error.value.connection_invalidated or getattr(
+                        error.value.orig,"sqlstate",None
+                    ) in ("57P01","08003","08006")
+                    revoked.rollback()
+                    assert unaffected.execute(text("SELECT pg_backend_pid()")).scalar_one()==unaffected_pid
+                    assert unaffected.execute(query,{"subject":two}).scalar_one()==500
+                    assert unaffected.execute(query,{"subject":one}).scalar_one()==0
+                principal_engines[0].dispose()
+                with pytest.raises(DBAPIError) as error:
+                    with principal_engines[0].connect():
+                        pytest.fail("revoked pooled principal reconnected")
+                assert (
+                    getattr(error.value.orig,"sqlstate",None)=="28000"
+                    or "not permitted to log in" in str(error.value.orig).lower()
+                )
+                with restored_owner.connect() as operator:
+                    assert operator.execute(text(
+                        "SELECT count(*) FROM pg_catalog.pg_stat_activity WHERE datname=:db AND usename=:role"
+                    ),{"db":restore_name,"role":revoked_role}).scalar_one()==0
+                    assert operator.execute(text(
+                        "SELECT rolcanlogin FROM pg_catalog.pg_roles WHERE rolname=:role"
+                    ),{"role":revoked_role}).scalar_one() is False
+                print("RLS_SESSION_DRAIN_PROBE_EVIDENCE "+json.dumps({
+                    "environment":"disposable_restored_local_ci_only",
+                    "registry_disabled_before_drain":True,"new_login_denied":True,
+                    "retained_snapshot_connection_terminated":True,
+                    "revoked_pool_reconnect_denied":True,"other_tenant_unaffected":True,
+                    "remaining_revoked_sessions":0,"synthetic_logins":2,
+                    "provider_termination_privilege_not_proven":True,
+                    "production_broker_not_implemented":True,
+                    "not_a_release_gate":True,"production_approved":False,
+                },sort_keys=True),flush=True)
             finally:
                 for principal in principal_engines:
                     principal.dispose()
