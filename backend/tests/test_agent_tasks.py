@@ -8,7 +8,7 @@ from app.config.settings import settings
 from app.models.agent_trace import AgentRun
 from app.schemas.agent_harness import AgentTaskRequest
 from app.services import agent_task_service as tasks
-from tests.test_agent_harness_api import create_account, upload_and_process
+from test_agent_harness_api import create_account, upload_and_process
 
 
 @pytest.fixture
@@ -45,7 +45,8 @@ def test_task_checkpoint_scope_and_idempotent_claim(task_setup,db_session,monkey
     with pytest.raises(tasks.TaskNotFound):
         tasks.create_task(db=db_session,user_id=other,request=req)
     db_session.rollback()
-    assert tasks.advance_task(db=db_session,user_id=owner,task_id=task_id).status=="planned"
+    assert tasks.advance_task(db=db_session,user_id=owner,task_id=task_id,expected_status="queued").status=="planned"
+    assert tasks.advance_task(db=db_session,user_id=owner,task_id=task_id,expected_status="queued").status=="planned"
     calls=[]
     def execute(**kwargs):
         calls.append(kwargs["execution_run_id"])
@@ -53,7 +54,7 @@ def test_task_checkpoint_scope_and_idempotent_claim(task_setup,db_session,monkey
         assert kwargs["user_id"]==owner
         # Independent DB session simulates a simultaneous advance after claim.
         with Session(db_session.get_bind()) as racer:
-            result=tasks.advance_task(db=racer,user_id=owner,task_id=task_id)
+            result=tasks.advance_task(db=racer,user_id=owner,task_id=task_id,expected_status="planned")
             assert result.status=="running"
             with pytest.raises(tasks.TaskConflict):
                 tasks.cancel_task(db=racer,user_id=owner,task_id=task_id)
@@ -61,10 +62,10 @@ def test_task_checkpoint_scope_and_idempotent_claim(task_setup,db_session,monkey
             user_id=owner,question_redacted=kwargs["question"],status="completed"))
         db_session.commit()
     monkeypatch.setattr(tasks,"run_research_agent",execute)
-    completed=tasks.advance_task(db=db_session,user_id=owner,task_id=task_id)
+    completed=tasks.advance_task(db=db_session,user_id=owner,task_id=task_id,expected_status="planned")
     assert completed.status=="completed"
     assert completed.metadata_json["child_run_id"]==calls[0]
-    assert tasks.advance_task(db=db_session,user_id=owner,task_id=task_id).status=="completed"
+    assert tasks.advance_task(db=db_session,user_id=owner,task_id=task_id,expected_status="planned").status=="completed"
     assert len(calls)==1
 
 
@@ -72,7 +73,7 @@ def test_restart_reconciles_committed_child_without_replay(task_setup,db_session
     owner,_,_,_,doc=task_setup
     task=tasks.create_task(db=db_session,user_id=owner,request=request_for(doc))
     task_id=task.id
-    tasks.advance_task(db=db_session,user_id=owner,task_id=task_id)
+    tasks.advance_task(db=db_session,user_id=owner,task_id=task_id,expected_status="queued")
     child=str(uuid4())
     task.status="running"
     task.metadata_json={**task.metadata_json,"child_run_id":child}
@@ -80,11 +81,11 @@ def test_restart_reconciles_committed_child_without_replay(task_setup,db_session
     def never(**kwargs):
         pytest.fail("ambiguous attempt must never be replayed")
     monkeypatch.setattr(tasks,"run_research_agent",never)
-    assert tasks.advance_task(db=db_session,user_id=owner,task_id=task_id).status=="running"
+    assert tasks.advance_task(db=db_session,user_id=owner,task_id=task_id,expected_status="running").status=="running"
     db_session.add(AgentRun(id=child,trace_id=str(uuid4()),user_id=owner,
         question_redacted="Fictional",status="refused"))
     db_session.commit()
-    assert tasks.advance_task(db=db_session,user_id=owner,task_id=task_id).status=="refused"
+    assert tasks.advance_task(db=db_session,user_id=owner,task_id=task_id,expected_status="running").status=="refused"
 
 
 def test_task_api_owner_scope_cancel_and_production_gate(task_setup,client,monkeypatch):
@@ -96,9 +97,10 @@ def test_task_api_owner_scope_cancel_and_production_gate(task_setup,client,monke
     task_id=created.json()["id"]
     url=f"/api/v1/agent-harness/tasks/{task_id}"
     assert client.get(url,headers=other_headers).status_code==404
-    assert client.post(url+"/advance",headers=other_headers).status_code==404
-    assert client.post(url+"/advance",headers=headers).json()["status"]=="planned"
+    assert client.post(url+"/advance",headers=other_headers,json={"expected_status":"queued"}).status_code==404
+    assert client.post(url+"/advance",headers=headers,json={"expected_status":"queued"}).json()["status"]=="planned"
+    assert client.post(url+"/advance",headers=headers,json={"expected_status":"queued"}).json()["status"]=="planned"
     assert client.post(url+"/cancel",headers=headers).json()["status"]=="cancelled"
-    assert client.post(url+"/advance",headers=headers).json()["status"]=="cancelled"
+    assert client.post(url+"/advance",headers=headers,json={"expected_status":"planned"}).json()["status"]=="cancelled"
     monkeypatch.setattr(settings,"APP_ENV","production")
     assert client.get(url,headers=headers).status_code==503

@@ -163,10 +163,15 @@ def cancel_task(*, db: Session, user_id: str, task_id: str) -> AgentRun:
     return task
 
 
-def advance_task(*, db: Session, user_id: str, task_id: str) -> AgentRun:
+def advance_task(*, db: Session, user_id: str, task_id: str, expected_status: str) -> AgentRun:
     _require_access(user_id)
     task=_load(db,user_id,task_id,lock=True)
     if task.status in _TERMINAL:
+        db.commit()
+        return task
+    if task.status!=expected_status:
+        # A retransmitted plan/execute request is a status read, never
+        # permission to advance a second stage.
         db.commit()
         return task
     if task.status=="running":

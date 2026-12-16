@@ -13,7 +13,7 @@ from app.models.user import User
 from app.schemas.agent_harness import (
     AgentDailyUsageResponse, AgentResearchRequest, AgentResearchResponse,
     AgentRunDetailResponse, AgentRunSummaryResponse, AgentTraceStepResponse,
-    AgentUsageDashboardResponse, AgentTaskRequest, AgentTaskResponse,
+    AgentUsageDashboardResponse, AgentTaskRequest, AgentTaskResponse, AgentTaskAdvanceRequest,
 )
 from app.schemas.rag import RAGCitationResponse, RAGUsageResponse
 from app.services.agent_harness_service import (
@@ -202,13 +202,17 @@ def _task_action(action, **kwargs) -> AgentTaskResponse:
     try:
         return tasks.task_response(action(**kwargs))
     except tasks.TaskNotFound as exc:
+        kwargs["db"].rollback()
         raise HTTPException(status_code=404, detail="Research task not found.",
                             headers=PRIVATE_HEADERS) from exc
     except tasks.TaskConflict as exc:
+        kwargs["db"].rollback()
         raise HTTPException(status_code=409, detail=str(exc), headers=PRIVATE_HEADERS) from exc
     except AgentInputRejected as exc:
+        kwargs["db"].rollback()
         raise HTTPException(status_code=422, detail=str(exc), headers=PRIVATE_HEADERS) from exc
     except AgentBudgetUnavailable as exc:
+        kwargs["db"].rollback()
         raise HTTPException(status_code=503, detail=str(exc), headers=PRIVATE_HEADERS) from exc
 
 
@@ -231,11 +235,12 @@ def read_task(task_id: str, response: Response,
 
 @router.post("/tasks/{task_id}/advance", response_model=AgentTaskResponse,
              dependencies=[Depends(limit_rag_request)])
-def advance_task(task_id: str, response: Response,
+def advance_task(task_id: str, request: AgentTaskAdvanceRequest, response: Response,
                  user: User = Depends(get_current_user), db: Session = Depends(get_db)):
     _require_task_access(user)
     response.headers.update(PRIVATE_HEADERS)
-    return _task_action(tasks.advance_task, db=db, user_id=str(user.id), task_id=task_id)
+    return _task_action(tasks.advance_task, db=db, user_id=str(user.id), task_id=task_id,
+                        expected_status=request.expected_status)
 
 
 @router.post("/tasks/{task_id}/cancel", response_model=AgentTaskResponse,

@@ -101,6 +101,18 @@ class AgentTaskRequest(AgentResearchRequest):
     # Freeze an explicit document scope; no implicit future documents.
     document_ids: list[str] = Field(min_length=1, max_length=50)
 
+    @field_validator("document_ids")
+    @classmethod
+    def bounded_scope_ids(cls, values: list[str]) -> list[str]:
+        if any(len(value)>128 for value in values):
+            raise ValueError("Invalid document scope")
+        return values
+
+
+class AgentTaskAdvanceRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    expected_status: Literal["queued", "planned", "running"]
+
 
 class AgentTaskResponse(BaseModel):
     id: str
