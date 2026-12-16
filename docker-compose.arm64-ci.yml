@@ -1,0 +1,8 @@
+# CI only: HTTP smoke uses an ephemeral loopback host port.
+# Production Compose remains unchanged. Requires Compose 2.24.4+ (!override).
+services:
+  caddy:
+    ports: !override
+      - target: 80
+        host_ip: 127.0.0.1
+        protocol: tcp

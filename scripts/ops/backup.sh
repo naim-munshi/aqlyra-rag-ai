@@ -130,6 +130,8 @@ trap cleanup EXIT
 echo "===== BACKUP PREFLIGHT ====="
 
 "${DC[@]}" up -d postgres >/dev/null
+source "$ROOT_DIR/scripts/ops/legacy-recovery-guard.sh"
+require_legacy_database
 
 "${DC[@]}" exec -T postgres \
   sh -lc '

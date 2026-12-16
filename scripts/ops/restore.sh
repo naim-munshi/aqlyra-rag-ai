@@ -29,6 +29,10 @@ DB_DUMP="$BACKUP_DIR/database.dump"
 UPLOAD_ARCHIVE="$BACKUP_DIR/uploads.tar.gz"
 
 
+# Refuse a staged/signed target before stopping services or dropping a DB.
+source "$ROOT_DIR/scripts/ops/legacy-recovery-guard.sh"
+require_legacy_database
+
 echo "===== VERIFY BACKUP FIRST ====="
 
 "$ROOT_DIR/scripts/ops/verify-backup.sh" \

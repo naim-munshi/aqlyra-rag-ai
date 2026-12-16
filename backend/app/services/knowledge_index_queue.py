@@ -10,12 +10,13 @@ import logging
 import threading
 from datetime import datetime, timedelta
 
-from sqlalchemy import select
+from sqlalchemy import select, text
 from sqlalchemy.orm import Session
 
 from app.config.settings import settings
 from app.core.datetime_utils import utc_now_naive
-from app.database.connection import SessionLocal
+from app.database.connection import SessionLocal, bind_authenticated_tenant, require_bound_tenant
+from app.database import connection as connection_module
 from app.models.document import Document
 from app.models.cloud_upload_intent import CloudUploadIntent
 from app.services.cloud_process_io import cloud_processing_source
@@ -202,8 +203,69 @@ def reclaim_stale_processing(db: Session) -> int:
         raise
 
 
+def _claim_signed_document() -> tuple[str, str, datetime] | None:
+    """The queue credential can claim metadata only, never open private data."""
+    with connection_module._worker_queue_session_factory()() as db:
+        db.info[connection_module._WORKER_QUEUE_INFO_KEY] = True
+        claim = db.execute(text("SELECT * FROM aqlyra_worker_queue.claim_next()")).one_or_none()
+        db.commit()
+        if claim is None:
+            return None
+        return claim.document_id, claim.owner_id, claim.claimed_at
+
+
+def _reclaim_signed_documents() -> int:
+    with connection_module._worker_queue_session_factory()() as db:
+        db.info[connection_module._WORKER_QUEUE_INFO_KEY] = True
+        count = db.execute(text("SELECT aqlyra_worker_queue.reclaim_stale()")).scalar_one()
+        db.commit()
+        return int(count)
+
+
+def _load_signed_claim(db: Session, document_id: str, owner_id: str, claim_time: datetime):
+    require_bound_tenant(db, owner_id)
+    return db.scalar(
+        select(Document).where(
+            Document.id == document_id,
+            Document.user_id == owner_id,
+            Document.status == "processing",
+            Document.updated_at == claim_time,
+            Document.storage_path.like("cloud://%"),
+        ).with_for_update().execution_options(populate_existing=True)
+    )
+
+
+def _run_signed_index_job() -> bool:
+    claim = _claim_signed_document()
+    if claim is None:
+        return False
+    document_id, owner_id, claim_time = claim
+    # Use the existing signed tenant boundary for processing; do not grant
+    # the queue login tenant membership, signing-key access or raw file reads.
+    # This is staged in-process separation, not independent worker signing.
+    with SessionLocal() as db:
+        bind_authenticated_tenant(db, owner_id)
+        doc = _load_signed_claim(db, document_id, owner_id, claim_time)
+        if doc is None:
+            return True
+        try:
+            # Local-path indexing is deliberately unavailable in signed mode
+            # until owner-bound filesystem storage is separately proven.
+            with cloud_processing_source(db=db, owner_id=owner_id, document=doc) as source:
+                process_document(db=db, document=doc, verified_source_path=source,
+                                 claimed_for_worker=True)
+            log.info("knowledge_index_complete doc_id=%s", document_id)
+        except Exception as exc:
+            mark_processing_claim_failed(db, document_id, claim_time, exc)
+            log.warning("knowledge_index_failed doc_id=%s error_type=%s reason=%s",
+                        document_id, type(exc).__name__, safe_index_failure_reason(exc))
+    return True
+
+
 def run_one_index_job() -> bool:
     """Process one durable claim while preventing concurrent reclamation."""
+    if settings.TENANT_RLS_SIGNED_ASSERTIONS:
+        return _run_signed_index_job()
     with SessionLocal() as db:
         claim = _claim_next_document(db)
         if claim is None:
@@ -268,8 +330,11 @@ class KnowledgeIndexWorker:
             try:
                 now = utc_now_naive()
                 if last_reclaim is None or now - last_reclaim > timedelta(minutes=30):
-                    with SessionLocal() as db:
-                        reclaim_stale_processing(db)
+                    if settings.TENANT_RLS_SIGNED_ASSERTIONS:
+                        _reclaim_signed_documents()
+                    else:
+                        with SessionLocal() as db:
+                            reclaim_stale_processing(db)
                     last_reclaim = now
                 if run_one_index_job():
                     continue
