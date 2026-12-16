@@ -222,7 +222,8 @@ def create_task(request: AgentTaskRequest, response: Response,
                 user: User = Depends(get_current_user), db: Session = Depends(get_db)):
     _require_task_access(user)
     response.headers.update(PRIVATE_HEADERS)
-    return _task_action(tasks.create_task, db=db, user_id=str(user.id), request=request)
+    return _task_action(tasks.create_task, db=db, user_id=str(user.id), request=request,
+                        authenticated_epoch=user.auth_epoch)
 
 
 @router.get("/tasks/{task_id}", response_model=AgentTaskResponse)
@@ -240,7 +241,7 @@ def advance_task(task_id: str, request: AgentTaskAdvanceRequest, response: Respo
     _require_task_access(user)
     response.headers.update(PRIVATE_HEADERS)
     return _task_action(tasks.advance_task, db=db, user_id=str(user.id), task_id=task_id,
-                        expected_status=request.expected_status)
+                        expected_status=request.expected_status, authenticated_epoch=user.auth_epoch)
 
 
 @router.post("/tasks/{task_id}/cancel", response_model=AgentTaskResponse,

@@ -112,6 +112,26 @@ def test_task_api_owner_scope_cancel_and_production_gate(task_setup,client,monke
     assert client.get(url,headers=headers).status_code==503
 
 
+def test_stale_authenticated_epoch_cannot_create_or_claim(task_setup,db_session,monkeypatch):
+    from app.models.user import User
+    owner,_,_,_,doc=task_setup
+    user=db_session.get(User,owner)
+    original_epoch=user.auth_epoch
+    task_id=tasks.create_task(db=db_session,user_id=owner,request=request_for(doc),
+                              authenticated_epoch=original_epoch).id
+    user.auth_epoch+=1
+    db_session.commit()
+    with pytest.raises(tasks.TaskNotFound):
+        tasks.create_task(db=db_session,user_id=owner,request=request_for(doc),
+                          authenticated_epoch=original_epoch)
+    db_session.rollback()
+    with pytest.raises(tasks.TaskNotFound):
+        tasks.advance_task(db=db_session,user_id=owner,task_id=task_id,
+                           expected_status="queued",authenticated_epoch=original_epoch)
+    db_session.rollback()
+    assert tasks.get_task(db=db_session,user_id=owner,task_id=task_id).status=="queued"
+
+
 def test_expired_task_never_dispatches(task_setup,db_session,monkeypatch):
     from datetime import timedelta
     from app.core.datetime_utils import utc_now_naive

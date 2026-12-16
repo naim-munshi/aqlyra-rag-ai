@@ -71,7 +71,7 @@ def _execution_profile() -> dict:
     return {key:getattr(settings,key) for key in keys}
 
 
-def _authorization_epoch(db: Session, user_id: str) -> int:
+def _authorization_epoch(db: Session, user_id: str, authenticated_epoch: int | None) -> int:
     # This runs inside the already authenticated tenant session. A worker
     # must never manufacture a tenant binding from a task identifier.
     user=db.scalar(select(User).where(User.id==user_id).with_for_update()
@@ -79,16 +79,18 @@ def _authorization_epoch(db: Session, user_id: str) -> int:
     if (user is None or not user.is_active or
             (settings.EMAIL_VERIFICATION_REQUIRED and user.email_verified_at is None)):
         raise TaskNotFound("Research task not found.")
+    if authenticated_epoch is not None and user.auth_epoch != authenticated_epoch:
+        raise TaskNotFound("Research task not found.")
     return user.auth_epoch
 
 
-def _authorization_valid(db: Session, user_id: str, task: AgentRun) -> bool:
+def _authorization_valid(task: AgentRun, current_epoch: int) -> bool:
     meta=task.metadata_json
     duration=meta.get("request",{}).get("execution_window_seconds")
     epoch=meta.get("authorization_epoch")
     if type(duration) is not int or not 60 <= duration <= 21600 or type(epoch) is not int:
         return False
-    if _authorization_epoch(db,user_id)!=epoch:
+    if current_epoch!=epoch:
         return False
     # Do not begin a stage if the full configured run deadline cannot fit.
     deadline=settings.AGENT_RUN_DEADLINE_SECONDS
@@ -153,12 +155,13 @@ def task_response(task: AgentRun) -> AgentTaskResponse:
         execution_may_be_in_progress=task.status=="running")
 
 
-def create_task(*, db: Session, user_id: str, request: AgentTaskRequest) -> AgentRun:
+def create_task(*, db: Session, user_id: str, request: AgentTaskRequest,
+                authenticated_epoch: int | None = None) -> AgentRun:
     _require_access(user_id)
     _require_execution_settings()
     question=validate_agent_input(request.question)
     scope=request.model_dump(mode="json",exclude={"question","idempotency_key"})
-    epoch=_authorization_epoch(db,user_id)
+    epoch=_authorization_epoch(db,user_id,authenticated_epoch)
     _owned_scope(db,user_id,scope["document_ids"])
     task_id=str(uuid.uuid5(_TASK_NAMESPACE,user_id+":"+str(request.idempotency_key)))
     # The primary key provides atomic idempotency across concurrent requests.
@@ -205,8 +208,11 @@ def cancel_task(*, db: Session, user_id: str, task_id: str) -> AgentRun:
     return task
 
 
-def advance_task(*, db: Session, user_id: str, task_id: str, expected_status: str) -> AgentRun:
+def advance_task(*, db: Session, user_id: str, task_id: str, expected_status: str,
+                 authenticated_epoch: int | None = None) -> AgentRun:
     _require_access(user_id)
+    # Consistent lock order: user before task, including idempotent creation.
+    current_epoch=_authorization_epoch(db,user_id,authenticated_epoch)
     task=_load(db,user_id,task_id,lock=True)
     if task.status in _TERMINAL:
         db.commit()
@@ -226,7 +232,7 @@ def advance_task(*, db: Session, user_id: str, task_id: str, expected_status: st
         db.rollback()
         raise TaskConflict("Invalid task state.")
     _require_execution_settings()
-    if not _authorization_valid(db,user_id,task):
+    if not _authorization_valid(task,current_epoch):
         _finish(task,"failed","authorization_expired_or_revoked")
         db.commit()
         return task
