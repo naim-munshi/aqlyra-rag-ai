@@ -1472,14 +1472,13 @@ def test_signed_runtime_real_login_pool_reuse_and_concurrency(monkeypatch):
         from evaluation.rls_component_probe import measure_component_costs
         ledger = measure_component_costs(owner_engine, tenant_engine, (one,two), key)
         print("RLS_COMPONENT_COST_EVIDENCE "+json.dumps(ledger,sort_keys=True),flush=True)
-        from evaluation.rls_component_probe import measure_preparation_costs
-        preparation = measure_preparation_costs(
-            owner_engine, tenant_engine, (one,two), bind_authenticated_tenant
-        )
-        print("RLS_PREPARED_PLAN_COST_EVIDENCE "+json.dumps(preparation,sort_keys=True),flush=True)
         from evaluation.rls_component_probe import probe_plan_lifecycle
         print("RLS_PLAN_LIFECYCLE_EVIDENCE "+json.dumps(
             probe_plan_lifecycle(tenant_engine),sort_keys=True),flush=True)
+        from evaluation.rls_component_probe import measure_server_plan_costs
+        print("RLS_SERVER_PLAN_COST_EVIDENCE "+json.dumps(
+            measure_server_plan_costs(owner_engine,tenant_engine),
+            sort_keys=True),flush=True)
         report["signed_policy_expression"] = "statement_initplan_chunk_unit_embedding_semijoins_validated_unit_fk"
         # Bounded falsification experiment: preserve original gate and frozen
         # runtime. Try pipelining the second v1 exchange with the read-only

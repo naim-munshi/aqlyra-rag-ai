@@ -174,75 +174,6 @@ def measure_component_costs(owner, restricted, subjects, key):
         "production_approved":False}
 
 
-def measure_preparation_costs(owner, restricted, subjects, bind_tenant):
-    """Measure plan preparation only; never cache an authorization decision.
-
-    Use fresh matched direct pools, identical SQL and real signed after_begin
-    hook. No policy/guard changes or persistent database configuration.
-    """
-    from sqlalchemy import create_engine
-    from evaluation.rls_latency import measure_count_latency
-
-    if (os.environ.get("GITHUB_ACTIONS") != "true"
-            or owner.url.host not in ("localhost", "127.0.0.1", "::1")
-            or restricted.url.host != owner.url.host
-            or restricted.url.port != owner.url.port
-            or restricted.url.database != owner.url.database
-            or not re.fullmatch(r"aqlyra_rls_pool_[0-9a-f]{32}", owner.url.database or "")
-            or owner.url.username != "postgres"
-            or restricted.url.username != "aqlyra_api_login"
-            or owner.dialect.driver != "psycopg"
-            or restricted.dialect.driver != "psycopg"):
-        raise ValueError("Disposable signed psycopg CI fixture only")
-    modes = ("driver_default", "eager", "disabled")
-    batches = []
-    for batch in range(3):
-        order = modes[batch:] + modes[:batch]
-        results = {}
-        for mode in order:
-            options = dict(pool_size=1, max_overflow=0, pool_timeout=5,
-                           hide_parameters=True)
-            if mode != "driver_default":
-                options["connect_args"] = {"prepare_threshold": 0 if mode == "eager" else None}
-            baseline = create_engine(owner.url, **options)
-            candidate = create_engine(restricted.url, **options)
-            try:
-                result = measure_count_latency(baseline, candidate, subjects, bind_tenant)
-                with candidate.connect() as raw:
-                    # The prepared statement catalog is local to this backend.
-                    # Log only a count, not the SQL text or any bound values.
-                    threshold = raw.connection.driver_connection.prepare_threshold
-                    prepared = raw.execute(text(
-                        "SELECT count(*) FROM pg_catalog.pg_prepared_statements "
-                        "WHERE statement LIKE 'WITH allowed AS MATERIALIZED (%' "
-                        "AND statement LIKE '%AS safe,%' "
-                        "AND statement LIKE '%FROM checked'"
-                    )).scalar_one()
-                    if mode == "disabled":
-                        assert threshold is None and prepared == 0
-                    if mode == "eager":
-                        assert threshold == 0
-                    result["observed_driver_prepare_threshold"] = threshold
-                    result["prepared_canonical_guard_count"] = prepared
-                results[mode] = result
-            finally:
-                candidate.dispose()
-                baseline.dispose()
-        batches.append(results)
-    return {
-        "batches": batches,
-        "modes": list(modes),
-        "samples_per_arm_per_batch": 30,
-        "warmups_per_arm": 5,
-        "fresh_matched_pools_per_mode": True,
-        "real_signed_hook_and_exact_query_unchanged": True,
-        "authorization_decision_never_cached": True,
-        "provider_pooler_not_tested": True,
-        "not_a_release_gate": True,
-        "production_approved": False,
-    }
-
-
 def probe_plan_lifecycle(restricted):
     """Harmless scalar controls on a fresh disposable direct connection.
 
@@ -297,3 +228,98 @@ def probe_plan_lifecycle(restricted):
     return {"boundaries":results,"scalar_only":True,
         "original_rollback_gate_unchanged":True,
         "no_security_decision_cached":True,"production_approved":False}
+
+
+def measure_server_plan_costs(owner, restricted):
+    """Catalog-only diagnostic of server-side PL/pgSQL plan reuse.
+
+    Never use the diagnostic result to authorize a tenant query. The
+    application guard, role switch and signed assertions remain untouched.
+    """
+    from sqlalchemy import create_engine
+
+    if (os.environ.get("GITHUB_ACTIONS")!="true"
+            or owner.url.host not in ("localhost","127.0.0.1","::1")
+            or restricted.url.host != owner.url.host
+            or restricted.url.port != owner.url.port
+            or restricted.url.database != owner.url.database
+            or not re.fullmatch(r"aqlyra_rls_pool_[0-9a-f]{32}",owner.url.database or "")
+            or owner.url.username!="postgres"
+            or restricted.url.username!="aqlyra_api_login"
+            or restricted.dialect.driver!="psycopg"):
+        raise ValueError("Disposable local CI catalog diagnostic only")
+
+    direct=_guard_controls()["guard_all_predicates"]
+    wrapped=text("SELECT aqlyra_cost_probe.catalog_checks()")
+    # Exact boolean predicates, not an independently maintained copy.
+    body=str(direct)
+    engine=None
+    created=False
+    try:
+        with owner.begin() as operator:
+            operator.exec_driver_sql("CREATE SCHEMA aqlyra_cost_probe")
+            operator.exec_driver_sql("REVOKE ALL ON SCHEMA aqlyra_cost_probe FROM PUBLIC")
+            operator.exec_driver_sql(
+                "CREATE FUNCTION aqlyra_cost_probe.catalog_checks() RETURNS boolean "
+                "LANGUAGE plpgsql VOLATILE SECURITY INVOKER "
+                "SET search_path=pg_catalog,pg_temp AS $probe$ "
+                "BEGIN RETURN ("+body+"); END; $probe$"
+            )
+            operator.exec_driver_sql(
+                "REVOKE ALL ON FUNCTION aqlyra_cost_probe.catalog_checks() FROM PUBLIC"
+            )
+            operator.exec_driver_sql("GRANT USAGE ON SCHEMA aqlyra_cost_probe TO aqlyra_api_login")
+            operator.exec_driver_sql(
+                "GRANT EXECUTE ON FUNCTION aqlyra_cost_probe.catalog_checks() TO aqlyra_api_login"
+            )
+        created=True
+        # Disable driver preparation equally in both arms. Only the
+        # PostgreSQL function's internal cached plan is under evaluation.
+        engine=create_engine(restricted.url,pool_size=1,max_overflow=0,
+                             hide_parameters=True,connect_args={"prepare_threshold":None})
+        with engine.connect() as raw:
+            assert raw.execute(text(
+                "SELECT NOT p.prosecdef AND p.provolatile='v' "
+                "AND NOT pg_catalog.has_schema_privilege(session_user,n.oid,'CREATE') "
+                "FROM pg_catalog.pg_proc p JOIN pg_catalog.pg_namespace n ON n.oid=p.pronamespace "
+                "WHERE n.nspname='aqlyra_cost_probe' AND p.proname='catalog_checks'"
+            )).scalar_one() is True
+            assert raw.execute(direct).scalar_one() is True
+            assert raw.execute(wrapped).scalar_one() is True
+        batches=[]
+        for batch in range(3):
+            transaction={name:[] for name in ("direct","server_function")}
+            statement={name:[] for name in transaction}
+            for i in range(35):
+                arms=[("direct",direct),("server_function",wrapped)]
+                if (i+batch)%2:
+                    arms.reverse()
+                for name,sql in arms:
+                    start=perf_counter_ns()
+                    with engine.connect() as raw:
+                        query_start=perf_counter_ns()
+                        assert raw.execute(sql).scalar_one() is True
+                        query_elapsed=perf_counter_ns()-query_start
+                    if i>=5:
+                        transaction[name].append(perf_counter_ns()-start)
+                        statement[name].append(query_elapsed)
+            batches.append({
+                "statement_ns":{name:_summary(values) for name,values in statement.items()},
+                "transaction_ns":{name:_summary(values) for name,values in transaction.items()},
+            })
+        return {"batches":batches,"samples_per_arm_per_batch":30,
+            "warmups_per_arm":5,"same_canonical_boolean_predicates":True,
+            "driver_preparation_disabled_both_arms":True,
+            "server_function_invoker_volatile":True,
+            "caller_cannot_modify_probe_schema":True,
+            "catalog_only_no_protected_reads":True,
+            "authorization_decision_not_cached_or_used":True,
+            "canonical_release_gate_unchanged":True,
+            "not_a_release_gate":True,"production_approved":False}
+    finally:
+        if engine is not None:
+            engine.dispose()
+        if created:
+            with owner.begin() as operator:
+                operator.exec_driver_sql("DROP FUNCTION aqlyra_cost_probe.catalog_checks()")
+                operator.exec_driver_sql("DROP SCHEMA aqlyra_cost_probe")
