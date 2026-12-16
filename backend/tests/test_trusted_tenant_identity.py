@@ -1482,16 +1482,20 @@ def test_signed_runtime_real_login_pool_reuse_and_concurrency(monkeypatch):
             # No tenant query is sent when the hook rejects the login.
             with monkeypatch.context() as probe_patch:
                 probe_patch.setattr(connection_module,"V1_GUARD_SQL",candidate)
-                pid,prior_token=inspect(one,rollback=True)
-                next_pid,_=inspect(two,rollback=True)
-                assert pid==next_pid
-                with Session(tenant_engine) as session:
-                    bind_authenticated_tenant(session,two)
-                    session.execute(text("SELECT set_config('aqlyra.tenant_assertion',:token,true)"),
-                                    {"token":prior_token})
-                    assert session.execute(text("SELECT id FROM public.users")).scalars().all()==[]
-                    session.rollback()
-                inspect(one,rollback=True)
+                # Pin the other pool slot so FIFO checkout order cannot
+                # accidentally turn the same-backend replay into cross-backend.
+                with tenant_engine.connect():
+                    pid,prior_token=inspect(one,rollback=True)
+                    next_pid,_=inspect(two,rollback=True)
+                    assert pid==next_pid
+                    with Session(tenant_engine) as session:
+                        bind_authenticated_tenant(session,two)
+                        assert session.execute(text("SELECT pg_backend_pid()")).scalar_one()==pid
+                        session.execute(text("SELECT set_config('aqlyra.tenant_assertion',:token,true)"),
+                                        {"token":prior_token})
+                        assert session.execute(text("SELECT id FROM public.users")).scalars().all()==[]
+                        session.rollback()
+                    inspect(one,rollback=True)
                 barrier=Barrier(2)
                 with ThreadPoolExecutor(max_workers=2) as executor:
                     first=executor.submit(inspect,one,barrier,True)
