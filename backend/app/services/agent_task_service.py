@@ -39,7 +39,7 @@ def task_access_enabled() -> bool:
     # No deployment approval is inferred from any existing agent flag.
     return (settings.AGENT_HARNESS_ENABLED
             and settings.AGENT_DURABLE_TASKS_ENABLED
-            and settings.APP_ENV.strip().lower() != "production")
+            and settings.APP_ENV.strip().lower() in {"development","test","staging"})
 
 
 def _require_access(user_id: str) -> None:
@@ -56,6 +56,17 @@ def _require_execution_settings() -> None:
             or not settings.RAG_GROUNDING_VERIFIER_ENABLED
             or settings.AGENT_RUN_DEADLINE_SECONDS is None):
         raise AgentBudgetUnavailable("Durable tasks require adaptive research, strict budget, verifier and deadline.")
+
+
+def _execution_profile() -> dict:
+    # Only public configuration values; never persist credentials or endpoints.
+    # A later deployment may not silently enlarge a queued task's allowance.
+    keys=("AGENT_MAX_STEPS","AGENT_MAX_RETRIEVALS","AGENT_MAX_INPUT_TOKENS",
+          "AGENT_MAX_OUTPUT_TOKENS","AGENT_RUN_DEADLINE_SECONDS",
+          "AGENT_DAILY_BUDGET_USD","AGENT_INPUT_PRICE_PER_1M_USD",
+          "AGENT_OUTPUT_PRICE_PER_1M_USD","AGENT_MULTI_QUERY_FUSION_ENABLED",
+          "LLM_PROVIDER","LLM_MODEL","CLOUDFLARE_LLM_FALLBACK_ENABLED")
+    return {key:getattr(settings,key) for key in keys}
 
 
 def _owned_scope(db: Session, user_id: str, ids: list[str]) -> None:
@@ -127,7 +138,8 @@ def create_task(*, db: Session, user_id: str, request: AgentTaskRequest) -> Agen
         id=task_id,trace_id=str(uuid.uuid4()),user_id=user_id,
         question_redacted=question,status="queued",guardrail_status="passed",
         cost_usd=Decimal("0"),cost_basis="task_control_only",
-        metadata_json={"kind":_KIND,"request":scope,"queries":[]},
+        metadata_json={"kind":_KIND,"request":scope,"queries":[],
+                       "execution_profile":_execution_profile()},
         created_at=utc_now_naive(),
     ).on_conflict_do_nothing(index_elements=[AgentRun.id]))
     task=_load(db,user_id,task_id,lock=True)
@@ -184,6 +196,9 @@ def advance_task(*, db: Session, user_id: str, task_id: str, expected_status: st
         db.rollback()
         raise TaskConflict("Invalid task state.")
     _require_execution_settings()
+    if task.metadata_json.get("execution_profile")!=_execution_profile():
+        db.rollback()
+        raise TaskConflict("Research execution settings changed; create a new task.")
     scope=dict(task.metadata_json["request"])
     question=validate_agent_input(task.question_redacted)
     _owned_scope(db,user_id,scope["document_ids"])

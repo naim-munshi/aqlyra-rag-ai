@@ -5,6 +5,9 @@ import pytest
 from sqlalchemy.orm import Session
 
 from app.config.settings import settings
+from app.core.rate_limit import limit_rag_request
+from app.main import app
+from app.services import agent_harness_service as harness
 from app.models.agent_trace import AgentRun
 from app.schemas.agent_harness import AgentTaskRequest
 from app.services import agent_task_service as tasks
@@ -19,6 +22,9 @@ def task_setup(client, monkeypatch):
         monkeypatch.setattr(settings,key,True)
     monkeypatch.setattr(settings,"APP_ENV","test")
     monkeypatch.setattr(settings,"AGENT_RUN_DEADLINE_SECONDS",30)
+    monkeypatch.setattr(settings,"AGENT_INPUT_PRICE_PER_1M_USD",0.15)
+    monkeypatch.setattr(settings,"AGENT_OUTPUT_PRICE_PER_1M_USD",0.60)
+    app.dependency_overrides[limit_rag_request]=lambda:None
     owner,headers=create_account(client,username="taskowner",email="taskowner@example.org")
     other,other_headers=create_account(client,username="taskother",email="taskother@example.org")
     monkeypatch.setattr(settings,"AGENT_HARNESS_ALLOWED_USER_IDS",f"{owner},{other}")
@@ -104,3 +110,52 @@ def test_task_api_owner_scope_cancel_and_production_gate(task_setup,client,monke
     assert client.post(url+"/advance",headers=headers,json={"expected_status":"planned"}).json()["status"]=="cancelled"
     monkeypatch.setattr(settings,"APP_ENV","production")
     assert client.get(url,headers=headers).status_code==503
+
+
+def test_changed_execution_budget_requires_new_task(task_setup,db_session,monkeypatch):
+    owner,_,_,_,doc=task_setup
+    task_id=tasks.create_task(db=db_session,user_id=owner,request=request_for(doc)).id
+    assert tasks.advance_task(db=db_session,user_id=owner,task_id=task_id,
+                              expected_status="queued").status=="planned"
+    monkeypatch.setattr(settings,"AGENT_MAX_OUTPUT_TOKENS",settings.AGENT_MAX_OUTPUT_TOKENS+1)
+    with pytest.raises(tasks.TaskConflict,match="settings changed"):
+        tasks.advance_task(db=db_session,user_id=owner,task_id=task_id,expected_status="planned")
+
+
+def test_task_executes_existing_harness_with_real_trace_and_budget(task_setup,client,db_session,monkeypatch):
+    from unittest.mock import Mock
+    from app.llms.types import LLMGeneration, LLMProviderInfo
+    owner,headers,_,other_headers,doc=task_setup
+    provider=Mock()
+    provider.info=LLMProviderInfo("synthetic","synthetic",100)
+    provider.generate.side_effect=[
+        LLMGeneration("The desk opens at 09:20 [S1].","synthetic","synthetic",
+                      input_tokens=100,output_tokens=20),
+        LLMGeneration("SUPPORTED","synthetic","synthetic",input_tokens=80,output_tokens=1),
+    ]
+    monkeypatch.setattr(harness,"create_configured_llm_provider",lambda:provider)
+    monkeypatch.setattr(harness,"with_cloudflare_fallback",lambda p:p)
+    reserve=Mock(return_value=("synthetic-task-budget","2026-12-16",3600))
+    settle=Mock()
+    monkeypatch.setattr(harness,"_reserve_daily_budget",reserve)
+    monkeypatch.setattr(harness,"_settle_daily_budget",settle)
+    body=request_for(doc,question="Fictional desk opens at 09:20. When does the desk open?").model_dump(mode="json")
+    created=client.post("/api/v1/agent-harness/tasks",headers=headers,json=body)
+    assert created.status_code==201,created.text
+    task_id=created.json()["id"]
+    url=f"/api/v1/agent-harness/tasks/{task_id}"
+    assert client.post(url+"/advance",headers=headers,json={"expected_status":"queued"}).json()["status"]=="planned"
+    result=client.post(url+"/advance",headers=headers,json={"expected_status":"planned"})
+    assert result.status_code==200,result.text
+    assert result.json()["status"]=="completed",result.text
+    child_id=result.json()["child_run_id"]
+    trace=client.get(f"/api/v1/agent-harness/runs/{child_id}",headers=headers)
+    assert trace.status_code==200,trace.text
+    assert "09:20" in trace.json()["answer_redacted"]
+    assert trace.json()["input_tokens"]==180
+    assert trace.json()["output_tokens"]==21
+    assert client.get(f"/api/v1/agent-harness/runs/{child_id}",headers=other_headers).status_code==404
+    assert client.post(url+"/advance",headers=headers,json={"expected_status":"planned"}).json()["status"]=="completed"
+    assert provider.generate.call_count==2
+    reserve.assert_called_once()
+    settle.assert_called_once()
