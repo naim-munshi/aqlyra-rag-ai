@@ -1,5 +1,11 @@
 """Authenticated Knowledge research-agent endpoints and owner-only trace viewer."""
 from fastapi import APIRouter, Depends, HTTPException, Query, Response
+from fastapi.security import HTTPAuthorizationCredentials
+from app.api.dependencies import bearer_scheme
+from app.auth.security import InvalidTokenError
+from app.auth.task_grant import decode_grant
+from app.database.connection import bind_authenticated_tenant
+from app.core.rate_limit import enforce_rate_limit
 from sqlalchemy.orm import Session
 
 from app.api.dependencies import get_current_user
@@ -13,6 +19,7 @@ from app.models.user import User
 from app.schemas.agent_harness import (
     AgentDailyUsageResponse, AgentResearchRequest, AgentResearchResponse,
     AgentRunDetailResponse, AgentRunSummaryResponse, AgentTraceStepResponse,
+    AgentTaskGrantRequest, AgentTaskGrantResponse, AgentTaskWorkerStatus,
     AgentUsageDashboardResponse, AgentTaskRequest, AgentTaskResponse, AgentTaskAdvanceRequest,
 )
 from app.schemas.rag import RAGCitationResponse, RAGUsageResponse
@@ -261,3 +268,73 @@ def cancel_task(task_id: str, response: Response,
     _require_task_access(user)
     response.headers.update(PRIVATE_HEADERS)
     return _task_action(tasks.cancel_task, db=db, user_id=str(user.id), task_id=task_id)
+
+
+@router.post("/tasks/{task_id}/worker-grant", response_model=AgentTaskGrantResponse,
+             dependencies=[Depends(limit_rag_request)])
+def grant_worker(task_id: str, request: AgentTaskGrantRequest, response: Response,
+                 user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    _require_task_access(user)
+    response.headers.update(PRIVATE_HEADERS)
+    try:
+        token,expires=tasks.create_worker_grant(db=db,user_id=str(user.id),task_id=task_id,
+            authenticated_epoch=user.auth_epoch,duration_seconds=request.duration_seconds)
+    except tasks.TaskNotFound as exc:
+        db.rollback()
+        raise HTTPException(status_code=404,detail="Research task not found.",headers=PRIVATE_HEADERS) from exc
+    except tasks.TaskConflict as exc:
+        db.rollback()
+        raise HTTPException(status_code=409,detail=str(exc),headers=PRIVATE_HEADERS) from exc
+    except AgentBudgetUnavailable as exc:
+        db.rollback()
+        raise HTTPException(status_code=503,detail=str(exc),headers=PRIVATE_HEADERS) from exc
+    return AgentTaskGrantResponse(grant=token,expires_at=expires)
+
+
+@router.delete("/tasks/{task_id}/worker-grant", response_model=AgentTaskResponse,
+               dependencies=[Depends(limit_rag_request)])
+def revoke_worker(task_id: str, response: Response,
+                  user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    _require_task_access(user)
+    response.headers.update(PRIVATE_HEADERS)
+    return _task_action(tasks.revoke_worker_grant,db=db,user_id=str(user.id),task_id=task_id,
+                        authenticated_epoch=user.auth_epoch)
+
+
+def _worker_claims(task_id: str, credentials: HTTPAuthorizationCredentials | None, db: Session):
+    if not tasks.worker_grants_enabled():
+        raise HTTPException(status_code=503,detail="Task worker grants are unavailable.",headers=PRIVATE_HEADERS)
+    try:
+        if credentials is None or credentials.scheme.lower()!="bearer":
+            raise InvalidTokenError("Worker grant required.")
+        user_id,epoch,grant_id,expires=decode_grant(credentials.credentials,task_id)
+    except InvalidTokenError as exc:
+        raise HTTPException(status_code=401,detail="Invalid task continuation grant.",headers=PRIVATE_HEADERS) from exc
+    # Same per-user RAG bucket; ordinary access-token rate-limit dependency
+    # does not recognize this separate credential type.
+    enforce_rate_limit(bucket="rag-user",identity=f"user:{user_id}",
+                       limit=settings.RATE_LIMIT_RAG_USER_LIMIT,
+                       window_seconds=settings.RATE_LIMIT_RAG_USER_WINDOW_SECONDS)
+    # Bind only a cryptographically verified subject, never the task ID.
+    bind_authenticated_tenant(db,user_id)
+    return {"db":db,"user_id":user_id,"task_id":task_id,
+            "authenticated_epoch":epoch,"worker_grant":(grant_id,expires)}
+
+
+@router.get("/tasks/{task_id}/worker", response_model=AgentTaskWorkerStatus)
+def worker_read(task_id: str, response: Response,
+                credentials: HTTPAuthorizationCredentials | None = Depends(bearer_scheme),
+                db: Session = Depends(get_db)):
+    response.headers.update(PRIVATE_HEADERS)
+    result=_task_action(tasks.worker_status,**_worker_claims(task_id,credentials,db))
+    return AgentTaskWorkerStatus(id=result.id,status=result.status)
+
+
+@router.post("/tasks/{task_id}/worker/advance", response_model=AgentTaskWorkerStatus)
+def worker_advance(task_id: str, request: AgentTaskAdvanceRequest, response: Response,
+                   credentials: HTTPAuthorizationCredentials | None = Depends(bearer_scheme),
+                   db: Session = Depends(get_db)):
+    response.headers.update(PRIVATE_HEADERS)
+    result=_task_action(tasks.advance_task,expected_status=request.expected_status,
+                        **_worker_claims(task_id,credentials,db))
+    return AgentTaskWorkerStatus(id=result.id,status=result.status)

@@ -136,3 +136,18 @@ class AgentTaskResponse(BaseModel):
     generation_budget_usd: Decimal | None = None
     generation_reserved_usd: Decimal | None = None
     research_stages: list[dict[str, Any]] = Field(default_factory=list)
+
+
+class AgentTaskGrantRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    duration_seconds: int = Field(default=3600, ge=60, le=21600)
+
+
+class AgentTaskGrantResponse(BaseModel):
+    grant: str
+    expires_at: datetime
+
+
+class AgentTaskWorkerStatus(BaseModel):
+    id: str
+    status: Literal["queued", "planned", "running", "replanned", "recovery_running", "completed", "refused", "failed", "cancelled"]

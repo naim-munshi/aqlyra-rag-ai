@@ -65,13 +65,13 @@ def run_task(task_id: str, request: Callable, *, window_seconds: int,
     return status
 
 
-def loopback_transport(task_id: str, token: str, port: int) -> Callable:
+def loopback_transport(task_id: str, token: str, port: int, *, scoped_grant: bool=False) -> Callable:
     # Fixed loopback only, never redirects/proxies, never a caller-supplied URL.
     if str(UUID(task_id)) != task_id or not 1 <= port <= 65535:
         raise ValueError("Invalid local target.")
     if not re.fullmatch(r"[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+", token) or len(token)>8192:
         raise ValueError("Invalid access token format.")
-    path = "/api/v1/agent-harness/tasks/" + task_id
+    path = "/api/v1/agent-harness/tasks/" + task_id + ("/worker" if scoped_grant else "")
 
     def request(status: str | None, timeout: float) -> dict:
         conn = http.client.HTTPConnection("127.0.0.1", port, timeout=timeout)
@@ -102,6 +102,7 @@ def main() -> int:
     parser.add_argument("task_id")
     parser.add_argument("--port", type=int, default=8000)
     parser.add_argument("--window-seconds", type=int, default=MAX_WINDOW_SECONDS)
+    parser.add_argument("--scoped-grant", action="store_true", help="Use a task-only worker grant on stdin")
     args = parser.parse_args()
     # Production API is independently disabled. This CLI is intentionally
     # not a hosted worker or credential broker; only explicit local operation.
@@ -113,7 +114,8 @@ def main() -> int:
         return 2
     token = sys.stdin.readline(8194).strip()
     try:
-        status = run_task(args.task_id, loopback_transport(args.task_id, token, args.port),
+        status = run_task(args.task_id, loopback_transport(args.task_id, token, args.port,
+                                                          scoped_grant=args.scoped_grant),
                           window_seconds=args.window_seconds)
     except (ValueError, WorkerStopped):
         print("worker_stopped; inspect task state using authenticated API")

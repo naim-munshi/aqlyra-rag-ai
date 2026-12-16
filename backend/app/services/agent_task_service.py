@@ -7,7 +7,7 @@ No global worker, owner fallback, schema migration or background thread.
 from __future__ import annotations
 
 import uuid
-from datetime import timedelta
+from datetime import datetime, timedelta, timezone
 from decimal import Decimal
 
 from sqlalchemy import select
@@ -15,6 +15,7 @@ from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.orm import Session
 
 from app.config.settings import settings
+from app.auth.task_grant import issue_grant
 from app.core.datetime_utils import utc_now_naive
 from app.models.agent_trace import AgentRun
 from app.models.document import Document
@@ -45,6 +46,10 @@ def task_access_enabled() -> bool:
     return (settings.AGENT_HARNESS_ENABLED
             and settings.AGENT_DURABLE_TASKS_ENABLED
             and settings.APP_ENV.strip().lower() in {"development","test","staging"})
+
+
+def worker_grants_enabled() -> bool:
+    return task_access_enabled() and settings.AGENT_TASK_WORKER_GRANTS_ENABLED
 
 
 def _require_access(user_id: str) -> None:
@@ -241,6 +246,62 @@ def create_task(*, db: Session, user_id: str, request: AgentTaskRequest,
     return task
 
 
+def create_worker_grant(*, db: Session, user_id: str, task_id: str,
+                        authenticated_epoch: int, duration_seconds: int) -> tuple[str, datetime]:
+    if not worker_grants_enabled():
+        raise AgentBudgetUnavailable("Task worker grants are unavailable.")
+    _require_access(user_id)
+    epoch=_authorization_epoch(db,user_id,authenticated_epoch)
+    task=_load(db,user_id,task_id,lock=True)
+    _require_execution_settings()
+    if task.status in _TERMINAL or not _authorization_valid(task,epoch):
+        raise TaskConflict("Task cannot authorize a new worker.")
+    if type(duration_seconds) is not int or not 60 <= duration_seconds <= 21600:
+        raise TaskConflict("Invalid worker grant duration.")
+    now=int(datetime.now(timezone.utc).timestamp())
+    task_end=int((task.created_at+timedelta(seconds=task.metadata_json["request"]["execution_window_seconds"]))
+                 .replace(tzinfo=timezone.utc).timestamp())
+    expires=min(now+duration_seconds,task_end)
+    if expires-now < settings.AGENT_RUN_DEADLINE_SECONDS:
+        raise TaskConflict("Insufficient task grant lifetime.")
+    grant_id=str(uuid.uuid4())
+    token=issue_grant(user_id=user_id,epoch=epoch,task_id=task_id,grant_id=grant_id,expires_at=expires)
+    task.metadata_json={**task.metadata_json,"worker_grant":{"id":grant_id,"expires_at":expires}}
+    db.commit()
+    return token,datetime.fromtimestamp(expires,timezone.utc)
+
+
+def revoke_worker_grant(*, db: Session, user_id: str, task_id: str,
+                        authenticated_epoch: int) -> AgentRun:
+    _require_access(user_id)
+    _authorization_epoch(db,user_id,authenticated_epoch)
+    task=_load(db,user_id,task_id,lock=True)
+    task.metadata_json={**task.metadata_json,"worker_grant":None}
+    db.commit()
+    return task
+
+
+def _check_worker_grant(task: AgentRun, grant: tuple[str,int], *, claim: bool=False) -> None:
+    grant_id,expires=grant
+    if (not worker_grants_enabled() or task.metadata_json.get("worker_grant")!={"id":grant_id,"expires_at":expires}
+            or datetime.now(timezone.utc).timestamp() >= expires):
+        raise TaskNotFound("Research task not found.")
+    if claim:
+        deadline=settings.AGENT_RUN_DEADLINE_SECONDS
+        if deadline is None or datetime.now(timezone.utc).timestamp()+deadline>expires:
+            raise TaskConflict("Worker grant has insufficient remaining lifetime.")
+
+
+def worker_status(*, db: Session, user_id: str, task_id: str,
+                  authenticated_epoch: int, worker_grant: tuple[str,int]) -> AgentRun:
+    _require_access(user_id)
+    _authorization_epoch(db,user_id,authenticated_epoch)
+    task=_load(db,user_id,task_id,lock=True)
+    _check_worker_grant(task,worker_grant)
+    db.commit()
+    return task
+
+
 def get_task(*, db: Session, user_id: str, task_id: str) -> AgentRun:
     _require_access(user_id)
     return _load(db,user_id,task_id)
@@ -269,11 +330,14 @@ def cancel_task(*, db: Session, user_id: str, task_id: str) -> AgentRun:
 
 
 def advance_task(*, db: Session, user_id: str, task_id: str, expected_status: str,
-                 authenticated_epoch: int | None = None) -> AgentRun:
+                 authenticated_epoch: int | None = None,
+                 worker_grant: tuple[str,int] | None = None) -> AgentRun:
     _require_access(user_id)
     # Consistent lock order: user before task, including idempotent creation.
     current_epoch=_authorization_epoch(db,user_id,authenticated_epoch)
     task=_load(db,user_id,task_id,lock=True)
+    if worker_grant is not None:
+        _check_worker_grant(task,worker_grant)
     if task.status in _TERMINAL:
         db.commit()
         return task
@@ -292,6 +356,8 @@ def advance_task(*, db: Session, user_id: str, task_id: str, expected_status: st
         db.rollback()
         raise TaskConflict("Invalid task state.")
     _require_execution_settings()
+    if worker_grant is not None:
+        _check_worker_grant(task,worker_grant,claim=True)
     if not _authorization_valid(task,current_epoch):
         _finish(task,"failed","authorization_expired_or_revoked")
         db.commit()
