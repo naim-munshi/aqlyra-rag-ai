@@ -82,7 +82,10 @@ def test_restart_reconciles_committed_child_without_replay(task_setup,db_session
     tasks.advance_task(db=db_session,user_id=owner,task_id=task_id,expected_status="queued")
     child=str(uuid4())
     task.status="running"
-    task.metadata_json={**task.metadata_json,"child_run_id":child}
+    task.metadata_json={**task.metadata_json,"child_run_id":child,
+        "research_stages":[{"id":"research","depends_on":[],"status":"claimed","child_run_id":child}],
+        "generation_ledger":{"ceiling_usd":str(harness.maximum_generation_reservation()),
+                             "reserved_usd":str(harness.maximum_generation_reservation())}}
     db_session.commit()
     def never(**kwargs):
         pytest.fail("ambiguous attempt must never be replayed")
@@ -472,7 +475,8 @@ def test_durable_conditional_replan(task_setup,db_session,monkeypatch,
             user_id=owner,question_redacted=kw["question"],
             status="completed" if recovery else first_status,
             cost_basis=cost_basis,guardrail_status="passed",
-            metadata_json={"generation_attempted":attempted}))
+            metadata_json={"generation_attempted":attempted,
+                           "evidence_shortage_without_generation":not attempted}))
         db_session.commit()
     monkeypatch.setattr(tasks,"run_research_agent",execute)
     tasks.advance_task(db=db_session,user_id=owner,task_id=task_id,expected_status="queued")
@@ -490,3 +494,28 @@ def test_durable_conditional_replan(task_setup,db_session,monkeypatch,
     assert tasks.drive_task(db=db_session,user_id=owner,task_id=task_id,
                            authenticated_epoch=epoch).status==result.status
     assert len(calls)==(2 if expect_recovery else 1)
+
+
+def test_cancellation_at_replan_prevents_second_child(task_setup,db_session,monkeypatch):
+    owner,_,_,_,doc=task_setup
+    reserve=harness.maximum_generation_reservation()
+    req=AgentTaskRequest(question="When does the desk open?",document_ids=[doc],
+                         idempotency_key=uuid4(),max_research_stages=2,
+                         generation_budget_usd=reserve*2)
+    task_id=tasks.create_task(db=db_session,user_id=owner,request=req).id
+    def execute(**kw):
+        db_session.add(AgentRun(id=kw["execution_run_id"],trace_id=str(uuid4()),
+            user_id=owner,question_redacted=kw["question"],status="refused",
+            cost_basis="no_generation",guardrail_status="passed",
+            metadata_json={"generation_attempted":False,"evidence_shortage_without_generation":True}))
+        db_session.commit()
+    monkeypatch.setattr(tasks,"run_research_agent",execute)
+    tasks.advance_task(db=db_session,user_id=owner,task_id=task_id,expected_status="queued")
+    assert tasks.advance_task(db=db_session,user_id=owner,task_id=task_id,
+                              expected_status="planned").status=="replanned"
+    result=tasks.cancel_task(db=db_session,user_id=owner,task_id=task_id)
+    assert result.status=="cancelled"
+    assert result.metadata_json["research_stages"][1]["status"]=="skipped"
+    monkeypatch.setattr(tasks,"run_research_agent",lambda **kw:pytest.fail("cancelled dispatch"))
+    assert tasks.advance_task(db=db_session,user_id=owner,task_id=task_id,
+                              expected_status="replanned").status=="cancelled"

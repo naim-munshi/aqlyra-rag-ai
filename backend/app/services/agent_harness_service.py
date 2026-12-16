@@ -683,6 +683,9 @@ def run_research_agent(
             "adaptive_research": adaptive,
             "expanded_evidence": expanded_evidence,
             "generation_attempted": bool(usage_meter.generation_count or (allowance is not None and (allowance.input_used or allowance.output_used))),
+            "evidence_shortage_without_generation": bool(answer.is_refusal and not answer.context_source_count
+                and not usage_meter.generation_count and allowance is not None
+                and not allowance.input_used and not allowance.output_used),
             "evidence_revision_outcome": recovery_reason,
             "retrieval_count": len(retrieval_summaries),
             "unique_chunks": len(combined_hits),

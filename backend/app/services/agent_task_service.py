@@ -134,7 +134,15 @@ def _child(db: Session, user_id: str, task: AgentRun) -> AgentRun | None:
 
 def _finish(task: AgentRun, status: str, outcome: str) -> None:
     task.status=status
+    stages=[dict(stage) for stage in task.metadata_json.get("research_stages",[])]
+    for stage in stages:
+        if stage.get("status") in {"ready","blocked"}:
+            stage["status"]="skipped"
+        elif stage.get("status")=="claimed":
+            stage["status"]="unresolved"
     task.metadata_json={**task.metadata_json,"outcome":outcome}
+    if stages:
+        task.metadata_json={**task.metadata_json,"research_stages":stages}
     task.completed_at=utc_now_naive()
 
 
@@ -164,6 +172,7 @@ def _reconcile(db: Session, user_id: str, task: AgentRun) -> bool:
             and child.cost_basis=="no_generation"
             and child.input_tokens==0 and child.output_tokens==0
             and child_meta.get("generation_attempted") is False
+            and child_meta.get("evidence_shortage_without_generation") is True
             and child.guardrail_status=="passed"):
         stages[1]["status"]="ready"
         task.status="replanned"
