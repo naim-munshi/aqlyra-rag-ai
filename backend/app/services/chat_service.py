@@ -1392,7 +1392,7 @@ def execute_chat_turn(
             select_public_reasoning_mode(
                 public_question, web_mode,
                 route_web_request(public_question, web_mode, provider=provider),
-                user_id=str(conversation.user_id),
+                user_id=str(getattr(conversation, "user_id", "")),
             )
             if routed_web_mode is None
             else routed_web_mode or None

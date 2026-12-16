@@ -159,3 +159,90 @@ def test_task_executes_existing_harness_with_real_trace_and_budget(task_setup,cl
     assert provider.generate.call_count==2
     reserve.assert_called_once()
     settle.assert_called_once()
+
+
+def test_automatic_knowledge_reasoning_real_chat_api(task_setup,client,db_session,monkeypatch):
+    from unittest.mock import Mock
+    from app.llms.types import LLMGeneration, LLMProviderInfo
+    from app.services import chat_service
+    from app.core.rate_limit import limit_chat_request
+    owner,headers,other,other_headers,doc=task_setup
+    monkeypatch.setattr(settings,"AGENT_AUTO_REASONING_ENABLED",True)
+    monkeypatch.setattr(settings,"AGENT_HARNESS_ALLOWED_USER_IDS",owner)
+    app.dependency_overrides[limit_chat_request]=lambda:None
+    upstream=Mock()
+    upstream.info=LLMProviderInfo("synthetic","synthetic",100)
+    upstream.generate.side_effect=[
+        LLMGeneration("The desk opens at 09:20 [S1].","synthetic","synthetic",
+                      input_tokens=100,output_tokens=20),
+        LLMGeneration("SUPPORTED","synthetic","synthetic",input_tokens=80,output_tokens=1),
+    ]
+    monkeypatch.setattr(harness,"create_configured_llm_provider",lambda:upstream)
+    monkeypatch.setattr(harness,"with_cloudflare_fallback",lambda p:p)
+    reserve=Mock(return_value=("synthetic-auto-budget","2026-12-16",3600))
+    settle=Mock()
+    monkeypatch.setattr(harness,"_reserve_daily_budget",reserve)
+    monkeypatch.setattr(harness,"_settle_daily_budget",settle)
+    monkeypatch.setattr(chat_service,"research_web",lambda *a,**k:pytest.fail("Private evidence must never reach public web"))
+    q="Analyze the fictional desk opening hours and verify the evidence."
+    created=client.post("/api/v1/conversations",headers=headers,json={"title":"Knowledge auto","mode":"knowledge"})
+    assert created.status_code==201,created.text
+    url=f"/api/v1/conversations/{created.json()['id']}/messages"
+    body={"content":q,"document_ids":[doc],"web_mode":"deep"}
+    response=client.post(url,headers=headers,json=body)
+    assert response.status_code==200,response.text
+    answer=response.json()["assistant_message"]
+    assert "09:20" in answer["content"] and not answer["is_refusal"]
+    assert answer["citations"] and all(c["document_id"]==doc for c in answer["citations"])
+    assert answer["input_tokens"]==180 and answer["output_tokens"]==21
+    runs=db_session.query(AgentRun).filter_by(user_id=owner).all()
+    assert len(runs)==1 and runs[0].status=="completed"
+    assert runs[0].metadata_json["adaptive_research"] is True
+    restored=client.get(url,headers=headers)
+    assert restored.status_code==200
+    assert restored.json()[-1]["id"]==answer["id"]
+    assert client.get(url,headers=other_headers).status_code==404
+    other_created=client.post("/api/v1/conversations",headers=other_headers,json={"title":"Other","mode":"knowledge"})
+    assert other_created.status_code==201
+    denied=client.post(f"/api/v1/conversations/{other_created.json()['id']}/messages",headers=other_headers,json=body)
+    assert denied.status_code==422,denied.text
+    reserve.assert_called_once()
+    settle.assert_called_once()
+    assert upstream.generate.call_count==2
+
+
+def test_automatic_converse_public_deep_json_and_sse(task_setup,client,monkeypatch):
+    from types import SimpleNamespace
+    from app.services import chat_service
+    from app.core.rate_limit import limit_chat_request
+    owner,headers,_,_,_=task_setup
+    monkeypatch.setattr(settings,"AGENT_AUTO_REASONING_ENABLED",True)
+    monkeypatch.setattr(settings,"AGENT_HARNESS_ALLOWED_USER_IDS",owner)
+    monkeypatch.setattr(settings,"WEB_RESEARCH_ENABLED",True)
+    monkeypatch.setattr(settings,"WEB_SEARCH_PROVIDER","tavily")
+    monkeypatch.setattr(settings,"TAVILY_API_KEY","synthetic-only")
+    app.dependency_overrides[limit_chat_request]=lambda:None
+    calls=[]
+    def research(question,**kwargs):
+        calls.append((question,kwargs["mode"],kwargs["iterative"],kwargs["max_sources"]))
+        return SimpleNamespace(answer="Synthetic verified finding [W1].",
+            sources=[SimpleNamespace(citation="[W1]",title="Fictional source",url="https://example.org/report")],
+            provider_name="synthetic",model_name="synthetic")
+    monkeypatch.setattr(chat_service,"research_web",research)
+    question="Compare current university tuition rates and evaluate the risks."
+    for streaming in (False,True):
+        created=client.post("/api/v1/conversations",headers=headers,json={"title":"Converse auto","mode":"normal"})
+        assert created.status_code==201
+        url=f"/api/v1/conversations/{created.json()['id']}/messages"
+        response=client.post(url+("/stream" if streaming else ""),headers=headers,
+                             json={"content":question,"web_mode":"auto"})
+        assert response.status_code==200,response.text
+        if streaming:
+            assert "event: tool_status" in response.text and '"mode":"deep"' in response.text.replace(" ","")
+            assert "event: complete" in response.text
+        else:
+            assert "https://example.org/report" in response.json()["assistant_message"]["content"]
+        history=client.get(url,headers=headers)
+        assert history.status_code==200
+        assert "https://example.org/report" in history.json()[-1]["content"]
+    assert calls==[(question,"deep",True,5),(question,"deep",True,5)]

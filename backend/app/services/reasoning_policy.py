@@ -62,9 +62,10 @@ def select_public_reasoning_mode(question: str, web_mode: str, selected: str | N
                                  *, user_id: str) -> str | None:
     # Routing never creates external disclosure. Explicit modes, direct
     # officeholder lookup and specialized fact-check remain authoritative.
+    if web_mode=="off" or blocks_public_disclosure(question):
+        return None
     if (not canary_auto_reasoning(user_id) or web_mode!="auto"
             or selected not in {"search","compare"} or len(question)>600
-            or blocks_public_disclosure(question)
             or is_public_officeholder_question(question)):
         return selected
     return "deep" if needs_iterative_reasoning(question) else selected

@@ -41,6 +41,8 @@ def test_simple_and_explicit_short_tasks_are_not_promoted(question,auto):
 def test_permissions_and_explicit_web_modes_never_expand(auto,monkeypatch):
     q="Compare the public reports and verify the findings."
     assert policy.select_public_reasoning_mode(q,"auto",None,user_id="owner") is None
+    assert policy.select_public_reasoning_mode(q,"off","search",user_id="owner") is None
+    assert policy.select_public_reasoning_mode("Compare my private document and verify risks.","auto","search",user_id="owner") is None
     assert policy.select_public_reasoning_mode(q,"on","compare",user_id="owner")=="compare"
     assert policy.select_public_reasoning_mode(q,"auto","fact_check",user_id="owner")=="fact_check"
     assert policy.select_public_reasoning_mode(q,"auto","search",user_id="other")=="search"
