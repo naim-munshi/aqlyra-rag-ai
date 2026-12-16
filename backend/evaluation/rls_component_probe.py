@@ -241,3 +241,59 @@ def measure_preparation_costs(owner, restricted, subjects, bind_tenant):
         "not_a_release_gate": True,
         "production_approved": False,
     }
+
+
+def probe_plan_lifecycle(restricted):
+    """Harmless scalar controls on a fresh disposable direct connection.
+
+    Confirm actual driver and SQL PREPARE lifecycle. Never prepare or
+    execute a security decision by a mutable session-local statement name.
+    """
+    from sqlalchemy import create_engine
+
+    if (os.environ.get("GITHUB_ACTIONS")!="true"
+            or restricted.url.host not in ("localhost","127.0.0.1","::1")
+            or not re.fullmatch(r"aqlyra_rls_pool_[0-9a-f]{32}",restricted.url.database or "")
+            or restricted.url.username!="aqlyra_api_login"
+            or restricted.dialect.driver!="psycopg"):
+        raise ValueError("Disposable restricted psycopg CI fixture only")
+    results={}
+    for boundary in ("rollback","commit"):
+        engine=create_engine(restricted.url,pool_size=1,max_overflow=0,
+                             hide_parameters=True,connect_args={"prepare_threshold":0})
+        try:
+            with engine.connect() as raw:
+                pid=raw.exec_driver_sql("SELECT pg_catalog.pg_backend_pid()").scalar_one()
+                # Explicit SQL PREPARE and driver-protocol preparation are
+                # distinct. Use only non-sensitive constants in both.
+                raw.exec_driver_sql("PREPARE aqlyra_scalar_lifecycle AS SELECT 87317")
+                assert raw.exec_driver_sql("EXECUTE aqlyra_scalar_lifecycle").scalar_one()==87317
+                assert raw.execute(text("SELECT 87319")).scalar_one()==87319
+                def counts():
+                    row=raw.exec_driver_sql(
+                        "SELECT count(*) FILTER (WHERE name='aqlyra_scalar_lifecycle'), "
+                        "count(*) FILTER (WHERE NOT from_sql AND statement='SELECT 87319') "
+                        "FROM pg_catalog.pg_prepared_statements"
+                    ).one()
+                    return {"explicit_sql":row[0],"driver_protocol":row[1]}
+                before=counts()
+                assert before=={"explicit_sql":1,"driver_protocol":1}
+                if boundary=="rollback":
+                    raw.rollback()
+                else:
+                    raw.commit()
+                assert raw.exec_driver_sql("SELECT pg_catalog.pg_backend_pid()").scalar_one()==pid
+                after=counts()
+                # Never use an explicit prepared name as an authorization
+                # boundary: the session itself can deallocate it.
+                if after["explicit_sql"]:
+                    raw.exec_driver_sql("DEALLOCATE aqlyra_scalar_lifecycle")
+                raw.rollback()
+                results[boundary]={"before":before,"after":after,"same_backend":True}
+        finally:
+            engine.dispose()
+    assert results["rollback"]["after"]["driver_protocol"]==0
+    assert results["commit"]["after"]["driver_protocol"]==1
+    return {"boundaries":results,"scalar_only":True,
+        "original_rollback_gate_unchanged":True,
+        "no_security_decision_cached":True,"production_approved":False}
