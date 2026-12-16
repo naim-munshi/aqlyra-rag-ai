@@ -427,3 +427,66 @@ def test_child_ceiling_enforced_before_daily_reservation(task_setup,db_session,m
     with pytest.raises(harness.AgentBudgetUnavailable,match="Task generation reservation"):
         harness.run_research_agent(db=db_session,user_id=owner,question="When does the desk open?",
             document_ids=(doc,),execution_budget_ceiling=harness.maximum_generation_reservation()-Decimal("0.00000001"))
+
+
+def test_two_stage_replan_requires_explicit_scope_and_budget(task_setup,db_session):
+    owner,_,_,_,doc=task_setup
+    reserve=harness.maximum_generation_reservation()
+    for kwargs in ({"max_research_stages":2},
+                   {"max_research_stages":2,"generation_budget_usd":reserve},
+                   {"max_research_stages":2,"generation_budget_usd":reserve*2,"top_k":6}):
+        req=AgentTaskRequest(question="When does the desk open?",document_ids=[doc],
+                             idempotency_key=uuid4(),**kwargs)
+        with pytest.raises(tasks.TaskConflict):
+            tasks.create_task(db=db_session,user_id=owner,request=req)
+        db_session.rollback()
+
+
+@pytest.mark.parametrize("first_status,cost_basis,attempted,expect_recovery",[
+    ("refused","no_generation",False,True),
+    ("refused","measured_generation_tokens",True,False),
+    ("refused","no_generation",True,False),
+    ("failed","no_generation",False,False),
+    ("completed","measured_generation_tokens",True,False),
+])
+def test_durable_conditional_replan(task_setup,db_session,monkeypatch,
+                                   first_status,cost_basis,attempted,expect_recovery):
+    from app.models.user import User
+    owner,_,_,_,doc=task_setup
+    epoch=db_session.get(User,owner).auth_epoch
+    reserve=harness.maximum_generation_reservation()
+    req=AgentTaskRequest(question="When does the desk open?",document_ids=[doc],
+                         idempotency_key=uuid4(),max_research_stages=2,
+                         generation_budget_usd=reserve*2)
+    task_id=tasks.create_task(db=db_session,user_id=owner,request=req).id
+    calls=[]
+    def execute(**kw):
+        calls.append(kw["execution_run_id"])
+        recovery=kw["expanded_evidence"]
+        assert kw["question"]==req.question and kw["document_ids"]==(doc,)
+        assert recovery==(len(calls)==2)
+        with Session(db_session.get_bind()) as separate:
+            saved=tasks.get_task(db=separate,user_id=owner,task_id=task_id)
+            assert tasks.task_response(saved).generation_reserved_usd==reserve*len(calls)
+        db_session.add(AgentRun(id=kw["execution_run_id"],trace_id=str(uuid4()),
+            user_id=owner,question_redacted=kw["question"],
+            status="completed" if recovery else first_status,
+            cost_basis=cost_basis,guardrail_status="passed",
+            metadata_json={"generation_attempted":attempted}))
+        db_session.commit()
+    monkeypatch.setattr(tasks,"run_research_agent",execute)
+    tasks.advance_task(db=db_session,user_id=owner,task_id=task_id,expected_status="queued")
+    first=tasks.advance_task(db=db_session,user_id=owner,task_id=task_id,expected_status="planned")
+    assert first.status==("replanned" if expect_recovery else first_status)
+    # An old first-stage request may not claim the recovery stage.
+    assert tasks.advance_task(db=db_session,user_id=owner,task_id=task_id,
+                              expected_status="planned").status==first.status
+    assert len(calls)==1
+    result=tasks.drive_task(db=db_session,user_id=owner,task_id=task_id,authenticated_epoch=epoch)
+    assert result.status==("completed" if expect_recovery else first_status)
+    assert len(calls)==(2 if expect_recovery else 1)
+    assert len(set(calls))==len(calls)
+    assert tasks.task_response(result).generation_reserved_usd==reserve*len(calls)
+    assert tasks.drive_task(db=db_session,user_id=owner,task_id=task_id,
+                           authenticated_epoch=epoch).status==result.status
+    assert len(calls)==(2 if expect_recovery else 1)

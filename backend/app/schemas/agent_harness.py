@@ -105,6 +105,7 @@ class AgentTaskRequest(AgentResearchRequest):
     # Optional explicit generation-only ceiling. Omission authorizes at most
     # the existing single bounded Harness reservation, not future stages.
     generation_budget_usd: Decimal | None = Field(default=None, ge=0, le=100, max_digits=11, decimal_places=8)
+    max_research_stages: Literal[1, 2] = 1
     # Freeze an explicit document scope; no implicit future documents.
     document_ids: list[str] = Field(min_length=1, max_length=50)
 
@@ -118,12 +119,12 @@ class AgentTaskRequest(AgentResearchRequest):
 
 class AgentTaskAdvanceRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
-    expected_status: Literal["queued", "planned", "running"]
+    expected_status: Literal["queued", "planned", "running", "replanned", "recovery_running"]
 
 
 class AgentTaskResponse(BaseModel):
     id: str
-    status: Literal["queued", "planned", "running", "completed", "refused", "failed", "cancelled"]
+    status: Literal["queued", "planned", "running", "replanned", "recovery_running", "completed", "refused", "failed", "cancelled"]
     question_redacted: str
     queries: list[str]
     document_scope_count: int
@@ -134,3 +135,4 @@ class AgentTaskResponse(BaseModel):
     execution_may_be_in_progress: bool
     generation_budget_usd: Decimal | None = None
     generation_reserved_usd: Decimal | None = None
+    research_stages: list[dict[str, Any]] = Field(default_factory=list)

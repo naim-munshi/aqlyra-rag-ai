@@ -28,6 +28,8 @@ from app.services.agent_harness_service import (
 _TASK_NAMESPACE = uuid.UUID("3d3f2208-82c0-42e5-9f2c-4f09d4d093fc")
 _KIND = "durable_research_v1"
 _TERMINAL = frozenset({"completed", "refused", "failed", "cancelled"})
+_RUNNING = frozenset({"running", "recovery_running"})
+_READY = frozenset({"queued", "planned", "replanned"})
 
 
 class TaskNotFound(LookupError):
@@ -142,6 +144,35 @@ def _reconcile(db: Session, user_id: str, task: AgentRun) -> bool:
     if child is None or child.status not in {"completed","refused","failed"}:
         return False
     # The child retains the actual answer, trace and budget accounting.
+    stages=task.metadata_json.get("research_stages")
+    if not stages:
+        _finish(task,child.status,"child_terminal")
+        return True
+    index=0 if task.status=="running" else 1
+    if index>=len(stages) or stages[index].get("child_run_id")!=child.id:
+        raise TaskConflict("Task stage claim does not match its child.")
+    if stages[index].get("status")!="claimed":
+        raise TaskConflict("Task stage is not claimed.")
+    stages=[dict(stage) for stage in stages]
+    stages[index]["status"]=child.status
+    task.metadata_json={**task.metadata_json,"research_stages":stages}
+    # Only a confirmed no-generation evidence shortage permits a distinct
+    # retrieval strategy. Never retry model refusal, failed/ambiguous calls,
+    # or an output whose provider usage is unknown.
+    child_meta=child.metadata_json or {}
+    if (index==0 and len(stages)==2 and child.status=="refused"
+            and child.cost_basis=="no_generation"
+            and child.input_tokens==0 and child.output_tokens==0
+            and child_meta.get("generation_attempted") is False
+            and child.guardrail_status=="passed"):
+        stages[1]["status"]="ready"
+        task.status="replanned"
+        task.metadata_json={**task.metadata_json,"research_stages":stages,
+                            "outcome":"no_generation_evidence_replan"}
+        return True
+    if index==0 and len(stages)==2:
+        stages[1]["status"]="skipped"
+        task.metadata_json={**task.metadata_json,"research_stages":stages}
     _finish(task,child.status,"child_terminal")
     return True
 
@@ -154,9 +185,10 @@ def task_response(task: AgentRun) -> AgentTaskResponse:
         document_scope_count=len(meta["request"]["document_ids"]),
         child_run_id=meta.get("child_run_id"),created_at=task.created_at,
         completed_at=task.completed_at,outcome=meta.get("outcome"),
-        execution_may_be_in_progress=task.status=="running",
+        execution_may_be_in_progress=task.status in _RUNNING,
         generation_budget_usd=ledger.get("ceiling_usd"),
-        generation_reserved_usd=ledger.get("reserved_usd"))
+        generation_reserved_usd=ledger.get("reserved_usd"),
+        research_stages=meta.get("research_stages") or [])
 
 
 def create_task(*, db: Session, user_id: str, request: AgentTaskRequest,
@@ -167,9 +199,11 @@ def create_task(*, db: Session, user_id: str, request: AgentTaskRequest,
     scope=request.model_dump(mode="json",exclude={"question","idempotency_key"})
     reserve=maximum_generation_reservation()
     cap=request.generation_budget_usd if request.generation_budget_usd is not None else reserve
-    # This controller still authorizes exactly one bounded child; never
-    # interpret a higher ceiling as permission for more stages.
-    if (cap < reserve or cap > Decimal(str(settings.AGENT_DAILY_BUDGET_USD))
+    # Recovery is explicit, costs a separate conservative reservation, and
+    # must have a genuinely wider approved retrieval depth.
+    if request.max_research_stages==2 and (request.generation_budget_usd is None or request.top_k<=6):
+        raise TaskConflict("Two stages require an explicit generation budget and top_k above six.")
+    if (cap < reserve*request.max_research_stages or cap > Decimal(str(settings.AGENT_DAILY_BUDGET_USD))
             or not cap.is_finite()):
         raise TaskConflict("Task generation budget cannot authorize the configured run.")
     epoch=_authorization_epoch(db,user_id,authenticated_epoch)
@@ -184,6 +218,9 @@ def create_task(*, db: Session, user_id: str, request: AgentTaskRequest,
         metadata_json={"kind":_KIND,"request":scope,"queries":[],
                        "authorization_epoch":epoch,
                        "generation_ledger":{"ceiling_usd":str(cap),"reserved_usd":"0"},
+                       "research_stages":[{"id":"research","depends_on":[],"status":"ready"}]
+                       + ([{"id":"evidence_recovery","depends_on":["research"],"status":"blocked"}]
+                          if request.max_research_stages==2 else []),
                        "execution_profile":_execution_profile()},
         created_at=utc_now_naive(),
     ).on_conflict_do_nothing(index_elements=[AgentRun.id]))
@@ -206,13 +243,15 @@ def cancel_task(*, db: Session, user_id: str, task_id: str) -> AgentRun:
     if task.status in _TERMINAL:
         db.commit()
         return task
-    if task.status=="running":
+    if task.status in _RUNNING:
         if _reconcile(db,user_id,task):
+            if task.status=="replanned":
+                _finish(task,"cancelled","cancelled_before_recovery")
             db.commit()
             return task
         db.rollback()
         raise TaskConflict("Execution may still be in progress; cancellation cannot be guaranteed.")
-    if task.status not in {"queued","planned"}:
+    if task.status not in _READY:
         db.rollback()
         raise TaskConflict("Invalid task state.")
     _finish(task,"cancelled","cancelled_before_execution")
@@ -234,13 +273,13 @@ def advance_task(*, db: Session, user_id: str, task_id: str, expected_status: st
         # permission to advance a second stage.
         db.commit()
         return task
-    if task.status=="running":
+    if task.status in _RUNNING:
         # A prior HTTP disconnect/crash can leave an ambiguous reservation or
         # provider attempt. Reconcile durable results only; never call again.
         _reconcile(db,user_id,task)
         db.commit()
         return task
-    if task.status not in {"queued","planned"}:
+    if task.status not in _READY:
         db.rollback()
         raise TaskConflict("Invalid task state.")
     _require_execution_settings()
@@ -263,7 +302,15 @@ def advance_task(*, db: Session, user_id: str, task_id: str, expected_status: st
     if list(queries)!=task.metadata_json["queries"]:
         db.rollback()
         raise TaskConflict("The research plan configuration changed; create a new task.")
-    child_id=str(uuid.uuid5(_TASK_NAMESPACE,task.id+":child"))
+    recovery=task.status=="replanned"
+    stages=[dict(stage) for stage in task.metadata_json.get("research_stages",[])]
+    index=1 if recovery else 0
+    if recovery and (len(stages)!=2 or scope.get("max_research_stages")!=2
+                     or stages[0].get("status")!="refused" or stages[1].get("status")!="ready"):
+        raise TaskConflict("Invalid recovery dependency.")
+    if stages and (index>=len(stages) or stages[index].get("status")!="ready"):
+        raise TaskConflict("Invalid research stage.")
+    child_id=str(uuid.uuid5(_TASK_NAMESPACE,task.id+(":recovery" if recovery else ":child")))
     # A permanent control-record debit precedes provider dispatch. No
     # automatic refund, including on failure/ambiguity or daily rollover.
     ledger=task.metadata_json.get("generation_ledger") or {}
@@ -272,15 +319,19 @@ def advance_task(*, db: Session, user_id: str, task_id: str, expected_status: st
         cap=Decimal(ledger["ceiling_usd"])
         used=Decimal(ledger["reserved_usd"])
         valid=(cap.is_finite() and used.is_finite() and 0 <= used <= cap
-               and used == 0 and reserve <= cap-used)
+               and used == reserve*index and reserve <= cap-used)
     except (KeyError, TypeError, ValueError, ArithmeticError):
         valid=False
     if not valid:
         _finish(task,"failed","task_generation_budget_unavailable")
         db.commit()
         return task
-    task.status="running"
+    task.status="recovery_running" if recovery else "running"
+    claimed_status=task.status
+    if stages:
+        stages[index].update(status="claimed",child_run_id=child_id)
     task.metadata_json={**task.metadata_json,"child_run_id":child_id,
+                        "research_stages":stages,
                         "generation_ledger":{"ceiling_usd":str(cap),"reserved_usd":str(used+reserve)},
                         "outcome":"execution_claimed"}
     # Commit the claim before dispatch. No row lock or control transaction is
@@ -290,19 +341,22 @@ def advance_task(*, db: Session, user_id: str, task_id: str, expected_status: st
         run_research_agent(db=db,user_id=user_id,question=question,
             document_ids=tuple(scope["document_ids"]),chunk_roles=tuple(scope["chunk_roles"]),
             top_k=scope["top_k"],max_context_tokens=scope["max_context_tokens"],
-            execution_run_id=child_id, execution_budget_ceiling=reserve)
+            execution_run_id=child_id, execution_budget_ceiling=reserve,
+            expanded_evidence=recovery)
     except Exception:
         db.rollback()
         # Child may already be durably committed (e.g. reload failure).
         task=_load(db,user_id,task_id,lock=True)
-        if not _reconcile(db,user_id,task):
-            _finish(task,"failed","execution_failed_no_automatic_retry")
+        if task.status==claimed_status and task.metadata_json.get("child_run_id")==child_id:
+            if not _reconcile(db,user_id,task):
+                _finish(task,"failed","execution_failed_no_automatic_retry")
         db.commit()
         return task
     task=_load(db,user_id,task_id,lock=True)
-    if not _reconcile(db,user_id,task):
-        db.rollback()
-        raise TaskConflict("Child result is not durable; automatic replay is prohibited.")
+    if task.status==claimed_status and task.metadata_json.get("child_run_id")==child_id:
+        if not _reconcile(db,user_id,task):
+            db.rollback()
+            raise TaskConflict("Child result is not durable; automatic replay is prohibited.")
     db.commit()
     return task
 
@@ -317,10 +371,15 @@ def drive_task(*, db: Session, user_id: str, task_id: str,
     """
     task=advance_task(db=db,user_id=user_id,task_id=task_id,
                       expected_status="queued",authenticated_epoch=authenticated_epoch)
+    # Distinct states prevent a stale first-stage request claiming recovery.
+    # At most two dispatches; no polling an ambiguous in-flight child.
     if task.status=="planned":
-        return advance_task(db=db,user_id=user_id,task_id=task_id,
-                            expected_status="planned",authenticated_epoch=authenticated_epoch)
-    if task.status=="running":
-        return advance_task(db=db,user_id=user_id,task_id=task_id,
-                            expected_status="running",authenticated_epoch=authenticated_epoch)
+        task=advance_task(db=db,user_id=user_id,task_id=task_id,
+                          expected_status="planned",authenticated_epoch=authenticated_epoch)
+    if task.status in _RUNNING:
+        task=advance_task(db=db,user_id=user_id,task_id=task_id,
+                          expected_status=task.status,authenticated_epoch=authenticated_epoch)
+    if task.status=="replanned":
+        task=advance_task(db=db,user_id=user_id,task_id=task_id,
+                          expected_status="replanned",authenticated_epoch=authenticated_epoch)
     return task

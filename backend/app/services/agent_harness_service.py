@@ -379,9 +379,12 @@ def run_research_agent(
     top_k: int = 8, max_context_tokens: int = 2_400,
     execution_run_id: str | None = None,
     execution_budget_ceiling: Decimal | None = None,
+    expanded_evidence: bool = False,
 ) -> AgentExecutionResult:
     if not settings.AGENT_HARNESS_ENABLED:
         raise AgentBudgetUnavailable("The research agent is not enabled.")
+    if expanded_evidence and (execution_run_id is None or execution_budget_ceiling is None):
+        raise AgentBudgetUnavailable("Expanded evidence requires a durable task claim.")
     safe_question = validate_agent_input(question)
     adaptive = settings.AGENT_ADAPTIVE_RESEARCH_ENABLED
     if adaptive and (
@@ -450,6 +453,7 @@ def run_research_agent(
         provider = with_cloudflare_fallback(create_configured_llm_provider())
         if isinstance(provider, (GroqLLMProvider, CloudflareFallback)):
             provider.check_available()
+        retrieval_limit = min(top_k, 12 if expanded_evidence else 6)
         query_hits: list[list[Any]] = []
         retrieval_summaries: list[dict[str, Any]] = []
         for offset, query_text in enumerate(queries):
@@ -460,7 +464,7 @@ def run_research_agent(
             hits = _retrieve_rag_hits(
                 db=db,
                 query=RetrievalQuery(
-                    user_id=user_id, text=query_text, top_k=min(top_k, 6),
+                    user_id=user_id, text=query_text, top_k=retrieval_limit,
                     document_ids=document_ids, chunk_roles=chunk_roles,
                 ),
             )
@@ -474,7 +478,7 @@ def run_research_agent(
             steps.append(_step(
                 run_id=run_id, index=len(steps), step_type="tool_call",
                 tool_name="knowledge.search_documents",
-                input_summary={"query": query_text, "top_k": min(top_k, 6), "document_scope_count": len(document_ids)},
+                input_summary={"query": query_text, "top_k": retrieval_limit, "document_scope_count": len(document_ids)},
                 output_summary={"hit_count": len(hits), "chunk_ids": [hit.chunk_id for hit in hits[:8]]},
                 latency_ms=latency,
             ))
@@ -483,6 +487,9 @@ def run_research_agent(
         combined_hits = order_research_evidence(
             query_hits, limit=min(24, max(top_k, top_k * 2)), use_rank_fusion=fusion_enabled,
         )
+
+        if expanded_evidence:
+            combined_hits = prioritize_rank_coverage(query_hits, limit=min(24, max(top_k, top_k * 2)))
 
         _check_deadline(expires_at, "synthesis")
         allowance = None
@@ -674,6 +681,8 @@ def run_research_agent(
             **(run.metadata_json or {}),
             "query_count": len(queries),
             "adaptive_research": adaptive,
+            "expanded_evidence": expanded_evidence,
+            "generation_attempted": bool(usage_meter.generation_count or (allowance is not None and (allowance.input_used or allowance.output_used))),
             "evidence_revision_outcome": recovery_reason,
             "retrieval_count": len(retrieval_summaries),
             "unique_chunks": len(combined_hits),
