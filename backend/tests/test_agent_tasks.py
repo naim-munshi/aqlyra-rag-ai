@@ -365,3 +365,65 @@ def test_drive_queued_task_runs_both_checkpoints_once(task_setup,db_session,monk
     second=tasks.drive_task(db=db_session,user_id=owner,task_id=task_id,authenticated_epoch=epoch)
     assert second.status=="completed"
     assert calls==[first.metadata_json["child_run_id"]]
+
+
+def test_task_generation_budget_rejects_insufficient_authorization(task_setup,db_session):
+    from decimal import Decimal
+    owner,_,_,_,doc=task_setup
+    reserve=harness.maximum_generation_reservation()
+    req=AgentTaskRequest(question="When does the desk open?",document_ids=[doc],
+                         idempotency_key=uuid4(),generation_budget_usd=reserve-Decimal("0.00000001"))
+    with pytest.raises(tasks.TaskConflict,match="generation budget"):
+        tasks.create_task(db=db_session,user_id=owner,request=req)
+    assert db_session.query(AgentRun).filter_by(user_id=owner).count()==0
+
+
+def test_task_generation_debit_survives_failure_and_retransmission(task_setup,db_session,monkeypatch):
+    from decimal import Decimal
+    owner,_,_,_,doc=task_setup
+    reserve=harness.maximum_generation_reservation()
+    req=AgentTaskRequest(question="When does the desk open?",document_ids=[doc],
+                         idempotency_key=uuid4(),generation_budget_usd=reserve)
+    task=tasks.create_task(db=db_session,user_id=owner,request=req)
+    task_id=task.id
+    assert tasks.task_response(task).generation_reserved_usd==Decimal("0")
+    tasks.advance_task(db=db_session,user_id=owner,task_id=task_id,expected_status="queued")
+    calls=[]
+    def execute(**kw):
+        calls.append(kw["execution_run_id"])
+        assert kw["execution_budget_ceiling"]==reserve
+        with Session(db_session.get_bind()) as separate:
+            saved=tasks.get_task(db=separate,user_id=owner,task_id=task_id)
+            assert saved.status=="running"
+            assert tasks.task_response(saved).generation_reserved_usd==reserve
+        raise RuntimeError("synthetic ambiguous transport failure")
+    monkeypatch.setattr(tasks,"run_research_agent",execute)
+    result=tasks.advance_task(db=db_session,user_id=owner,task_id=task_id,expected_status="planned")
+    assert result.status=="failed"
+    assert tasks.task_response(result).generation_reserved_usd==reserve
+    with Session(db_session.get_bind()) as separate:
+        again=tasks.advance_task(db=separate,user_id=owner,task_id=task_id,expected_status="planned")
+        assert tasks.task_response(again).generation_reserved_usd==reserve
+    assert len(calls)==1
+
+
+def test_missing_task_generation_ledger_fails_closed(task_setup,db_session,monkeypatch):
+    owner,_,_,_,doc=task_setup
+    task=tasks.create_task(db=db_session,user_id=owner,request=request_for(doc))
+    task_id=task.id
+    tasks.advance_task(db=db_session,user_id=owner,task_id=task_id,expected_status="queued")
+    task.metadata_json={k:v for k,v in task.metadata_json.items() if k!="generation_ledger"}
+    db_session.commit()
+    monkeypatch.setattr(tasks,"run_research_agent",lambda **kw:pytest.fail("missing ledger dispatch"))
+    result=tasks.advance_task(db=db_session,user_id=owner,task_id=task_id,expected_status="planned")
+    assert result.status=="failed"
+    assert result.metadata_json["outcome"]=="task_generation_budget_unavailable"
+
+
+def test_child_ceiling_enforced_before_daily_reservation(task_setup,db_session,monkeypatch):
+    from decimal import Decimal
+    owner,_,_,_,doc=task_setup
+    monkeypatch.setattr(harness,"_reserve_daily_budget",lambda *a:pytest.fail("daily reservation called"))
+    with pytest.raises(harness.AgentBudgetUnavailable,match="Task generation reservation"):
+        harness.run_research_agent(db=db_session,user_id=owner,question="When does the desk open?",
+            document_ids=(doc,),execution_budget_ceiling=harness.maximum_generation_reservation()-Decimal("0.00000001"))

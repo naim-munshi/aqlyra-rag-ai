@@ -296,6 +296,11 @@ def _maximum_reservation(input_rate: Decimal, output_rate: Decimal) -> Decimal:
     return reserve.quantize(Decimal("0.00000001"), rounding=ROUND_HALF_UP)
 
 
+def maximum_generation_reservation() -> Decimal:
+    """Configured generation allowance; excludes embeddings/unreported attempts."""
+    return _maximum_reservation(*_pricing())
+
+
 def _reserve_daily_budget(user_id: str, reserve: Decimal) -> tuple[str, str, int]:
     now = datetime.now(timezone.utc)
     usage_date = now.date().isoformat()
@@ -373,6 +378,7 @@ def run_research_agent(
     document_ids: tuple[str, ...] = (), chunk_roles: tuple[str, ...] = ("content", "summary"),
     top_k: int = 8, max_context_tokens: int = 2_400,
     execution_run_id: str | None = None,
+    execution_budget_ceiling: Decimal | None = None,
 ) -> AgentExecutionResult:
     if not settings.AGENT_HARNESS_ENABLED:
         raise AgentBudgetUnavailable("The research agent is not enabled.")
@@ -388,6 +394,10 @@ def run_research_agent(
         )
     input_rate, output_rate = _pricing()
     reserve = _maximum_reservation(input_rate, output_rate)
+    if execution_budget_ceiling is not None and (
+        not execution_budget_ceiling.is_finite() or execution_budget_ceiling < reserve
+    ):
+        raise AgentBudgetUnavailable("Task generation reservation exceeds its authorization.")
     if reserve > Decimal(str(settings.AGENT_DAILY_BUDGET_USD)):
         raise AgentBudgetUnavailable("Configured per-run maximum exceeds the daily budget.")
     duration = settings.AGENT_RUN_DEADLINE_SECONDS

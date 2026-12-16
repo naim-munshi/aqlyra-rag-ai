@@ -1,4 +1,5 @@
 from datetime import date, datetime
+from decimal import Decimal
 from typing import Any, Literal
 from uuid import UUID
 
@@ -101,6 +102,9 @@ class AgentTaskRequest(AgentResearchRequest):
     # Explicit, non-renewing lifetime for starting bounded stages; not a grant
     # to continue a provider call after cancellation or expiry.
     execution_window_seconds: int = Field(default=21600, ge=60, le=21600)
+    # Optional explicit generation-only ceiling. Omission authorizes at most
+    # the existing single bounded Harness reservation, not future stages.
+    generation_budget_usd: Decimal | None = Field(default=None, ge=0, le=100, max_digits=11, decimal_places=8)
     # Freeze an explicit document scope; no implicit future documents.
     document_ids: list[str] = Field(min_length=1, max_length=50)
 
@@ -128,3 +132,5 @@ class AgentTaskResponse(BaseModel):
     completed_at: datetime | None
     outcome: str | None
     execution_may_be_in_progress: bool
+    generation_budget_usd: Decimal | None = None
+    generation_reserved_usd: Decimal | None = None

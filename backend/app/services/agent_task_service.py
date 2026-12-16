@@ -21,7 +21,8 @@ from app.models.document import Document
 from app.models.user import User
 from app.schemas.agent_harness import AgentTaskRequest, AgentTaskResponse
 from app.services.agent_harness_service import (
-    AgentBudgetUnavailable, build_research_plan, run_research_agent, validate_agent_input,
+    AgentBudgetUnavailable, build_research_plan, maximum_generation_reservation,
+    run_research_agent, validate_agent_input,
 )
 
 _TASK_NAMESPACE = uuid.UUID("3d3f2208-82c0-42e5-9f2c-4f09d4d093fc")
@@ -147,12 +148,15 @@ def _reconcile(db: Session, user_id: str, task: AgentRun) -> bool:
 
 def task_response(task: AgentRun) -> AgentTaskResponse:
     meta=task.metadata_json
+    ledger=meta.get("generation_ledger") or {}
     return AgentTaskResponse(id=task.id,status=task.status,
         question_redacted=task.question_redacted,queries=list(meta.get("queries",[])),
         document_scope_count=len(meta["request"]["document_ids"]),
         child_run_id=meta.get("child_run_id"),created_at=task.created_at,
         completed_at=task.completed_at,outcome=meta.get("outcome"),
-        execution_may_be_in_progress=task.status=="running")
+        execution_may_be_in_progress=task.status=="running",
+        generation_budget_usd=ledger.get("ceiling_usd"),
+        generation_reserved_usd=ledger.get("reserved_usd"))
 
 
 def create_task(*, db: Session, user_id: str, request: AgentTaskRequest,
@@ -161,6 +165,13 @@ def create_task(*, db: Session, user_id: str, request: AgentTaskRequest,
     _require_execution_settings()
     question=validate_agent_input(request.question)
     scope=request.model_dump(mode="json",exclude={"question","idempotency_key"})
+    reserve=maximum_generation_reservation()
+    cap=request.generation_budget_usd if request.generation_budget_usd is not None else reserve
+    # This controller still authorizes exactly one bounded child; never
+    # interpret a higher ceiling as permission for more stages.
+    if (cap < reserve or cap > Decimal(str(settings.AGENT_DAILY_BUDGET_USD))
+            or not cap.is_finite()):
+        raise TaskConflict("Task generation budget cannot authorize the configured run.")
     epoch=_authorization_epoch(db,user_id,authenticated_epoch)
     _owned_scope(db,user_id,scope["document_ids"])
     task_id=str(uuid.uuid5(_TASK_NAMESPACE,user_id+":"+str(request.idempotency_key)))
@@ -172,6 +183,7 @@ def create_task(*, db: Session, user_id: str, request: AgentTaskRequest,
         cost_usd=Decimal("0"),cost_basis="task_control_only",
         metadata_json={"kind":_KIND,"request":scope,"queries":[],
                        "authorization_epoch":epoch,
+                       "generation_ledger":{"ceiling_usd":str(cap),"reserved_usd":"0"},
                        "execution_profile":_execution_profile()},
         created_at=utc_now_naive(),
     ).on_conflict_do_nothing(index_elements=[AgentRun.id]))
@@ -252,8 +264,24 @@ def advance_task(*, db: Session, user_id: str, task_id: str, expected_status: st
         db.rollback()
         raise TaskConflict("The research plan configuration changed; create a new task.")
     child_id=str(uuid.uuid5(_TASK_NAMESPACE,task.id+":child"))
+    # A permanent control-record debit precedes provider dispatch. No
+    # automatic refund, including on failure/ambiguity or daily rollover.
+    ledger=task.metadata_json.get("generation_ledger") or {}
+    reserve=maximum_generation_reservation()
+    try:
+        cap=Decimal(ledger["ceiling_usd"])
+        used=Decimal(ledger["reserved_usd"])
+        valid=(cap.is_finite() and used.is_finite() and 0 <= used <= cap
+               and used == 0 and reserve <= cap-used)
+    except (KeyError, TypeError, ValueError, ArithmeticError):
+        valid=False
+    if not valid:
+        _finish(task,"failed","task_generation_budget_unavailable")
+        db.commit()
+        return task
     task.status="running"
     task.metadata_json={**task.metadata_json,"child_run_id":child_id,
+                        "generation_ledger":{"ceiling_usd":str(cap),"reserved_usd":str(used+reserve)},
                         "outcome":"execution_claimed"}
     # Commit the claim before dispatch. No row lock or control transaction is
     # held across provider work. A racing request can only reconcile.
@@ -262,7 +290,7 @@ def advance_task(*, db: Session, user_id: str, task_id: str, expected_status: st
         run_research_agent(db=db,user_id=user_id,question=question,
             document_ids=tuple(scope["document_ids"]),chunk_roles=tuple(scope["chunk_roles"]),
             top_k=scope["top_k"],max_context_tokens=scope["max_context_tokens"],
-            execution_run_id=child_id)
+            execution_run_id=child_id, execution_budget_ceiling=reserve)
     except Exception:
         db.rollback()
         # Child may already be durably committed (e.g. reload failure).
