@@ -519,3 +519,55 @@ def test_cancellation_at_replan_prevents_second_child(task_setup,db_session,monk
     monkeypatch.setattr(tasks,"run_research_agent",lambda **kw:pytest.fail("cancelled dispatch"))
     assert tasks.advance_task(db=db_session,user_id=owner,task_id=task_id,
                               expected_status="replanned").status=="cancelled"
+
+
+def test_owner_worker_runs_real_harness_conditional_recovery(task_setup,client,db_session,monkeypatch):
+    from unittest.mock import Mock
+    from app.llms.types import LLMGeneration, LLMProviderInfo
+    from app.services.agent_task_worker import run_task
+    owner,headers,_,other_headers,doc=task_setup
+    provider=Mock()
+    provider.info=LLMProviderInfo("synthetic","synthetic",100)
+    provider.generate.side_effect=[
+        LLMGeneration("The desk opens at 09:20 [S1].","synthetic","synthetic",
+                      input_tokens=100,output_tokens=20),
+        LLMGeneration("SUPPORTED","synthetic","synthetic",input_tokens=80,output_tokens=1),
+    ]
+    monkeypatch.setattr(harness,"create_configured_llm_provider",lambda:provider)
+    monkeypatch.setattr(harness,"with_cloudflare_fallback",lambda p:p)
+    reserve=Mock(return_value=("synthetic-worker-budget","2026-12-16",3600))
+    settle=Mock()
+    monkeypatch.setattr(harness,"_reserve_daily_budget",reserve)
+    monkeypatch.setattr(harness,"_settle_daily_budget",settle)
+    actual_retrieval=harness._retrieve_rag_hits
+    depths=[]
+    def retrieval(**kw):
+        depths.append(kw["query"].top_k)
+        return [] if kw["query"].top_k<=6 else actual_retrieval(**kw)
+    monkeypatch.setattr(harness,"_retrieve_rag_hits",retrieval)
+    reservation=harness.maximum_generation_reservation()
+    body=AgentTaskRequest(question="When does the desk open?",document_ids=[doc],
+        idempotency_key=uuid4(),max_research_stages=2,generation_budget_usd=reservation*2).model_dump(mode="json")
+    created=client.post("/api/v1/agent-harness/tasks",headers=headers,json=body)
+    assert created.status_code==201,created.text
+    task_id=created.json()["id"]
+    url=f"/api/v1/agent-harness/tasks/{task_id}"
+    assert client.get(url,headers=other_headers).status_code==404
+    transitions=[]
+    def transport(status,timeout):
+        response=(client.get(url,headers=headers) if status is None else
+                  client.post(url+"/advance",headers=headers,json={"expected_status":status}))
+        assert response.status_code==200,response.text
+        result=response.json()
+        transitions.append(result["status"])
+        return result
+    assert run_task(task_id,transport,window_seconds=600)=="completed"
+    assert transitions==["queued","planned","replanned","completed"]
+    final=client.get(url,headers=headers).json()
+    assert [s["status"] for s in final["research_stages"]]==["refused","completed"]
+    assert depths and depths[0]==6 and depths[-1]==8
+    assert provider.generate.call_count==2 and reserve.call_count==2
+    assert settle.call_count==2
+    assert final["research_stages"][0]["child_run_id"]!=final["research_stages"][1]["child_run_id"]
+    assert run_task(task_id,transport,window_seconds=600)=="completed"
+    assert provider.generate.call_count==2
