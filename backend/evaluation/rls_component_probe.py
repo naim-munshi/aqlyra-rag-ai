@@ -230,14 +230,17 @@ def probe_plan_lifecycle(restricted):
         "no_security_decision_cached":True,"production_approved":False}
 
 
-def measure_server_plan_costs(owner, restricted, *, full_hook_probe=None):
-    """Catalog-only diagnostic of server-side PL/pgSQL plan reuse.
 
-    The standalone catalog measurement is never authorization evidence.
-    An optional disposable integration callback exercises the same protected
-    function through the real hook; production code remains untouched.
+def measure_exchange_budget(owner, restricted, subjects, bind_tenant):
+    """Local cost attribution, not a replacement release benchmark.
+
+    Owner-only scalar exchanges are counterfactual controls, not weakened
+    authorization. Restricted tenant data is read only through the real
+    signed Session hook. Match raw count execution on both sides to identify
+    residual policy/query costs separately from setup and ORM overhead.
     """
     from sqlalchemy import create_engine
+    from sqlalchemy.orm import Session
 
     if (os.environ.get("GITHUB_ACTIONS")!="true"
             or owner.url.host not in ("localhost","127.0.0.1","::1")
@@ -247,95 +250,92 @@ def measure_server_plan_costs(owner, restricted, *, full_hook_probe=None):
             or not re.fullmatch(r"aqlyra_rls_pool_[0-9a-f]{32}",owner.url.database or "")
             or owner.url.username!="postgres"
             or restricted.url.username!="aqlyra_api_login"
-            or restricted.dialect.driver!="psycopg"):
-        raise ValueError("Disposable local CI catalog diagnostic only")
+            or owner.dialect.driver!="psycopg"
+            or restricted.dialect.driver!="psycopg"
+            or len(subjects)!=2 or subjects[0]==subjects[1]):
+        raise ValueError("Disposable local signed CI cost diagnostic only")
 
-    direct=_guard_controls()["guard_all_predicates"]
-    wrapped=text("SELECT aqlyra_cost_probe.catalog_checks()")
-    # Exact boolean predicates, not an independently maintained copy.
-    body=str(direct)
-    engine=None
-    created=False
+    options=dict(pool_size=1,max_overflow=0,pool_timeout=5,hide_parameters=True)
+    owner_pool=create_engine(owner.url,**options)
+    tenant_pool=create_engine(restricted.url,**options)
+    scalar=text("SELECT 1")
+    names=("owner_count","owner_plus_one","owner_plus_two",
+           "signed_raw_count","signed_session_count",
+           "restricted_scalar_one","restricted_scalar_two","restricted_scalar_three")
+    stages=("acquisition_setup","statement","cleanup","total")
+    batches=[]
     try:
-        with owner.begin() as operator:
-            operator.exec_driver_sql("CREATE SCHEMA aqlyra_cost_probe")
-            operator.exec_driver_sql("REVOKE ALL ON SCHEMA aqlyra_cost_probe FROM PUBLIC")
-            operator.exec_driver_sql(
-                "CREATE FUNCTION aqlyra_cost_probe.catalog_checks() RETURNS boolean "
-                "LANGUAGE plpgsql VOLATILE SECURITY INVOKER "
-                "SET search_path=pg_catalog,pg_temp AS $probe$ "
-                "BEGIN RETURN ("+body+"); END; $probe$"
-            )
-            operator.exec_driver_sql(
-                "REVOKE ALL ON FUNCTION aqlyra_cost_probe.catalog_checks() FROM PUBLIC"
-            )
-            operator.exec_driver_sql("GRANT USAGE ON SCHEMA aqlyra_cost_probe TO aqlyra_api_login")
-            operator.exec_driver_sql(
-                "GRANT EXECUTE ON FUNCTION aqlyra_cost_probe.catalog_checks() TO aqlyra_api_login"
-            )
-        created=True
-        # Disable driver preparation equally in both arms. Only the
-        # PostgreSQL function's internal cached plan is under evaluation.
-        engine=create_engine(restricted.url,pool_size=1,max_overflow=0,
-                             hide_parameters=True,connect_args={"prepare_threshold":None})
-        with engine.connect() as raw:
-            assert raw.execute(text(
-                "SELECT NOT p.prosecdef AND p.provolatile='v' "
-                "AND NOT pg_catalog.has_schema_privilege(session_user,n.oid,'CREATE') "
-                "FROM pg_catalog.pg_proc p JOIN pg_catalog.pg_namespace n ON n.oid=p.pronamespace "
-                "WHERE n.nspname='aqlyra_cost_probe' AND p.proname='catalog_checks'"
-            )).scalar_one() is True
-            assert raw.execute(direct).scalar_one() is True
-            assert raw.execute(wrapped).scalar_one() is True
-        batches=[]
         for batch in range(3):
-            transaction={name:[] for name in ("direct","server_function")}
-            statement={name:[] for name in transaction}
+            samples={name:{stage:[] for stage in stages} for name in names}
             for i in range(35):
-                arms=[("direct",direct),("server_function",wrapped)]
+                subject=subjects[i%2]
+                shift=(i+batch)%len(names)
+                order=names[shift:]+names[:shift]
                 if (i+batch)%2:
-                    arms.reverse()
-                for name,sql in arms:
-                    start=perf_counter_ns()
-                    with engine.connect() as raw:
-                        query_start=perf_counter_ns()
-                        assert raw.execute(sql).scalar_one() is True
-                        query_elapsed=perf_counter_ns()-query_start
+                    order=order[::-1]
+                for name in order:
+                    started=perf_counter_ns()
+                    if name.startswith("owner_"):
+                        extra={"owner_count":0,"owner_plus_one":1,"owner_plus_two":2}[name]
+                        with owner_pool.connect() as raw:
+                            for _ in range(extra):
+                                assert raw.execute(scalar).scalar_one()==1
+                            ready=perf_counter_ns()
+                            assert raw.execute(COUNT_QUERY,{"subject":subject}).scalar_one()==500
+                            finished=perf_counter_ns()
+                    elif name.startswith("restricted_scalar_"):
+                        extra={"restricted_scalar_one":0,"restricted_scalar_two":1,
+                               "restricted_scalar_three":2}[name]
+                        with tenant_pool.connect() as raw:
+                            # Scalar-only; never issue a protected query on
+                            # this unbound connection, never switch role.
+                            for _ in range(extra):
+                                assert raw.execute(scalar).scalar_one()==1
+                            ready=perf_counter_ns()
+                            assert raw.execute(scalar).scalar_one()==1
+                            finished=perf_counter_ns()
+                    else:
+                        with Session(tenant_pool) as session:
+                            bind_tenant(session,subject)
+                            raw=session.connection()
+                            ready=perf_counter_ns()
+                            executor=raw if name=="signed_raw_count" else session
+                            assert executor.execute(COUNT_QUERY,{"subject":subject}).scalar_one()==500
+                            finished=perf_counter_ns()
+                    closed=perf_counter_ns()
                     if i>=5:
-                        transaction[name].append(perf_counter_ns()-start)
-                        statement[name].append(query_elapsed)
-            batches.append({
-                "statement_ns":{name:_summary(values) for name,values in statement.items()},
-                "transaction_ns":{name:_summary(values) for name,values in transaction.items()},
-            })
-        integration=None
-        if full_hook_probe is not None:
-            # Replace only the boolean expression. Keep the exact signing
-            # coordinates, materialization and outer guarded role switch.
-            # The function itself never changes role or accesses tenant data.
-            _, sep, tail=GUARD_CTE.partition(" AS safe, ")
-            original=str(V1_GUARD_SQL)
-            if not sep or not original.startswith(GUARD_CTE):
-                raise ValueError("Canonical guard shape changed")
-            candidate=text(
-                "WITH checked AS MATERIALIZED (SELECT "
-                "aqlyra_cost_probe.catalog_checks() AS safe, "
-                +tail+original[len(GUARD_CTE):]
-            )
-            integration=full_hook_probe(candidate)
-        return {"integration":integration,"batches":batches,"samples_per_arm_per_batch":30,
-            "warmups_per_arm":5,"same_canonical_boolean_predicates":True,
-            "driver_preparation_disabled_both_arms":True,
-            "server_function_invoker_volatile":True,
-            "caller_cannot_modify_probe_schema":True,
-            "catalog_only_no_protected_reads":True,
-            "catalog_only_authorization_decision_not_cached_or_used":True,
-            "canonical_release_gate_unchanged":True,
-            "not_a_release_gate":True,"production_approved":False}
+                        for stage,value in (
+                            ("acquisition_setup",ready-started),
+                            ("statement",finished-ready),
+                            ("cleanup",closed-finished),
+                            ("total",closed-started),
+                        ):
+                            samples[name][stage].append(value)
+            result={name:{stage:_summary(values) for stage,values in phases.items()}
+                    for name,phases in samples.items()}
+            baseline=result["owner_count"]["total"]["p95_ns"]
+            allowed=6*baseline//5
+            paired={}
+            for name in ("owner_plus_one","owner_plus_two","signed_raw_count","signed_session_count"):
+                actual=result[name]["total"]["p95_ns"]
+                delta=sorted(a-b for a,b in zip(samples[name]["total"],samples["owner_count"]["total"]))
+                paired[name]={"p95_overhead_pct":round(100*(actual/baseline-1),2),
+                    "extra_p95_ns":actual-baseline,
+                    "paired_delta_p50_ns":delta[14],"paired_delta_p95_ns":delta[28],
+                    "within_diagnostic_budget":5*actual<=6*baseline}
+            raw_delta=sorted(a-b for a,b in zip(samples["signed_raw_count"]["statement"],
+                                               samples["owner_count"]["statement"]))
+            result["comparison"]={"baseline_p95_ns":baseline,
+                "allowed_full_p95_ns":allowed,"allowed_extra_ns":allowed-baseline,
+                "full_transaction_controls":paired,
+                "matched_raw_statement_delta_ns":{"p50":raw_delta[14],"p95":raw_delta[28]}}
+            batches.append(result)
     finally:
-        if engine is not None:
-            engine.dispose()
-        if created:
-            with owner.begin() as operator:
-                operator.exec_driver_sql("DROP FUNCTION aqlyra_cost_probe.catalog_checks()")
-                operator.exec_driver_sql("DROP SCHEMA aqlyra_cost_probe")
+        tenant_pool.dispose()
+        owner_pool.dispose()
+    return {"batches":batches,"samples_per_arm_per_batch":30,"warmups_per_arm":5,
+        "matched_direct_pools":True,"original_query_and_rollback_unchanged":True,
+        "owner_noops_not_authentication":True,"restricted_unbound_scalar_only":True,
+        "all_restricted_count_queries_real_signed_hook":True,
+        "not_a_theoretical_latency_lower_bound":True,
+        "not_a_release_gate":True,"production_approved":False}

@@ -1475,86 +1475,16 @@ def test_signed_runtime_real_login_pool_reuse_and_concurrency(monkeypatch):
         from evaluation.rls_component_probe import probe_plan_lifecycle
         print("RLS_PLAN_LIFECYCLE_EVIDENCE "+json.dumps(
             probe_plan_lifecycle(tenant_engine),sort_keys=True),flush=True)
-        from evaluation.rls_component_probe import measure_server_plan_costs
-        def server_guard_integration(candidate):
-            # Test-only scoped replacement of the canonical SQL expression.
-            # The original signing, installer and RLS policies are unchanged.
-            # No tenant query is sent when the hook rejects the login.
-            with monkeypatch.context() as probe_patch:
-                probe_patch.setattr(connection_module,"V1_GUARD_SQL",candidate)
-                # Pin the other pool slot so FIFO checkout order cannot
-                # accidentally turn the same-backend replay into cross-backend.
-                with tenant_engine.connect():
-                    pid,prior_token=inspect(one,rollback=True)
-                    next_pid,_=inspect(two,rollback=True)
-                    assert pid==next_pid
-                    with Session(tenant_engine) as session:
-                        bind_authenticated_tenant(session,two)
-                        assert session.execute(text("SELECT pg_backend_pid()")).scalar_one()==pid
-                        session.execute(text("SELECT set_config('aqlyra.tenant_assertion',:token,true)"),
-                                        {"token":prior_token})
-                        assert session.execute(text("SELECT id FROM public.users")).scalars().all()==[]
-                        session.rollback()
-                    inspect(one,rollback=True)
-                barrier=Barrier(2)
-                with ThreadPoolExecutor(max_workers=2) as executor:
-                    first=executor.submit(inspect,one,barrier,True)
-                    second=executor.submit(inspect,two,barrier,True)
-                    assert first.result(timeout=20)[0]!=second.result(timeout=20)[0]
-                with tenant_engine.connect() as raw:
-                    healthy=raw.execute(candidate).one()
-                    assert healthy[0] is True
-                    healthy_pid=healthy[2]
-                    raw.rollback()
-                    with owner_engine.begin() as operator:
-                        operator.exec_driver_sql(
-                            "GRANT pg_read_all_data TO aqlyra_tenant_runtime WITH INHERIT FALSE, SET FALSE"
-                        )
-                    try:
-                        denied=raw.execute(candidate).one()
-                        assert denied[0] is False and denied[2]==healthy_pid and denied[4] is None
-                        raw.rollback()
-                        with pytest.raises(RuntimeError,match="isolated API login"):
-                            inspect(one,rollback=True)
-                    finally:
-                        raw.rollback()
-                        with owner_engine.begin() as operator:
-                            operator.exec_driver_sql("REVOKE pg_read_all_data FROM aqlyra_tenant_runtime")
-                    assert raw.execute(candidate).one()[0] is True
-                    raw.rollback()
-                inspect(two,rollback=True)
-            batches=[]
-            for batch in range(3):
-                arms=("canonical","server_function") if batch%2==0 else ("server_function","canonical")
-                result={}
-                for arm in arms:
-                    with monkeypatch.context() as probe_patch:
-                        if arm=="server_function":
-                            probe_patch.setattr(connection_module,"V1_GUARD_SQL",candidate)
-                        result[arm]=measure_count_latency(
-                            owner_engine,tenant_engine,(one,two),bind_authenticated_tenant
-                        )
-                batches.append(result)
-            return {"batches":batches,"real_signed_hook":True,
-                "same_backend_rollback_replay_denied":True,
-                "concurrent_tenant_isolation":True,"committed_drift_denied":True,
-                "post_revocation_recovery":True,"original_gate_unchanged":True,
-                "not_a_release_gate":True,"production_approved":False}
-
-        print("RLS_SERVER_PLAN_COST_EVIDENCE "+json.dumps(
-            measure_server_plan_costs(owner_engine,tenant_engine,
-                                      full_hook_probe=server_guard_integration),
+        # Prior integrated server-plan candidate failed on both majors.
+        # Its exact-head results remain archived; do not repeat its benchmark.
+        from evaluation.rls_component_probe import measure_exchange_budget
+        print("RLS_EXCHANGE_BUDGET_EVIDENCE "+json.dumps(
+            measure_exchange_budget(owner_engine,tenant_engine,(one,two),
+                                    bind_authenticated_tenant),
             sort_keys=True),flush=True)
         report["signed_policy_expression"] = "statement_initplan_chunk_unit_embedding_semijoins_validated_unit_fk"
-        # Bounded falsification experiment: preserve original gate and frozen
-        # runtime. Try pipelining the second v1 exchange with the read-only
-        # count, and compare against sequential transport and owner baseline.
-        from evaluation.rls_pipeline_probe import measure_pipeline_probe
-        pipeline_report = measure_pipeline_probe(
-            owner_engine, tenant_engine, (one,two), bind_authenticated_tenant,
-            connection_module._install_scoped_tenant_role,
-        )
-        print("RLS_PIPELINE_PROBE_EVIDENCE "+json.dumps(pipeline_report,sort_keys=True),flush=True)
+        # Historical v1 pipeline experiment failed; archived at ae6b461.
+        # The original signed workload and security regressions remain active.
         # Report a bounded EXPLAIN ANALYZE diagnostic, outside timed samples.
         # No query text, private rows or full plan is logged.
         with Session(tenant_engine) as session:
