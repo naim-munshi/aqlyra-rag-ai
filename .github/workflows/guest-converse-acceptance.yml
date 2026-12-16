@@ -32,7 +32,7 @@ jobs:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
         with:
           persist-credentials: false
-          ref: 39ffc4d1566a9cd72e25e51a0ed19356e44e5ea2 # immutable #289 acceptance candidate
+          ref: ${{ github.event_name == 'pull_request' && github.sha || '39ffc4d1566a9cd72e25e51a0ed19356e44e5ea2' }} # PR dry-run tests proposed merge; manual acceptance stays pinned
       - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1
         with:
           python-version: '3.13'
@@ -97,3 +97,35 @@ jobs:
           assert all(isinstance(v.get("answer"), str) and v["answer"].strip() and "provider_error_type" not in v for r in rows for v in r["responses"].values()), "Provider response missing or failed; inspect blinded artifact"
           print("16 nonempty provider responses collected; human quality review still required")
           PY
+
+  dependency-retrospective:
+    # One-time exact-merge audit for #303; no provider or deployment access.
+    if: github.event_name == 'pull_request' && github.event.pull_request.number == 289
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+          ref: 82c9e786da0b06c417ccaeccaeba6ca87fcdac41
+      - name: Exact historical tracked-tree dependency references
+        run: |
+          set -Eeuo pipefail
+          rc=0
+          git grep -niI -E 'langchain|langgraph|langsmith|orjson' > "$RUNNER_TEMP/dependency-references.txt" || rc=$?
+          test "$rc" -le 1
+          cat "$RUNNER_TEMP/dependency-references.txt"
+          # Only the known guard files and documentation may mention removed packages.
+          if grep -vE '^(docs/|[^:]*[.](md|rst):|(backend/Dockerfile([.]voice)?|[.]github/workflows/backend-tests[.]yml):[0-9]+:.*Unpatched orjson must not be installed)' "$RUNNER_TEMP/dependency-references.txt"; then
+            echo 'Unexpected tracked reference to a removed dependency' >&2
+            exit 1
+          fi
+      - name: Build historical Core image and import real application without network
+        run: |
+          set -Eeuo pipefail
+          docker build -t aqlyra-dependency-audit:303 backend
+          docker run --rm --network none --entrypoint python \
+            -e SECRET_KEY=synthetic-test-only-not-production \
+            -e DATABASE_URL=postgresql+psycopg://offline:offline@127.0.0.1:1/offline \
+            -e EMBEDDING_PROVIDER=deterministic -e LLM_PROVIDER=deterministic \
+            aqlyra-dependency-audit:303 -c 'import app.main; print("PASS: app.main import in built historical image")'

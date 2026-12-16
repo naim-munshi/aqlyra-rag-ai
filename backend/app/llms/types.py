@@ -47,6 +47,8 @@ class LLMGeneration:
     input_tokens: int | None = None
     output_tokens: int | None = None
     total_tokens: int | None = None
+    # None means the provider did not report completion metadata.
+    is_complete: bool | None = None
 
 
 LLMStreamEventType = Literal[

@@ -215,6 +215,7 @@ class Settings(BaseSettings):
     AGENT_STRICT_GENERATION_BUDGET_ENABLED: bool = False
     AGENT_ADAPTIVE_RESEARCH_ENABLED: bool = False
     AGENT_DURABLE_TASKS_ENABLED: bool = False
+    AGENT_AUTO_REASONING_ENABLED: bool = False
     AGENT_MULTI_QUERY_FUSION_ENABLED: bool = False
     # Empty by default: only explicitly approved canary users may run or inspect Agent Harness traces.
     AGENT_HARNESS_ALLOWED_USER_IDS: str = ""
