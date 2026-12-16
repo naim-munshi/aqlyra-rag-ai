@@ -299,3 +299,69 @@ def test_automatic_converse_public_deep_json_and_sse(task_setup,client,monkeypat
         assert history.status_code==200
         assert "https://example.org/report" in history.json()[-1]["content"]
     assert calls==[(question,"deep",True,5),(question,"deep",True,5)]
+
+
+def test_authenticated_drive_resumes_after_simulated_three_hours(task_setup,client,db_session,monkeypatch):
+    from datetime import timedelta
+    from unittest.mock import Mock
+    from app.core.datetime_utils import utc_now_naive
+    from app.llms.types import LLMGeneration, LLMProviderInfo
+    owner,headers,_,other_headers,doc=task_setup
+    provider=Mock()
+    provider.info=LLMProviderInfo("synthetic","synthetic",100)
+    provider.generate.side_effect=[
+        LLMGeneration("The desk opens at 09:20 [S1].","synthetic","synthetic",
+                      input_tokens=100,output_tokens=20),
+        LLMGeneration("SUPPORTED","synthetic","synthetic",input_tokens=80,output_tokens=1),
+    ]
+    monkeypatch.setattr(harness,"create_configured_llm_provider",lambda:provider)
+    monkeypatch.setattr(harness,"with_cloudflare_fallback",lambda p:p)
+    reserve=Mock(return_value=("synthetic-drive-budget","2026-12-16",3600))
+    settle=Mock()
+    monkeypatch.setattr(harness,"_reserve_daily_budget",reserve)
+    monkeypatch.setattr(harness,"_settle_daily_budget",settle)
+    body=request_for(doc).model_dump(mode="json")
+    created=client.post("/api/v1/agent-harness/tasks",headers=headers,json=body)
+    assert created.status_code==201,created.text
+    task_id=created.json()["id"]
+    url=f"/api/v1/agent-harness/tasks/{task_id}"
+    assert client.post(url+"/advance",headers=headers,json={"expected_status":"queued"}).json()["status"]=="planned"
+    # Age only the persisted control record, not the clock used by JWT, Redis
+    # or billing. This is a simulated delay, not a three-hour soak test.
+    with Session(db_session.get_bind()) as separate:
+        task=separate.get(AgentRun,task_id)
+        task.created_at=utc_now_naive()-timedelta(hours=3)
+        separate.commit()
+    assert client.post(url+"/run",headers=other_headers).status_code==404
+    result=client.post(url+"/run",headers=headers)
+    assert result.status_code==200,result.text
+    assert result.json()["status"]=="completed",result.text
+    child_id=result.json()["child_run_id"]
+    assert client.post(url+"/run",headers=headers).json()["child_run_id"]==child_id
+    trace=client.get(f"/api/v1/agent-harness/runs/{child_id}",headers=headers)
+    assert trace.status_code==200,trace.text
+    assert "09:20" in trace.json()["answer_redacted"]
+    assert trace.json()["input_tokens"]==180 and trace.json()["output_tokens"]==21
+    assert provider.generate.call_count==2
+    reserve.assert_called_once()
+    settle.assert_called_once()
+
+
+def test_drive_queued_task_runs_both_checkpoints_once(task_setup,db_session,monkeypatch):
+    owner,_,_,_,doc=task_setup
+    from app.models.user import User
+    epoch=db_session.get(User,owner).auth_epoch
+    task_id=tasks.create_task(db=db_session,user_id=owner,request=request_for(doc),
+                              authenticated_epoch=epoch).id
+    calls=[]
+    def execute(**kw):
+        calls.append(kw["execution_run_id"])
+        db_session.add(AgentRun(id=kw["execution_run_id"],trace_id=str(uuid4()),
+            user_id=owner,question_redacted=kw["question"],status="completed"))
+        db_session.commit()
+    monkeypatch.setattr(tasks,"run_research_agent",execute)
+    first=tasks.drive_task(db=db_session,user_id=owner,task_id=task_id,authenticated_epoch=epoch)
+    assert first.status=="completed"
+    second=tasks.drive_task(db=db_session,user_id=owner,task_id=task_id,authenticated_epoch=epoch)
+    assert second.status=="completed"
+    assert calls==[first.metadata_json["child_run_id"]]

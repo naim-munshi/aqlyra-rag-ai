@@ -277,3 +277,22 @@ def advance_task(*, db: Session, user_id: str, task_id: str, expected_status: st
         raise TaskConflict("Child result is not durable; automatic replay is prohibited.")
     db.commit()
     return task
+
+
+def drive_task(*, db: Session, user_id: str, task_id: str,
+               authenticated_epoch: int) -> AgentRun:
+    """Authenticated, bounded continuation; never a global background worker.
+
+    Each stage uses the existing committed checkpoint and authorization gate.
+    Repeated or racing requests cannot dispatch a second billable child.
+    A running record is reconciled only; ambiguous provider calls are not replayed.
+    """
+    task=advance_task(db=db,user_id=user_id,task_id=task_id,
+                      expected_status="queued",authenticated_epoch=authenticated_epoch)
+    if task.status=="planned":
+        return advance_task(db=db,user_id=user_id,task_id=task_id,
+                            expected_status="planned",authenticated_epoch=authenticated_epoch)
+    if task.status=="running":
+        return advance_task(db=db,user_id=user_id,task_id=task_id,
+                            expected_status="running",authenticated_epoch=authenticated_epoch)
+    return task

@@ -244,6 +244,16 @@ def advance_task(task_id: str, request: AgentTaskAdvanceRequest, response: Respo
                         expected_status=request.expected_status, authenticated_epoch=user.auth_epoch)
 
 
+@router.post("/tasks/{task_id}/run", response_model=AgentTaskResponse,
+             dependencies=[Depends(limit_rag_request)])
+def drive_task(task_id: str, response: Response,
+               user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    _require_task_access(user)
+    response.headers.update(PRIVATE_HEADERS)
+    return _task_action(tasks.drive_task,db=db,user_id=str(user.id),task_id=task_id,
+                        authenticated_epoch=user.auth_epoch)
+
+
 @router.post("/tasks/{task_id}/cancel", response_model=AgentTaskResponse,
              dependencies=[Depends(limit_rag_request)])
 def cancel_task(task_id: str, response: Response,
