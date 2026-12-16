@@ -47,13 +47,23 @@ def report_evidence(rows, now, hours=24):
     ready = sum(r["outcome"] == "first_attempt_ready" for r in initial)
     origin_ready = sum(r["outcome"] in READY_OUTCOMES for r in origin)
     initial_rate = ready / len(initial) if initial else None
+    # Origin retries can fill the gap even if user-path observations are
+    # sparse. Require independent coverage of initial frontend attempts.
+    initial_points = sorted({r["started_at"] for r in initial})
+    initial_gaps = [(b-a).total_seconds() for a,b in
+                    zip([start,*initial_points],[*initial_points,now])]
+    initial_coverage_warning = not initial_points or any(
+        gap > TARGET_GAP_SECONDS for gap in initial_gaps)
     return {"observed_origin_attempts":len(origin), "origin_ready_attempts":origin_ready, "max_observed_attempt_gap_seconds":round(max(gaps)),
             "gaps_over_12_minutes":sum(g > TARGET_GAP_SECONDS for g in gaps),
             "gaps_over_15_minutes":sum(g > IDLE_SECONDS for g in gaps),
             "initial_user_path_observed":len(initial), "initial_user_path_ready":ready,
             "initial_user_path_observed_rate":initial_rate,
             "readiness_warning": origin_ready == 0 or initial_rate is None or initial_rate < MIN_INITIAL_READY_RATE,
-            "coverage_warning":not points or any(g > TARGET_GAP_SECONDS for g in gaps)}
+            "max_initial_user_path_gap_seconds":round(max(initial_gaps)),
+            "initial_user_path_gaps_over_12_minutes":sum(g > TARGET_GAP_SECONDS for g in initial_gaps),
+            "initial_user_path_coverage_warning":initial_coverage_warning,
+            "coverage_warning":not points or any(g > TARGET_GAP_SECONDS for g in gaps) or initial_coverage_warning}
 
 def run_readiness(rows, conclusion):
     """A successful job must contain both user-path and origin readiness evidence."""

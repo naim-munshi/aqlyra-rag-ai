@@ -74,6 +74,30 @@ class ControlTests(unittest.TestCase):
         self.assertEqual(report["origin_ready_attempts"],0)
         self.assertEqual(self.gate(rows),1)
 
+    def test_sparse_initial_path_cannot_pass_with_dense_origin_retries(self):
+        rows=[self.attempt("API dependency readiness","first_attempt_ready",i*6)
+              for i in range(241)]
+        rows.append(self.attempt("Frontend initial user path","first_attempt_ready"))
+        report=report_evidence(rows,self.now)
+        self.assertEqual(report["initial_user_path_observed_rate"],1.0)
+        self.assertFalse(report["readiness_warning"])
+        self.assertEqual(report["max_observed_attempt_gap_seconds"],360)
+        self.assertEqual(report["max_initial_user_path_gap_seconds"],86400)
+        self.assertTrue(report["initial_user_path_coverage_warning"])
+        self.assertTrue(report["coverage_warning"])
+        self.assertEqual(self.gate(rows),1)
+
+    def test_initial_path_coverage_boundary_and_window_edges(self):
+        origin=[self.attempt("API dependency readiness","first_attempt_ready",i*6)
+                for i in range(241)]
+        frontend=[self.attempt("Frontend initial user path","first_attempt_ready",i*12)
+                  for i in range(121)]
+        self.assertEqual(self.gate(origin+frontend),0)
+        report=report_evidence(origin+frontend[2:],self.now)
+        self.assertEqual(report["max_initial_user_path_gap_seconds"],1440)
+        self.assertTrue(report["initial_user_path_coverage_warning"])
+        self.assertEqual(self.gate(origin+frontend[2:]),1)
+
     def test_healthy_coverage_and_readiness_pass(self):
         rows=[self.attempt(label,"first_attempt_ready",i*6) for i in range(241)
               for label in ("API dependency readiness","Frontend initial user path")]
