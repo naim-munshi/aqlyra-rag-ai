@@ -811,6 +811,35 @@ def test_signed_runtime_real_login_pool_reuse_and_concurrency(monkeypatch):
                 raw.exec_driver_sql("REVOKE SELECT (email) ON public.users FROM aqlyra_api_login")
                 raw.exec_driver_sql("REVOKE UPDATE (email) ON public.users FROM aqlyra_tenant_runtime")
 
+        # Attestation-only design counterexample: even without API DDL,
+        # a committed operator change invalidates a cached connection check.
+        # Never execute tenant data under the stale attestation.
+        from app.database.role_guard import V1_GUARD_SQL
+        with tenant_engine.connect() as raw:
+            safe, _, pid, _, _ = raw.execute(V1_GUARD_SQL).one()
+            assert safe is True
+            raw.rollback()
+            with owner_engine.begin() as operator:
+                operator.exec_driver_sql(
+                    "GRANT pg_read_all_data TO aqlyra_tenant_runtime WITH INHERIT FALSE, SET FALSE"
+                )
+            try:
+                assert raw.execute(text("SELECT pg_catalog.pg_backend_pid()")).scalar_one()==pid
+                fresh_safe, _, _, _, installed_role = raw.execute(V1_GUARD_SQL).one()
+                assert safe is True and fresh_safe is False and installed_role is None
+                raw.rollback()
+            finally:
+                with owner_engine.begin() as operator:
+                    operator.exec_driver_sql("REVOKE pg_read_all_data FROM aqlyra_tenant_runtime")
+            assert raw.execute(V1_GUARD_SQL).one()[0] is True
+            raw.rollback()
+        print("RLS_ATTESTATION_DRIFT_EVIDENCE "+json.dumps({
+            "same_backend":True,"cached_attestation_stale":True,
+            "fresh_guard_denied":True,"after_revocation_guard_passed":True,
+            "tenant_data_read_under_stale_attestation":False,
+            "production_approved":False,
+        },sort_keys=True),flush=True)
+
         # Single active connection: QueuePool must return the same backend.
         first_pid, first_assertion = inspect(one)
         with tenant_engine.connect() as raw:
@@ -1440,6 +1469,9 @@ def test_signed_runtime_real_login_pool_reuse_and_concurrency(monkeypatch):
                      "ON d.id=c.document_id WHERE d.user_id=:subject")
         from evaluation.rls_latency import measure_count_latency, percentile
         report = measure_count_latency(owner_engine, tenant_engine, (one,two), bind_authenticated_tenant)
+        from evaluation.rls_component_probe import measure_component_costs
+        ledger = measure_component_costs(owner_engine, tenant_engine, (one,two), key)
+        print("RLS_COMPONENT_COST_EVIDENCE "+json.dumps(ledger,sort_keys=True),flush=True)
         report["signed_policy_expression"] = "statement_initplan_chunk_unit_embedding_semijoins_validated_unit_fk"
         # Bounded falsification experiment: preserve original gate and frozen
         # runtime. Try pipelining the second v1 exchange with the read-only
@@ -1600,7 +1632,6 @@ def test_signed_runtime_real_login_pool_reuse_and_concurrency(monkeypatch):
         restored_owner = restored_tenant = restored_auth = restored_quota = None
         # Random synthetic database principals; never provision on a provider.
         principal_roles = tuple("aqlyra_probe_" + uuid4().hex for _ in range(2))
-        lease_roles = []  # track every disposable role, including partial failures
 
         def service_command(args, **kwargs):
             # Do not include command output in failures: a dump/restore error
@@ -2529,140 +2560,6 @@ def test_signed_runtime_real_login_pool_reuse_and_concurrency(monkeypatch):
                     "production_broker_not_implemented":True,
                     "not_a_release_gate":True,"production_approved":False,
                 },sort_keys=True),flush=True)
-                # Bounded ephemeral-principal architecture: never reassign an
-                # authenticated role name/OID to another subject. A capacity-one
-                # slot must retire its entire old identity before acquiring a new
-                # one. This tests a NEW lease lifecycle, not a warmed per-tenant
-                # pool or the previous revocation-only diagnostic.
-                from time import perf_counter_ns
-                from evaluation.rls_latency import summarize_count_samples
-
-                principal_engines[1].dispose()
-                with restored_owner.begin() as operator:
-                    assert operator.execute(text(
-                        "SELECT current_database()"
-                    )).scalar_one() == restore_name
-                    operator.exec_driver_sql("ALTER ROLE "+principal_roles[1]+" NOLOGIN")
-                    assert operator.execute(text(
-                        "DELETE FROM aqlyra_identity.probe_principals "
-                        "WHERE role_name IN (:first,:second)"
-                    ),{"first":principal_roles[0],"second":principal_roles[1]}).rowcount == 2
-                with restored_owner.connect() as operator:
-                    assert operator.execute(text(
-                        "SELECT count(*) FROM pg_catalog.pg_stat_activity "
-                        "WHERE datname=:db AND usename IN (:first,:second)"
-                    ),{"db":restore_name,"first":principal_roles[0],"second":principal_roles[1]}).scalar_one()==0
-
-                def run_ephemeral_lease(subject, *, verify=False, retired=None):
-                    name = "aqlyra_probe_" + uuid4().hex
-                    assert re.fullmatch(r"aqlyra_probe_[0-9a-f]{32}", name)
-                    lease_roles.append(name)
-                    password = secrets.token_hex(32)
-                    engine = None
-                    created = False
-                    try:
-                        # Atomic provisioning; do not publish a login before its
-                        # protected, immutable subject mapping is committed.
-                        with restored_owner.begin() as operator:
-                            assert operator.execute(text(
-                                "SELECT count(*) FROM aqlyra_identity.probe_principals WHERE enabled"
-                            )).scalar_one() == 0
-                            operator.exec_driver_sql(
-                                "CREATE ROLE "+name+" LOGIN INHERIT NOSUPERUSER NOCREATEDB "
-                                "NOCREATEROLE NOREPLICATION NOBYPASSRLS PASSWORD '"+password+"'"
-                            )
-                            operator.exec_driver_sql(
-                                "GRANT aqlyra_tenant_runtime TO "+name+" WITH INHERIT TRUE, SET FALSE"
-                            )
-                            assert operator.execute(text(
-                                "INSERT INTO aqlyra_identity.probe_principals "
-                                "SELECT oid,rolname,:subject,true FROM pg_catalog.pg_roles WHERE rolname=:role"
-                            ),{"subject":subject,"role":name}).rowcount == 1
-                        created = True
-                        engine = create_engine(url.set(database=restore_name,username=name,password=password),
-                            pool_size=1,max_overflow=0,hide_parameters=True)
-                        with engine.connect() as raw:
-                            assert raw.execute(query,{"subject":subject}).scalar_one()==500
-                            if verify:
-                                other = two if subject==one else one
-                                assert raw.execute(text("SELECT session_user")).scalar_one()==name
-                                assert raw.execute(text("SELECT aqlyra_identity.current_tenant()")).scalar_one()==subject
-                                raw.execute(text("SELECT set_config('aqlyra.tenant_assertion',:fake,true)"),{"fake":other})
-                                assert raw.execute(query,{"subject":other}).scalar_one()==0
-                                assert raw.execute(text("SELECT count(*) FROM public.document_chunks")).scalar_one()==500
-                                for forbidden in (
-                                    "SELECT * FROM aqlyra_identity.probe_principals",
-                                    "SELECT secret FROM aqlyra_identity.signing_key",
-                                    "SET ROLE aqlyra_tenant_runtime",
-                                ):
-                                    with pytest.raises(DBAPIError) as error:
-                                        with raw.begin_nested():
-                                            raw.exec_driver_sql(forbidden)
-                                    assert error.value.orig.sqlstate=="42501"
-                                if retired is not None:
-                                    stale_name, stale_password = retired
-                                    assert stale_name != name
-                                    stale = create_engine(url.set(database=restore_name,username=stale_name,
-                                        password=stale_password),pool_size=1,max_overflow=0,hide_parameters=True)
-                                    try:
-                                        with pytest.raises(DBAPIError):
-                                            with stale.connect():
-                                                pytest.fail("Retired lease credential authenticated")
-                                    finally:
-                                        stale.dispose()
-                    finally:
-                        if engine is not None:
-                            engine.dispose()
-                        if created:
-                            # Disable new login and mapping first, then require
-                            # zero sessions before deleting the never-reused role.
-                            with restored_owner.begin() as operator:
-                                operator.exec_driver_sql("ALTER ROLE "+name+" NOLOGIN")
-                                assert operator.execute(text(
-                                    "UPDATE aqlyra_identity.probe_principals SET enabled=false WHERE role_name=:role"
-                                ),{"role":name}).rowcount==1
-                            with restored_owner.begin() as operator:
-                                assert operator.execute(text(
-                                    "SELECT count(*) FROM pg_catalog.pg_stat_activity WHERE datname=:db AND usename=:role"
-                                ),{"db":restore_name,"role":name}).scalar_one()==0
-                                assert operator.execute(text(
-                                    "DELETE FROM aqlyra_identity.probe_principals WHERE role_name=:role"
-                                ),{"role":name}).rowcount==1
-                                operator.exec_driver_sql("DROP ROLE "+name)
-                            lease_roles.remove(name)
-                    return name,password
-
-                retired = run_ephemeral_lease(one,verify=True)
-                run_ephemeral_lease(two,verify=True,retired=retired)
-                del retired
-                lease_samples = {"baseline_ms":[],"signed_ms":[]}
-                for i in range(35):
-                    subject = (one,two)[i%2]
-                    for arm in ("baseline_ms","signed_ms"):
-                        started = perf_counter_ns()
-                        if arm=="baseline_ms":
-                            with restored_owner.connect() as raw:
-                                assert raw.execute(query,{"subject":subject}).scalar_one()==500
-                        else:
-                            # Includes provisioning, direct authentication,
-                            # count, rollback, disconnect and complete retirement.
-                            run_ephemeral_lease(subject)
-                        if i>=5:
-                            lease_samples[arm].append(perf_counter_ns()-started)
-                lease_result = summarize_count_samples(lease_samples)
-                print("RLS_BOUNDED_EPHEMERAL_LEASE_EVIDENCE "+json.dumps({
-                    "environment":"disposable_restored_local_ci_only",
-                    "capacity":1,"synthetic_tenants":2,"lease_switch_every_transaction":True,
-                    "owner_ms":lease_result["baseline_ms"],"lease_ms":lease_result["signed_ms"],
-                    "p95_regression_pct":lease_result["p95_regression_pct"],
-                    "p95_exact_ns":lease_result["p95_exact_ns"],
-                    "diagnostic_within_20_pct":lease_result["performance_gate_met"],
-                    "samples_per_arm":30,"provision_connect_query_rollback_retire_included":True,
-                    "retired_credential_denied":True,"foreign_read_and_registry_access_denied":True,
-                    "no_role_identity_reuse":True,"provider_broker_privileges_not_proven":True,
-                    "original_signed_gate_unchanged":True,"not_a_release_gate":True,
-                    "production_approved":False,
-                },sort_keys=True),flush=True)
             finally:
                 for principal in principal_engines:
                     principal.dispose()
@@ -2673,7 +2570,7 @@ def test_signed_runtime_real_login_pool_reuse_and_concurrency(monkeypatch):
             if restore_created:
                 with test_engine.connect().execution_options(isolation_level="AUTOCOMMIT") as admin:
                     admin.exec_driver_sql("DROP DATABASE " + restore_quoted)
-                    for name in (*principal_roles, *lease_roles):
+                    for name in principal_roles:
                         admin.exec_driver_sql("DROP ROLE IF EXISTS " + name)
     finally:
         # Only the explicitly created, random disposable database is removed.

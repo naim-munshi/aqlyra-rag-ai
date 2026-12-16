@@ -1,0 +1,174 @@
+"""Disposable CI only: component cost ledger, never an alternate RLS runtime.
+
+Isolated statements are diagnostic controls, not security enforcement. All
+tenant-data reads use the canonical full signed guard and installer.
+"""
+import os
+import re
+from time import perf_counter_ns
+
+from sqlalchemy import text
+
+from app.database.role_guard import GUARD_CTE, V1_GUARD_SQL
+from app.database.tenant_assertion import sign_tenant_assertion
+from evaluation.rls_latency import COUNT_QUERY
+
+
+def _guard_controls():
+    # Derive controls from the actual production candidate string, not a
+    # parallel handwritten approximation. Fail on unrecognized guard shape.
+    prefix, sep, checked = GUARD_CTE.partition("checked AS MATERIALIZED (SELECT ")
+    if not sep or not prefix.endswith(", "):
+        raise ValueError("Unexpected guard CTE")
+    predicates, sep, _ = checked.partition(" AS safe, ")
+    if not sep:
+        raise ValueError("Unexpected guard predicate boundary")
+    markers = (
+        " AND NOT pg_catalog.pg_has_role(session_user,'pg_database_owner','MEMBER')",
+        " AND EXISTS (SELECT 1 FROM allowed WHERE rolname=session_user",
+        " AND EXISTS (SELECT 1 FROM allowed WHERE rolname='aqlyra_tenant_runtime'",
+        " AND NOT EXISTS (SELECT 1 FROM allowed WHERE ",
+        " AND NOT EXISTS (SELECT 1 FROM pg_catalog.pg_auth_members",
+        " AND NOT EXISTS (SELECT 1 FROM pg_catalog.pg_class",
+    )
+    starts = [predicates.index(marker) for marker in markers]
+    if starts != sorted(starts):
+        raise ValueError("Unexpected guard predicate ordering")
+    parts = [predicates[:starts[0]]] + [
+        predicates[a+5:b] for a,b in zip(starts, starts[1:]+[len(predicates)])
+    ]
+    if " AND ".join(parts) != predicates:
+        raise ValueError("Guard predicate reconstruction mismatch")
+    names = ("identity", "database_owner", "login_shape", "runtime_membership",
+             "elevated_flags", "membership_graph", "relation_ownership")
+    return {
+        **{name: text(prefix[:-2] + " SELECT " + part)
+           for name, part in zip(names, parts)},
+        "guard_all_predicates": text(prefix[:-2] + " SELECT " + predicates),
+        "guard_with_coordinates_no_switch": text(GUARD_CTE+"SELECT safe,xid,pid,epoch FROM checked"),
+    }
+
+
+def _summary(values):
+    if len(values)!=30 or any(type(x) is not int or x<=0 for x in values):
+        raise ValueError("Invalid diagnostic samples")
+    ordered=sorted(values)
+    return {"p50_ns":ordered[14],"p95_ns":ordered[28]}
+
+
+def measure_component_costs(owner, restricted, subjects, key):
+    if (os.environ.get("GITHUB_ACTIONS")!="true"
+            or owner.url.host not in ("localhost","127.0.0.1","::1")
+            or restricted.url.host != owner.url.host
+            or restricted.url.port != owner.url.port
+            or restricted.url.database != owner.url.database
+            or not re.fullmatch(r"aqlyra_rls_pool_[0-9a-f]{32}",owner.url.database or "")
+            or restricted.url.username!="aqlyra_api_login"
+            or owner.url.username!="postgres"
+            or len(subjects)!=2 or subjects[0]==subjects[1]):
+        raise ValueError("Disposable signed CI fixture only")
+    controls={
+        "select_one":text("SELECT 1"),
+        "xid_pid_clock":text("SELECT pg_catalog.pg_current_xact_id()::text, "
+            "pg_catalog.pg_backend_pid(), floor(extract(epoch FROM pg_catalog.statement_timestamp()))::bigint"),
+        **_guard_controls(),
+        "role_switch_only":text("SELECT pg_catalog.set_config('role','aqlyra_tenant_runtime',true)"),
+        "canonical_guard_switch":V1_GUARD_SQL,
+    }
+    install=text("SELECT aqlyra_identity.install_assertion(:token)")
+    set_only=text("SELECT pg_catalog.set_config('aqlyra.tenant_assertion',:token,true)")
+    verify=text("SELECT aqlyra_identity.current_tenant()")
+    # Three HMACs, as in v1; use a separate public synthetic key, no signing
+    # key access, no grants, no verifier or policy replacement.
+    hmac_control=text(
+        "WITH input AS MATERIALIZED (SELECT "
+        "pg_catalog.convert_to('synthetic-ledger-' || pg_catalog.pg_backend_pid()::text,'UTF8') AS p, "
+        "pg_catalog.decode(repeat('ab',32),'hex') AS k), mac AS MATERIALIZED ("
+        "SELECT aqlyra_identity_crypto.hmac(p,k,'sha256') AS m,k FROM input) "
+        "SELECT aqlyra_identity_crypto.hmac(m,k,'sha256') = "
+        "aqlyra_identity_crypto.hmac(m,k,'sha256') FROM mac"
+    )
+    # Rotate controls in three independent 5 warmup + 30 sample batches.
+    # Time only the individual statement, with acquisition/rollback reported
+    # separately by the canonical full gate. No sum of marginal percentiles.
+    batches=[]
+    for batch in range(3):
+        names=list(controls)
+        samples={name:[] for name in names+["set_config_only","verifier_only",
+            "canonical_install","python_sign","owner_three_hmac_control",
+            "full_signed_tx","owner_count_tx"]}
+        paired={}
+        def timed(name, fn, measured):
+            start=perf_counter_ns()
+            value=fn()
+            elapsed=perf_counter_ns()-start
+            if measured:
+                samples[name].append(elapsed)
+            return value
+        for i in range(35):
+            measured=i>=5
+            subject=subjects[i%2]
+            shift=(i+batch)%len(names)
+            order=names[shift:]+names[:shift]
+            if (i+batch)%2:
+                order.reverse()
+            for name in order:
+                with restricted.connect() as raw:
+                    row=timed(name,lambda:raw.execute(controls[name]).one(),measured)
+                    if name not in ("select_one","xid_pid_clock","role_switch_only"):
+                        assert row[0] is True
+                    elif name=="role_switch_only":
+                        assert row[0]=="aqlyra_tenant_runtime"
+            with owner.connect() as raw:
+                assert timed("owner_three_hmac_control",
+                    lambda:raw.execute(hmac_control).scalar_one(),measured) is True
+            # The controls below all retain the canonical role guard. Split
+            # the actual set_config and full verifier into separate statements,
+            # then independently time the actual combined installer.
+            with restricted.connect() as raw:
+                safe,xid,pid,epoch,role=raw.execute(V1_GUARD_SQL).one()
+                assert safe is True and role=="aqlyra_tenant_runtime"
+                token=timed("python_sign",lambda:sign_tenant_assertion(
+                    key=key,tenant_id=subject,transaction_id=xid,
+                    backend_pid=pid,expires_at=epoch+90),measured)
+                assert timed("set_config_only",lambda:raw.execute(set_only,{"token":token}).scalar_one(),measured)==token
+                assert timed("verifier_only",lambda:raw.execute(verify).scalar_one(),measured)==subject
+            def signed():
+                with restricted.connect() as raw:
+                    safe,xid,pid,epoch,role=raw.execute(V1_GUARD_SQL).one()
+                    assert safe is True and role=="aqlyra_tenant_runtime"
+                    token=sign_tenant_assertion(key=key,tenant_id=subject,transaction_id=xid,
+                                               backend_pid=pid,expires_at=epoch+90)
+                    assert timed("canonical_install",
+                        lambda:raw.execute(install,{"token":token}).scalar_one(),measured)==subject
+                    assert raw.execute(COUNT_QUERY,{"subject":subject}).scalar_one()==500
+            def baseline():
+                with owner.connect() as raw:
+                    assert raw.execute(COUNT_QUERY,{"subject":subject}).scalar_one()==500
+            arms=[("owner_count_tx",baseline),("full_signed_tx",signed)]
+            if (i+batch)%2:
+                arms.reverse()
+            for label,fn in arms:
+                timed(label,fn,measured)
+        report={name:_summary(values) for name,values in samples.items()}
+        # Per-observation deltas are descriptive and can be negative; the
+        # separate query shapes and planner effects prevent causal additivity.
+        for name in ("guard_all_predicates","guard_with_coordinates_no_switch",
+                     "canonical_guard_switch","set_config_only","verifier_only",
+                     "canonical_install","owner_three_hmac_control"):
+            deltas=sorted(a-b for a,b in zip(samples[name],samples["select_one"]))
+            paired[name]={"p50_ns":deltas[14],"p95_ns":deltas[28]}
+        report["paired_vs_select_one_ns"]=paired
+        base=report["owner_count_tx"]["p95_ns"]
+        report["allowed_extra_ns_floor"]=base//5
+        report["full_signed_p95_overhead_pct"]=round(
+            (report["full_signed_tx"]["p95_ns"]/base-1)*100,2)
+        batches.append(report)
+    return {"batches":batches,"samples_per_arm_per_batch":30,"warmups_per_arm":5,
+        "statement_wall_time_includes_transport":True,
+        "full_transaction_includes_acquire_rollback":True,
+        "synthetic_hmac_owner_control_not_actual_verifier":True,
+        "isolated_controls_not_security_enforcement":True,
+        "no_tenant_data_without_canonical_guard_and_install":True,
+        "canonical_release_gate_unchanged":True,"not_a_release_gate":True,
+        "production_approved":False}
