@@ -172,3 +172,72 @@ def measure_component_costs(owner, restricted, subjects, key):
         "no_tenant_data_without_canonical_guard_and_install":True,
         "canonical_release_gate_unchanged":True,"not_a_release_gate":True,
         "production_approved":False}
+
+
+def measure_preparation_costs(owner, restricted, subjects, bind_tenant):
+    """Measure plan preparation only; never cache an authorization decision.
+
+    Use fresh matched direct pools, identical SQL and real signed after_begin
+    hook. No policy/guard changes or persistent database configuration.
+    """
+    from sqlalchemy import create_engine
+    from evaluation.rls_latency import measure_count_latency
+
+    if (os.environ.get("GITHUB_ACTIONS") != "true"
+            or owner.url.host not in ("localhost", "127.0.0.1", "::1")
+            or restricted.url.host != owner.url.host
+            or restricted.url.port != owner.url.port
+            or restricted.url.database != owner.url.database
+            or not re.fullmatch(r"aqlyra_rls_pool_[0-9a-f]{32}", owner.url.database or "")
+            or owner.url.username != "postgres"
+            or restricted.url.username != "aqlyra_api_login"
+            or owner.dialect.driver != "psycopg"
+            or restricted.dialect.driver != "psycopg"):
+        raise ValueError("Disposable signed psycopg CI fixture only")
+    modes = ("driver_default", "eager", "disabled")
+    batches = []
+    for batch in range(3):
+        order = modes[batch:] + modes[:batch]
+        results = {}
+        for mode in order:
+            options = dict(pool_size=1, max_overflow=0, pool_timeout=5,
+                           hide_parameters=True)
+            if mode != "driver_default":
+                options["connect_args"] = {"prepare_threshold": 0 if mode == "eager" else None}
+            baseline = create_engine(owner.url, **options)
+            candidate = create_engine(restricted.url, **options)
+            try:
+                result = measure_count_latency(baseline, candidate, subjects, bind_tenant)
+                with candidate.connect() as raw:
+                    # The prepared statement catalog is local to this backend.
+                    # Log only a count, not the SQL text or any bound values.
+                    threshold = raw.connection.driver_connection.prepare_threshold
+                    prepared = raw.execute(text(
+                        "SELECT count(*) FROM pg_catalog.pg_prepared_statements "
+                        "WHERE statement LIKE 'WITH allowed AS MATERIALIZED (%' "
+                        "AND statement LIKE '%AS safe,%' "
+                        "AND statement LIKE '%FROM checked'"
+                    )).scalar_one()
+                    if mode == "disabled":
+                        assert threshold is None and prepared == 0
+                    if mode == "eager":
+                        assert threshold == 0
+                    result["observed_driver_prepare_threshold"] = threshold
+                    result["prepared_canonical_guard_count"] = prepared
+                results[mode] = result
+            finally:
+                candidate.dispose()
+                baseline.dispose()
+        batches.append(results)
+    return {
+        "batches": batches,
+        "modes": list(modes),
+        "samples_per_arm_per_batch": 30,
+        "warmups_per_arm": 5,
+        "fresh_matched_pools_per_mode": True,
+        "real_signed_hook_and_exact_query_unchanged": True,
+        "authorization_decision_never_cached": True,
+        "provider_pooler_not_tested": True,
+        "not_a_release_gate": True,
+        "production_approved": False,
+    }
