@@ -6,7 +6,7 @@ import os
 
 RESERVE_HOURS = 24
 MAX_WINDOW = timedelta(days=7)
-MIN_KNOWN_FREE_INSTANCES = 4
+MIN_KNOWN_FREE_INSTANCES = 5
 
 def timestamp(value):
     t = datetime.fromisoformat(value.replace("Z", "+00:00"))

@@ -10,21 +10,29 @@ class ControlTests(unittest.TestCase):
     def setUp(self):
         self.now = datetime(2026,12,11,10,tzinfo=timezone.utc)
         self.config = {"snapshot_at": self.now.isoformat(),
-                       "expires_at":(self.now+timedelta(days=7)).isoformat(),
-                       "remaining_hours":715.03,"free_instances":4}
+                       "expires_at":(self.now+timedelta(days=5)).isoformat(),
+                       "remaining_hours":706.48,"free_instances":5}
 
     def test_budget_conservative_window(self):
         self.assertTrue(check_budget(json.dumps(self.config),self.now))
         for cfg in ({**self.config,"remaining_hours":600},
                     {**self.config,"remaining_hours":float("nan")},
                     {**self.config,"free_instances":1},
+                    {**self.config,"free_instances":4},
+                    {**self.config,"expires_at":(self.now+timedelta(days=7)).isoformat()},
                     {**self.config,"expires_at":(self.now+timedelta(days=8)).isoformat()}):
             self.assertFalse(check_budget(json.dumps(cfg),self.now))
 
+    def test_five_service_exact_budget_boundary(self):
+        # 5 * (120 hours + 0.25 idle tail) + 24 hours = 625.25.
+        self.assertTrue(check_budget(json.dumps({**self.config,"remaining_hours":625.25}),self.now))
+        self.assertFalse(check_budget(json.dumps({**self.config,"remaining_hours":625.24}),self.now))
+        self.assertFalse(check_budget(json.dumps({**self.config,"free_instances":4}),self.now))
+
     def test_budget_expiry_missing_and_tail(self):
         self.assertFalse(check_budget("",self.now))
-        self.assertFalse(check_budget(json.dumps(self.config),self.now+timedelta(days=7)))
-        self.assertFalse(check_budget(json.dumps(self.config),self.now+timedelta(days=7,minutes=-20)))
+        self.assertFalse(check_budget(json.dumps(self.config),self.now+timedelta(days=5)))
+        self.assertFalse(check_budget(json.dumps(self.config),self.now+timedelta(days=5,minutes=-20)))
 
     def test_missing_budget_cannot_skip_probe_and_report_green(self):
         from pathlib import Path
