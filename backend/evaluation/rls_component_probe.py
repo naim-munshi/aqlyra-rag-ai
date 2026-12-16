@@ -230,11 +230,12 @@ def probe_plan_lifecycle(restricted):
         "no_security_decision_cached":True,"production_approved":False}
 
 
-def measure_server_plan_costs(owner, restricted):
+def measure_server_plan_costs(owner, restricted, *, full_hook_probe=None):
     """Catalog-only diagnostic of server-side PL/pgSQL plan reuse.
 
-    Never use the diagnostic result to authorize a tenant query. The
-    application guard, role switch and signed assertions remain untouched.
+    The standalone catalog measurement is never authorization evidence.
+    An optional disposable integration callback exercises the same protected
+    function through the real hook; production code remains untouched.
     """
     from sqlalchemy import create_engine
 
@@ -307,13 +308,28 @@ def measure_server_plan_costs(owner, restricted):
                 "statement_ns":{name:_summary(values) for name,values in statement.items()},
                 "transaction_ns":{name:_summary(values) for name,values in transaction.items()},
             })
-        return {"batches":batches,"samples_per_arm_per_batch":30,
+        integration=None
+        if full_hook_probe is not None:
+            # Replace only the boolean expression. Keep the exact signing
+            # coordinates, materialization and outer guarded role switch.
+            # The function itself never changes role or accesses tenant data.
+            _, sep, tail=GUARD_CTE.partition(" AS safe, ")
+            original=str(V1_GUARD_SQL)
+            if not sep or not original.startswith(GUARD_CTE):
+                raise ValueError("Canonical guard shape changed")
+            candidate=text(
+                "WITH checked AS MATERIALIZED (SELECT "
+                "aqlyra_cost_probe.catalog_checks() AS safe, "
+                +tail+original[len(GUARD_CTE):]
+            )
+            integration=full_hook_probe(candidate)
+        return {"integration":integration,"batches":batches,"samples_per_arm_per_batch":30,
             "warmups_per_arm":5,"same_canonical_boolean_predicates":True,
             "driver_preparation_disabled_both_arms":True,
             "server_function_invoker_volatile":True,
             "caller_cannot_modify_probe_schema":True,
             "catalog_only_no_protected_reads":True,
-            "authorization_decision_not_cached_or_used":True,
+            "catalog_only_authorization_decision_not_cached_or_used":True,
             "canonical_release_gate_unchanged":True,
             "not_a_release_gate":True,"production_approved":False}
     finally:
