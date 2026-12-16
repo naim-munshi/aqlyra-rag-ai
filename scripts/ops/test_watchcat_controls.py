@@ -67,9 +67,11 @@ class ControlTests(unittest.TestCase):
                            "truncated":False,**kwargs})
 
     def test_continuous_transport_errors_never_pass_readiness(self):
-        rows=[self.attempt("API dependency readiness","transport_error",i*6) for i in range(241)]
+        rows=[self.attempt(label,"transport_error",i*6) for i in range(241)
+              for label in ("API dependency readiness","Frontend initial user path")]
         report=report_evidence(rows,self.now)
         self.assertFalse(report["coverage_warning"])
+        self.assertFalse(report["initial_user_path_coverage_warning"])
         self.assertTrue(report["readiness_warning"])
         self.assertEqual(report["origin_ready_attempts"],0)
         self.assertEqual(self.gate(rows),1)
