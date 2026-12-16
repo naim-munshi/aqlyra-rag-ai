@@ -28,7 +28,9 @@ from app.llms.types import LLMGeneration, LLMProvider, LLMProviderInfo, LLMStrea
 from app.llms.cloudflare_fallback import CloudflareFallback, with_cloudflare_fallback
 from app.models.agent_trace import AgentDailyUsage, AgentRun, AgentStep
 from app.retrieval import RetrievalQuery
-from app.retrieval.research_evidence import order_research_evidence
+from app.retrieval.research_evidence import order_research_evidence, prioritize_rank_coverage
+from app.rag.context_builder import build_evidence_context
+from app.rag.types import EvidenceContextConfig
 from app.services.agent_statement_limit import cap_agent_statements
 from app.services.rag_answer_service import (
     INSUFFICIENT_EVIDENCE_MESSAGE,
@@ -374,6 +376,15 @@ def run_research_agent(
     if not settings.AGENT_HARNESS_ENABLED:
         raise AgentBudgetUnavailable("The research agent is not enabled.")
     safe_question = validate_agent_input(question)
+    adaptive = settings.AGENT_ADAPTIVE_RESEARCH_ENABLED
+    if adaptive and (
+        not settings.AGENT_STRICT_GENERATION_BUDGET_ENABLED
+        or not settings.RAG_GROUNDING_VERIFIER_ENABLED
+        or settings.AGENT_RUN_DEADLINE_SECONDS is None
+    ):
+        raise AgentBudgetUnavailable(
+            "Adaptive research requires strict generation budgeting, grounding verification and a deadline."
+        )
     input_rate, output_rate = _pricing()
     reserve = _maximum_reservation(input_rate, output_rate)
     if reserve > Decimal(str(settings.AGENT_DAILY_BUDGET_USD)):
@@ -493,6 +504,70 @@ def run_research_agent(
             status="refused" if answer.is_refusal else "completed",
         ))
 
+        # A failed draft is not evidence. Retry at most once, using only
+        # already retrieved, owner-scoped material that changes the actual
+        # packed source set. Keep every original query and the final gate.
+        recovery_reason = "disabled"
+        if adaptive:
+            recovery_reason = "initial_answer_accepted"
+            if answer.is_refusal:
+                recovery_reason = "step_budget_exhausted"
+                if len(steps) + 2 <= settings.AGENT_MAX_STEPS:
+                    _check_deadline(expires_at, "evidence_revision")
+                    revised_hits = prioritize_rank_coverage(
+                        query_hits, limit=min(24, max(top_k, top_k * 2)),
+                    )
+                    config = EvidenceContextConfig(
+                        max_context_tokens=max_context_tokens,
+                        max_source_tokens=min(700, max_context_tokens),
+                        max_sources=8, balance_source_budget=True,
+                        min_similarity=-1.0, include_roles=chunk_roles,
+                    )
+                    initial_sources = {
+                        source.chunk_id for source in build_evidence_context(combined_hits, config).sources
+                    }
+                    revised_sources = {
+                        source.chunk_id for source in build_evidence_context(revised_hits, config).sources
+                    }
+                    newly_packed = revised_sources - initial_sources
+                    recovery_reason = "no_new_packed_evidence"
+                    if newly_packed:
+                        _check_deadline(expires_at, "evidence_revision")
+                        revision_started = time.perf_counter()
+                        try:
+                            with research_attempt_deadline(expires_at, disable_retries=True):
+                                revised_answer = answer_question(
+                                    db=db, user_id=user_id, question=safe_question,
+                                    retrieval_question=safe_question, top_k=top_k,
+                                    document_ids=document_ids, chunk_roles=chunk_roles,
+                                    max_context_tokens=max_context_tokens,
+                                    max_source_tokens=min(700, max_context_tokens),
+                                    max_sources=8, provider=usage_meter,
+                                    precomputed_hits=revised_hits,
+                                )
+                        except AgentBudgetExceeded:
+                            # Preserve the already safe refusal. The same
+                            # allowance still accounts for attempted calls.
+                            recovery_reason = "generation_budget_exhausted"
+                            recovery_status = "abstained"
+                        else:
+                            _check_deadline(expires_at, "evidence_revision")
+                            if revised_answer.is_refusal or not revised_answer.citations:
+                                recovery_reason = "revised_answer_refused"
+                                recovery_status = "refused"
+                            else:
+                                answer = revised_answer
+                                recovery_reason = "revised_answer_accepted"
+                                recovery_status = "completed"
+                        steps.append(_step(
+                            run_id=run_id, index=len(steps), step_type="evidence_revision",
+                            input_summary={"new_packed_source_count": len(newly_packed)},
+                            output_summary={"outcome": recovery_reason,
+                                            "citation_count": answer.citation_count},
+                            latency_ms=(time.perf_counter() - revision_started) * 1000,
+                            status=recovery_status,
+                        ))
+
         # Final citation gate is fail-closed. The core RAG service already
         # validates citations and grounding; this is an additional agent boundary.
         answer_text = answer.answer_text
@@ -578,6 +653,8 @@ def run_research_agent(
         run.metadata_json = {
             **(run.metadata_json or {}),
             "query_count": len(queries),
+            "adaptive_research": adaptive,
+            "evidence_revision_outcome": recovery_reason,
             "retrieval_count": len(retrieval_summaries),
             "unique_chunks": len(combined_hits),
             "retrieval_ranking": (

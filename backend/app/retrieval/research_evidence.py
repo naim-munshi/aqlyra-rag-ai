@@ -46,3 +46,38 @@ def order_research_evidence(
 
 def _existing_score(hit: RetrievalHit) -> float:
     return hit.ranking_score if hit.ranking_score is not None else hit.similarity_score
+
+
+def prioritize_rank_coverage(groups: list[list[RetrievalHit]], *, limit: int) -> list[RetrievalHit]:
+    """Greedy diminishing-return coverage of ranked queries.
+
+    Rank discounts are independent of language and raw score scales. Each
+    selected item improves only the groups whose best covered rank improves.
+    Use canonical RRF order to break ties. This is evidence selection, not
+    evidence verification: a noisy first result can still be selected.
+    """
+    if limit < 1:
+        return []
+    fused = order_research_evidence(groups, limit=sum(len(g) for g in groups), use_rank_fusion=True)
+    nonempty = [g for g in groups if g]
+    if len(nonempty) < 2:
+        return fused[:limit]
+    ranks = []
+    for group in nonempty:
+        unique = list(dict.fromkeys(hit.chunk_id for hit in group))
+        ranks.append({key: 1.0 / (rank * rank) for rank, key in enumerate(unique, 1)})
+    covered = [0.0] * len(ranks)
+    remaining = list(fused)
+    selected = []
+    while remaining and len(selected) < limit:
+        def gain(hit):
+            return sum(max(0.0, rank.get(hit.chunk_id, 0.0) - best)
+                       for rank, best in zip(ranks, covered))
+        # max retains the first item on ties; remaining is canonical RRF order.
+        chosen = max(remaining, key=gain)
+        remaining.remove(chosen)
+        selected.append(chosen)
+        covered = [max(best, rank.get(chosen.chunk_id, 0.0))
+                   for rank, best in zip(ranks, covered)]
+    return [replace(hit, ranking_score=1.0 / rank)
+            for rank, hit in enumerate(selected, 1)]
