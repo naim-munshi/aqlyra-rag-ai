@@ -1,0 +1,219 @@
+"""Owner-driven durable research task checkpoints; no autonomous paid replay.
+
+Reuse AgentRun/AgentStep and the existing authenticated Session boundary.
+A task is a control record; the billable child uses the existing Harness.
+No global worker, owner fallback, schema migration or background thread.
+"""
+from __future__ import annotations
+
+import uuid
+from decimal import Decimal
+
+from sqlalchemy import select
+from sqlalchemy.dialects.postgresql import insert as pg_insert
+from sqlalchemy.orm import Session
+
+from app.config.settings import settings
+from app.core.datetime_utils import utc_now_naive
+from app.models.agent_trace import AgentRun
+from app.models.document import Document
+from app.schemas.agent_harness import AgentTaskRequest, AgentTaskResponse
+from app.services.agent_harness_service import (
+    AgentBudgetUnavailable, build_research_plan, run_research_agent, validate_agent_input,
+)
+
+_TASK_NAMESPACE = uuid.UUID("3d3f2208-82c0-42e5-9f2c-4f09d4d093fc")
+_KIND = "durable_research_v1"
+_TERMINAL = frozenset({"completed", "refused", "failed", "cancelled"})
+
+
+class TaskNotFound(LookupError):
+    pass
+
+
+class TaskConflict(RuntimeError):
+    pass
+
+
+def task_access_enabled() -> bool:
+    # No deployment approval is inferred from any existing agent flag.
+    return (settings.AGENT_HARNESS_ENABLED
+            and settings.AGENT_DURABLE_TASKS_ENABLED
+            and settings.APP_ENV.strip().lower() != "production")
+
+
+def _require_access(user_id: str) -> None:
+    if not task_access_enabled():
+        raise AgentBudgetUnavailable("Durable research tasks are unavailable.")
+    if user_id not in {item.strip() for item in settings.AGENT_HARNESS_ALLOWED_USER_IDS.split(",")
+                       if item.strip()}:
+        raise TaskNotFound("Research task not found.")
+
+
+def _require_execution_settings() -> None:
+    if (not settings.AGENT_ADAPTIVE_RESEARCH_ENABLED
+            or not settings.AGENT_STRICT_GENERATION_BUDGET_ENABLED
+            or not settings.RAG_GROUNDING_VERIFIER_ENABLED
+            or settings.AGENT_RUN_DEADLINE_SECONDS is None):
+        raise AgentBudgetUnavailable("Durable tasks require adaptive research, strict budget, verifier and deadline.")
+
+
+def _owned_scope(db: Session, user_id: str, ids: list[str]) -> None:
+    if not ids or len(ids)>50 or len(set(ids))!=len(ids):
+        raise TaskConflict("An explicit document scope is required.")
+    found=set(db.scalars(select(Document.id).where(
+        Document.user_id==user_id, Document.id.in_(ids),
+    )).all())
+    if found!=set(ids):
+        # Never distinguish a missing document from another owner's document.
+        raise TaskNotFound("Research task or document scope not found.")
+
+
+def _load(db: Session, user_id: str, task_id: str, *, lock: bool=False) -> AgentRun:
+    stmt=select(AgentRun).where(AgentRun.user_id==user_id, AgentRun.id==task_id)
+    if lock:
+        stmt=stmt.with_for_update()
+    row=db.scalar(stmt.execution_options(populate_existing=True))
+    if row is None or (row.metadata_json or {}).get("kind")!=_KIND:
+        raise TaskNotFound("Research task not found.")
+    return row
+
+
+def _child(db: Session, user_id: str, task: AgentRun) -> AgentRun | None:
+    child_id=task.metadata_json.get("child_run_id")
+    if not child_id:
+        return None
+    return db.scalar(select(AgentRun).where(
+        AgentRun.id==child_id, AgentRun.user_id==user_id,
+    ).execution_options(populate_existing=True))
+
+
+def _finish(task: AgentRun, status: str, outcome: str) -> None:
+    task.status=status
+    task.metadata_json={**task.metadata_json,"outcome":outcome}
+    task.completed_at=utc_now_naive()
+
+
+def _reconcile(db: Session, user_id: str, task: AgentRun) -> bool:
+    """Recover a committed child result, never replay an ambiguous attempt."""
+    child=_child(db,user_id,task)
+    if child is None or child.status not in {"completed","refused","failed"}:
+        return False
+    # The child retains the actual answer, trace and budget accounting.
+    _finish(task,child.status,"child_terminal")
+    return True
+
+
+def task_response(task: AgentRun) -> AgentTaskResponse:
+    meta=task.metadata_json
+    return AgentTaskResponse(id=task.id,status=task.status,
+        question_redacted=task.question_redacted,queries=list(meta.get("queries",[])),
+        document_scope_count=len(meta["request"]["document_ids"]),
+        child_run_id=meta.get("child_run_id"),created_at=task.created_at,
+        completed_at=task.completed_at,outcome=meta.get("outcome"),
+        execution_may_be_in_progress=task.status=="running")
+
+
+def create_task(*, db: Session, user_id: str, request: AgentTaskRequest) -> AgentRun:
+    _require_access(user_id)
+    _require_execution_settings()
+    question=validate_agent_input(request.question)
+    scope=request.model_dump(mode="json",exclude={"question","idempotency_key"})
+    _owned_scope(db,user_id,scope["document_ids"])
+    task_id=str(uuid.uuid5(_TASK_NAMESPACE,user_id+":"+str(request.idempotency_key)))
+    # The primary key provides atomic idempotency across concurrent requests.
+    # Only the redacted question and validated document scope are persisted.
+    db.execute(pg_insert(AgentRun).values(
+        id=task_id,trace_id=str(uuid.uuid4()),user_id=user_id,
+        question_redacted=question,status="queued",guardrail_status="passed",
+        cost_usd=Decimal("0"),cost_basis="task_control_only",
+        metadata_json={"kind":_KIND,"request":scope,"queries":[]},
+        created_at=utc_now_naive(),
+    ).on_conflict_do_nothing(index_elements=[AgentRun.id]))
+    task=_load(db,user_id,task_id,lock=True)
+    if task.question_redacted!=question or task.metadata_json["request"]!=scope:
+        db.rollback()
+        raise TaskConflict("Idempotency key is already bound to a different task.")
+    db.commit()
+    return task
+
+
+def get_task(*, db: Session, user_id: str, task_id: str) -> AgentRun:
+    _require_access(user_id)
+    return _load(db,user_id,task_id)
+
+
+def cancel_task(*, db: Session, user_id: str, task_id: str) -> AgentRun:
+    _require_access(user_id)
+    task=_load(db,user_id,task_id,lock=True)
+    if task.status in _TERMINAL:
+        db.commit()
+        return task
+    if task.status=="running":
+        if _reconcile(db,user_id,task):
+            db.commit()
+            return task
+        db.rollback()
+        raise TaskConflict("Execution may still be in progress; cancellation cannot be guaranteed.")
+    if task.status not in {"queued","planned"}:
+        db.rollback()
+        raise TaskConflict("Invalid task state.")
+    _finish(task,"cancelled","cancelled_before_execution")
+    db.commit()
+    return task
+
+
+def advance_task(*, db: Session, user_id: str, task_id: str) -> AgentRun:
+    _require_access(user_id)
+    task=_load(db,user_id,task_id,lock=True)
+    if task.status in _TERMINAL:
+        db.commit()
+        return task
+    if task.status=="running":
+        # A prior HTTP disconnect/crash can leave an ambiguous reservation or
+        # provider attempt. Reconcile durable results only; never call again.
+        _reconcile(db,user_id,task)
+        db.commit()
+        return task
+    if task.status not in {"queued","planned"}:
+        db.rollback()
+        raise TaskConflict("Invalid task state.")
+    _require_execution_settings()
+    scope=dict(task.metadata_json["request"])
+    question=validate_agent_input(task.question_redacted)
+    _owned_scope(db,user_id,scope["document_ids"])
+    queries=build_research_plan(question,min(settings.AGENT_MAX_RETRIEVALS,settings.AGENT_MAX_STEPS-4))
+    if task.status=="queued":
+        task.status="planned"
+        task.metadata_json={**task.metadata_json,"queries":list(queries)}
+        db.commit()
+        return task
+    if list(queries)!=task.metadata_json["queries"]:
+        db.rollback()
+        raise TaskConflict("The research plan configuration changed; create a new task.")
+    child_id=str(uuid.uuid5(_TASK_NAMESPACE,task.id+":child"))
+    task.status="running"
+    task.metadata_json={**task.metadata_json,"child_run_id":child_id,
+                        "outcome":"execution_claimed"}
+    # Commit the claim before dispatch. No row lock or control transaction is
+    # held across provider work. A racing request can only reconcile.
+    db.commit()
+    try:
+        run_research_agent(db=db,user_id=user_id,question=question,
+            document_ids=tuple(scope["document_ids"]),chunk_roles=tuple(scope["chunk_roles"]),
+            top_k=scope["top_k"],max_context_tokens=scope["max_context_tokens"],
+            execution_run_id=child_id)
+    except Exception:
+        db.rollback()
+        # Child may already be durably committed (e.g. reload failure).
+        task=_load(db,user_id,task_id,lock=True)
+        if not _reconcile(db,user_id,task):
+            _finish(task,"failed","execution_failed_no_automatic_retry")
+        db.commit()
+        return task
+    task=_load(db,user_id,task_id,lock=True)
+    if not _reconcile(db,user_id,task):
+        db.rollback()
+        raise TaskConflict("Child result is not durable; automatic replay is prohibited.")
+    db.commit()
+    return task

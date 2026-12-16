@@ -372,6 +372,7 @@ def run_research_agent(
     *, db: Session, user_id: str, question: str,
     document_ids: tuple[str, ...] = (), chunk_roles: tuple[str, ...] = ("content", "summary"),
     top_k: int = 8, max_context_tokens: int = 2_400,
+    execution_run_id: str | None = None,
 ) -> AgentExecutionResult:
     if not settings.AGENT_HARNESS_ENABLED:
         raise AgentBudgetUnavailable("The research agent is not enabled.")
@@ -394,7 +395,8 @@ def run_research_agent(
     budget_key, usage_date, budget_ttl = _reserve_daily_budget(user_id, reserve)
 
     started = time.perf_counter()
-    run_id = str(uuid.uuid4())
+    # Only the server-side durable task controller may supply a child ID.
+    run_id = execution_run_id or str(uuid.uuid4())
     trace_id = str(uuid.uuid4())
     created = utc_now_naive()
     run = AgentRun(

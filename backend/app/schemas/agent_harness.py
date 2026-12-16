@@ -1,5 +1,6 @@
 from datetime import date, datetime
 from typing import Any, Literal
+from uuid import UUID
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
@@ -93,3 +94,22 @@ class AgentDailyUsageResponse(BaseModel):
 class AgentUsageDashboardResponse(BaseModel):
     daily_budget_usd: float
     daily_usage: list[AgentDailyUsageResponse]
+
+
+class AgentTaskRequest(AgentResearchRequest):
+    idempotency_key: UUID
+    # Freeze an explicit document scope; no implicit future documents.
+    document_ids: list[str] = Field(min_length=1, max_length=50)
+
+
+class AgentTaskResponse(BaseModel):
+    id: str
+    status: Literal["queued", "planned", "running", "completed", "refused", "failed", "cancelled"]
+    question_redacted: str
+    queries: list[str]
+    document_scope_count: int
+    child_run_id: str | None
+    created_at: datetime
+    completed_at: datetime | None
+    outcome: str | None
+    execution_may_be_in_progress: bool

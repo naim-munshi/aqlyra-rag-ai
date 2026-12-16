@@ -13,13 +13,15 @@ from app.models.user import User
 from app.schemas.agent_harness import (
     AgentDailyUsageResponse, AgentResearchRequest, AgentResearchResponse,
     AgentRunDetailResponse, AgentRunSummaryResponse, AgentTraceStepResponse,
-    AgentUsageDashboardResponse,
+    AgentUsageDashboardResponse, AgentTaskRequest, AgentTaskResponse,
 )
 from app.schemas.rag import RAGCitationResponse, RAGUsageResponse
 from app.services.agent_harness_service import (
     AgentBudgetExceeded, AgentBudgetUnavailable, AgentInputRejected, AgentRunDeadlineExceeded,
     get_agent_run, list_agent_daily_usage, list_agent_runs, redact_pii, run_research_agent,
 )
+
+from app.services import agent_task_service as tasks
 
 router = APIRouter(prefix="/agent-harness", tags=["Agent Harness"])
 PRIVATE_HEADERS = {"Cache-Control": "private, no-store, max-age=0", "Vary": "Cookie"}
@@ -187,3 +189,59 @@ def run_detail(
         answer_redacted=run.answer_redacted,
         steps=[_step_response(step) for step in run.steps],
     )
+
+
+def _require_task_access(user: User) -> None:
+    _require_agent_access(user)
+    if not tasks.task_access_enabled():
+        raise HTTPException(status_code=503, detail="Durable research tasks are unavailable.",
+                            headers=PRIVATE_HEADERS)
+
+
+def _task_action(action, **kwargs) -> AgentTaskResponse:
+    try:
+        return tasks.task_response(action(**kwargs))
+    except tasks.TaskNotFound as exc:
+        raise HTTPException(status_code=404, detail="Research task not found.",
+                            headers=PRIVATE_HEADERS) from exc
+    except tasks.TaskConflict as exc:
+        raise HTTPException(status_code=409, detail=str(exc), headers=PRIVATE_HEADERS) from exc
+    except AgentInputRejected as exc:
+        raise HTTPException(status_code=422, detail=str(exc), headers=PRIVATE_HEADERS) from exc
+    except AgentBudgetUnavailable as exc:
+        raise HTTPException(status_code=503, detail=str(exc), headers=PRIVATE_HEADERS) from exc
+
+
+@router.post("/tasks", response_model=AgentTaskResponse, status_code=201,
+             dependencies=[Depends(limit_rag_request)])
+def create_task(request: AgentTaskRequest, response: Response,
+                user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    _require_task_access(user)
+    response.headers.update(PRIVATE_HEADERS)
+    return _task_action(tasks.create_task, db=db, user_id=str(user.id), request=request)
+
+
+@router.get("/tasks/{task_id}", response_model=AgentTaskResponse)
+def read_task(task_id: str, response: Response,
+              user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    _require_task_access(user)
+    response.headers.update(PRIVATE_HEADERS)
+    return _task_action(tasks.get_task, db=db, user_id=str(user.id), task_id=task_id)
+
+
+@router.post("/tasks/{task_id}/advance", response_model=AgentTaskResponse,
+             dependencies=[Depends(limit_rag_request)])
+def advance_task(task_id: str, response: Response,
+                 user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    _require_task_access(user)
+    response.headers.update(PRIVATE_HEADERS)
+    return _task_action(tasks.advance_task, db=db, user_id=str(user.id), task_id=task_id)
+
+
+@router.post("/tasks/{task_id}/cancel", response_model=AgentTaskResponse,
+             dependencies=[Depends(limit_rag_request)])
+def cancel_task(task_id: str, response: Response,
+                user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    _require_task_access(user)
+    response.headers.update(PRIVATE_HEADERS)
+    return _task_action(tasks.cancel_task, db=db, user_id=str(user.id), task_id=task_id)
