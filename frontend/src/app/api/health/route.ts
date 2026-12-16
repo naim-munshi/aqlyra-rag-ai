@@ -67,6 +67,15 @@ export async function GET() {
         requestId;
     }
 
+    // Keep rate limiting distinguishable from a sleeping backend. Do not
+    // expose upstream bodies or treat a 429 as a retryable warm-up 503.
+    if (response.status === 429) {
+      return Response.json(
+        { status: "unavailable" },
+        { status: 429, headers: { ...headers, "Retry-After": response.headers.get("retry-after") || "60" } },
+      );
+    }
+
     // A platform warm-up page or a JSON error can still return HTTP 200.
     const payload = response.ok ? await response.json().catch(() => null) : null;
     if (response.status !== 200 || payload?.status !== "ready") {
