@@ -195,7 +195,8 @@ def test_adaptive_research_requires_strict_budget_verifier_and_deadline(run_setu
 
 
 @pytest.mark.parametrize("case", ["new_evidence", "same_evidence", "accepted",
-                                   "step_limit", "budget_limit", "deadline", "refused"])
+                                   "step_limit", "budget_limit", "deadline", "refused",
+                                   "duplicate_content", "old_citation"])
 def test_adaptive_revision_is_bounded_and_preserves_scope(run_setup, monkeypatch, case):
     from app.llms.types import LLMProviderInfo
     from app.retrieval.types import RetrievalHit
@@ -216,7 +217,7 @@ def test_adaptive_revision_is_bounded_and_preserves_scope(run_setup, monkeypatch
         return RetrievalHit(
             chunk_id=str(i), document_id="owned-doc", original_filename="fiction.txt",
             parent_chunk_id=None, chunk_role="content", chunk_level=0, chunk_index=i,
-            source_label="", section_path=(), content=f"Fictional evidence {i}",
+            source_label="", section_path=(), content=f"Fictional evidence {0 if case=='duplicate_content' and i==8 else i}",
             start_page=None, end_page=None, similarity_score=0.5,
             cosine_distance=0.5, ranking_score=1/(i+1),
         )
@@ -231,7 +232,8 @@ def test_adaptive_revision_is_bounded_and_preserves_scope(run_setup, monkeypatch
         return RAGAnswerResult(
             question="Synthetic", answer_text="Insufficient" if refused else "Verified [S1]",
             is_refusal=refused, provider_name="synthetic", model_name="synthetic",
-            response_id=None, citations=() if refused else (SimpleNamespace(chunk_id="8"),),
+            response_id=None, citations=() if refused else (SimpleNamespace(
+                chunk_id="0" if case in ("accepted","old_citation") else "8"),),
             citation_count=0 if refused else 1, retrieved_count=8, context_source_count=8,
             skipped_evidence_count=0, evidence_was_truncated=False, evidence_tokens=100,
             input_tokens=None, output_tokens=None, total_tokens=None,
@@ -266,6 +268,8 @@ def test_adaptive_revision_is_bounded_and_preserves_scope(run_setup, monkeypatch
         expected={
             "new_evidence":"revised_answer_accepted",
             "same_evidence":"no_new_packed_evidence",
+            "duplicate_content":"no_new_packed_evidence",
+            "old_citation":"revised_answer_without_new_citation",
             "accepted":"initial_answer_accepted",
             "step_limit":"step_budget_exhausted",
             "budget_limit":"generation_budget_exhausted",
@@ -276,4 +280,55 @@ def test_adaptive_revision_is_bounded_and_preserves_scope(run_setup, monkeypatch
         assert len(outcome.steps)<=service.settings.AGENT_MAX_STEPS
         assert outcome.steps[-1].step_type=="output_guardrail"
     assert calls.retrieve.call_count==2
-    assert calls.answer.call_count==(1 if case in ("same_evidence","accepted","step_limit") else 2)
+    assert calls.answer.call_count==(1 if case in ("same_evidence","duplicate_content","accepted","step_limit") else 2)
+
+
+def test_adaptive_uses_actual_grounding_and_shared_generation_meter(run_setup, monkeypatch):
+    from app.llms.types import LLMGeneration, LLMProviderInfo
+    from app.rag.answer_types import INSUFFICIENT_EVIDENCE_SENTINEL
+    from app.retrieval.types import RetrievalHit
+    from app.services.rag_answer_service import answer_question
+
+    _, calls = run_setup
+    monkeypatch.setattr(service.settings, "AGENT_ADAPTIVE_RESEARCH_ENABLED", True)
+    monkeypatch.setattr(service.settings, "AGENT_STRICT_GENERATION_BUDGET_ENABLED", True)
+    monkeypatch.setattr(service.settings, "RAG_GROUNDING_VERIFIER_ENABLED", True)
+    monkeypatch.setattr(service.settings, "AGENT_MAX_INPUT_TOKENS", 12000)
+    monkeypatch.setattr(service.settings, "AGENT_MAX_OUTPUT_TOKENS", 2000)
+    monkeypatch.setattr(service.settings, "AGENT_MAX_STEPS", 7)
+    monkeypatch.setattr(service.settings, "AGENT_MAX_RETRIEVALS", 2)
+    monkeypatch.setattr(service, "_record_daily_usage", Mock())
+    monkeypatch.setattr(service, "answer_question", answer_question)
+
+    def hit(i, content):
+        return RetrievalHit(
+            chunk_id=str(i), document_id="owned-doc", original_filename="fiction.txt",
+            parent_chunk_id=None, chunk_role="content", chunk_level=0, chunk_index=i,
+            source_label="", section_path=(), content=content, start_page=None, end_page=None,
+            similarity_score=0.5, cosine_distance=0.5, ranking_score=1/(i+1),
+        )
+    original=[hit(i,f"Unrelated fictional note {i}") for i in range(8)]
+    # Make the alternative rank first in the real context packer.
+    from dataclasses import replace
+    new=replace(hit(8,"The desk opens at 09:20."),ranking_score=2.0)
+    calls.retrieve.side_effect=[original[:4],original[4:]+[new]]
+    monkeypatch.setattr(service, "order_research_evidence", lambda *a, **k: original)
+    monkeypatch.setattr(service, "prioritize_rank_coverage", lambda *a, **k: [new,*original[:-1]])
+    upstream=Mock()
+    upstream.info=LLMProviderInfo("synthetic","synthetic",100)
+    upstream.generate.side_effect=[
+        LLMGeneration(INSUFFICIENT_EVIDENCE_SENTINEL,"synthetic","synthetic",input_tokens=100,output_tokens=5),
+        LLMGeneration("The desk opens at 09:20 [S1].","synthetic","synthetic",input_tokens=200,output_tokens=20),
+        LLMGeneration("SUPPORTED","synthetic","synthetic",input_tokens=150,output_tokens=1),
+    ]
+    calls.provider.return_value=upstream
+    outcome=service.run_research_agent(db=calls.db,user_id="synthetic",
+        question="When does the desk open?",document_ids=("owned-doc",),chunk_roles=("content",))
+    assert outcome.run.metadata_json["evidence_revision_outcome"]=="revised_answer_accepted"
+    assert {source.chunk_id for source in outcome.answer.citations}=={"8"}
+    assert upstream.generate.call_count==3
+    assert "CITED SOURCES" in upstream.generate.call_args.kwargs["input_text"]
+    assert outcome.run.input_tokens==450 and outcome.run.output_tokens==26
+    assert outcome.cost_usd==Decimal("0.00047600")
+    service._record_daily_usage.assert_called_once()
+    assert service._record_daily_usage.call_args.kwargs["input_tokens"]==450

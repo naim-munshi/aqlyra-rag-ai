@@ -523,13 +523,15 @@ def run_research_agent(
                         max_sources=8, balance_source_budget=True,
                         min_similarity=-1.0, include_roles=chunk_roles,
                     )
-                    initial_sources = {
-                        source.chunk_id for source in build_evidence_context(combined_hits, config).sources
+                    initial_context = build_evidence_context(combined_hits, config)
+                    revised_context = build_evidence_context(revised_hits, config)
+                    initial_ids = {source.chunk_id for source in initial_context.sources}
+                    initial_text = {" ".join(source.content.split()) for source in initial_context.sources}
+                    newly_packed = {
+                        source.chunk_id for source in revised_context.sources
+                        if source.chunk_id not in initial_ids
+                        and " ".join(source.content.split()) not in initial_text
                     }
-                    revised_sources = {
-                        source.chunk_id for source in build_evidence_context(revised_hits, config).sources
-                    }
-                    newly_packed = revised_sources - initial_sources
                     recovery_reason = "no_new_packed_evidence"
                     if newly_packed:
                         _check_deadline(expires_at, "evidence_revision")
@@ -555,6 +557,9 @@ def run_research_agent(
                             if revised_answer.is_refusal or not revised_answer.citations:
                                 recovery_reason = "revised_answer_refused"
                                 recovery_status = "refused"
+                            elif not any(source.chunk_id in newly_packed for source in revised_answer.citations):
+                                recovery_reason = "revised_answer_without_new_citation"
+                                recovery_status = "refused"
                             else:
                                 answer = revised_answer
                                 recovery_reason = "revised_answer_accepted"
@@ -567,6 +572,9 @@ def run_research_agent(
                             latency_ms=(time.perf_counter() - revision_started) * 1000,
                             status=recovery_status,
                         ))
+
+        if adaptive:
+            _check_deadline(expires_at, "final_verification")
 
         # Final citation gate is fail-closed. The core RAG service already
         # validates citations and grounding; this is an additional agent boundary.
