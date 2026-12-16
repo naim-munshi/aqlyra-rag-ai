@@ -98,6 +98,9 @@ class AgentUsageDashboardResponse(BaseModel):
 
 class AgentTaskRequest(AgentResearchRequest):
     idempotency_key: UUID
+    # Explicit, non-renewing lifetime for starting bounded stages; not a grant
+    # to continue a provider call after cancellation or expiry.
+    execution_window_seconds: int = Field(default=21600, ge=60, le=21600)
     # Freeze an explicit document scope; no implicit future documents.
     document_ids: list[str] = Field(min_length=1, max_length=50)
 

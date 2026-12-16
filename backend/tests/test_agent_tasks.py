@@ -112,6 +112,39 @@ def test_task_api_owner_scope_cancel_and_production_gate(task_setup,client,monke
     assert client.get(url,headers=headers).status_code==503
 
 
+def test_expired_task_never_dispatches(task_setup,db_session,monkeypatch):
+    from datetime import timedelta
+    from app.core.datetime_utils import utc_now_naive
+    owner,_,_,_,doc=task_setup
+    req=AgentTaskRequest(question="When does the desk open?",document_ids=[doc],
+                         idempotency_key=uuid4(),execution_window_seconds=60)
+    task=tasks.create_task(db=db_session,user_id=owner,request=req)
+    task_id=task.id
+    assert tasks.advance_task(db=db_session,user_id=owner,task_id=task_id,
+                              expected_status="queued").status=="planned"
+    task.created_at=utc_now_naive()-timedelta(seconds=45)
+    db_session.commit()
+    monkeypatch.setattr(tasks,"run_research_agent",lambda **kw:pytest.fail("expired dispatch"))
+    result=tasks.advance_task(db=db_session,user_id=owner,task_id=task_id,expected_status="planned")
+    assert result.status=="failed"
+    assert result.metadata_json["outcome"]=="authorization_expired_or_revoked"
+
+
+def test_revoked_epoch_never_dispatches(task_setup,db_session,monkeypatch):
+    from app.models.user import User
+    owner,_,_,_,doc=task_setup
+    task_id=tasks.create_task(db=db_session,user_id=owner,request=request_for(doc)).id
+    assert tasks.advance_task(db=db_session,user_id=owner,task_id=task_id,
+                              expected_status="queued").status=="planned"
+    user=db_session.get(User,owner)
+    user.auth_epoch+=1
+    db_session.commit()
+    monkeypatch.setattr(tasks,"run_research_agent",lambda **kw:pytest.fail("revoked dispatch"))
+    result=tasks.advance_task(db=db_session,user_id=owner,task_id=task_id,expected_status="planned")
+    assert result.status=="failed"
+    assert result.metadata_json["outcome"]=="authorization_expired_or_revoked"
+
+
 def test_changed_execution_budget_requires_new_task(task_setup,db_session,monkeypatch):
     owner,_,_,_,doc=task_setup
     task_id=tasks.create_task(db=db_session,user_id=owner,request=request_for(doc)).id

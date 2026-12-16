@@ -7,6 +7,7 @@ No global worker, owner fallback, schema migration or background thread.
 from __future__ import annotations
 
 import uuid
+from datetime import timedelta
 from decimal import Decimal
 
 from sqlalchemy import select
@@ -17,6 +18,7 @@ from app.config.settings import settings
 from app.core.datetime_utils import utc_now_naive
 from app.models.agent_trace import AgentRun
 from app.models.document import Document
+from app.models.user import User
 from app.schemas.agent_harness import AgentTaskRequest, AgentTaskResponse
 from app.services.agent_harness_service import (
     AgentBudgetUnavailable, build_research_plan, run_research_agent, validate_agent_input,
@@ -67,6 +69,32 @@ def _execution_profile() -> dict:
           "AGENT_OUTPUT_PRICE_PER_1M_USD","AGENT_MULTI_QUERY_FUSION_ENABLED",
           "LLM_PROVIDER","LLM_MODEL","CLOUDFLARE_LLM_FALLBACK_ENABLED")
     return {key:getattr(settings,key) for key in keys}
+
+
+def _authorization_epoch(db: Session, user_id: str) -> int:
+    # This runs inside the already authenticated tenant session. A worker
+    # must never manufacture a tenant binding from a task identifier.
+    user=db.scalar(select(User).where(User.id==user_id).with_for_update()
+                   .execution_options(populate_existing=True))
+    if (user is None or not user.is_active or
+            (settings.EMAIL_VERIFICATION_REQUIRED and user.email_verified_at is None)):
+        raise TaskNotFound("Research task not found.")
+    return user.auth_epoch
+
+
+def _authorization_valid(db: Session, user_id: str, task: AgentRun) -> bool:
+    meta=task.metadata_json
+    duration=meta.get("request",{}).get("execution_window_seconds")
+    epoch=meta.get("authorization_epoch")
+    if type(duration) is not int or not 60 <= duration <= 21600 or type(epoch) is not int:
+        return False
+    if _authorization_epoch(db,user_id)!=epoch:
+        return False
+    # Do not begin a stage if the full configured run deadline cannot fit.
+    deadline=settings.AGENT_RUN_DEADLINE_SECONDS
+    return (deadline is not None and
+            utc_now_naive()+timedelta(seconds=deadline) <=
+            task.created_at+timedelta(seconds=duration))
 
 
 def _owned_scope(db: Session, user_id: str, ids: list[str]) -> None:
@@ -130,6 +158,7 @@ def create_task(*, db: Session, user_id: str, request: AgentTaskRequest) -> Agen
     _require_execution_settings()
     question=validate_agent_input(request.question)
     scope=request.model_dump(mode="json",exclude={"question","idempotency_key"})
+    epoch=_authorization_epoch(db,user_id)
     _owned_scope(db,user_id,scope["document_ids"])
     task_id=str(uuid.uuid5(_TASK_NAMESPACE,user_id+":"+str(request.idempotency_key)))
     # The primary key provides atomic idempotency across concurrent requests.
@@ -139,6 +168,7 @@ def create_task(*, db: Session, user_id: str, request: AgentTaskRequest) -> Agen
         question_redacted=question,status="queued",guardrail_status="passed",
         cost_usd=Decimal("0"),cost_basis="task_control_only",
         metadata_json={"kind":_KIND,"request":scope,"queries":[],
+                       "authorization_epoch":epoch,
                        "execution_profile":_execution_profile()},
         created_at=utc_now_naive(),
     ).on_conflict_do_nothing(index_elements=[AgentRun.id]))
@@ -196,6 +226,10 @@ def advance_task(*, db: Session, user_id: str, task_id: str, expected_status: st
         db.rollback()
         raise TaskConflict("Invalid task state.")
     _require_execution_settings()
+    if not _authorization_valid(db,user_id,task):
+        _finish(task,"failed","authorization_expired_or_revoked")
+        db.commit()
+        return task
     if task.metadata_json.get("execution_profile")!=_execution_profile():
         db.rollback()
         raise TaskConflict("Research execution settings changed; create a new task.")
