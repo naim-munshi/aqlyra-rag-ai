@@ -72,3 +72,80 @@ def test_worker_grant_feature_disabled_by_default(task_setup,client):
     _,headers,_,_,doc=task_setup
     url=_task(client,headers,doc)
     assert client.post(url+"/worker-grant",headers=headers,json={}).status_code==503
+
+
+@pytest.mark.parametrize("change", ["revoke", "rotate", "epoch", "document"])
+def test_worker_rechecks_authority_between_model_calls(
+    change, grant_setup, client, db_session, monkeypatch,
+):
+    """A separate owner transaction commits while the first draft is in flight."""
+    from sqlalchemy import text
+    from sqlalchemy.orm import Session
+
+    from app.llms.types import LLMGeneration, LLMProviderInfo
+    from app.models.agent_trace import AgentRun
+    from app.models.document import Document
+    from app.services import agent_harness_service as harness
+
+    owner, headers, _, _, doc, _ = grant_setup
+    url = _task(client, headers, doc)
+    task_id = url.rsplit("/", 1)[1]
+    grant = _grant(client, headers, url)
+    endpoint = url + "/worker/advance"
+    planned = client.post(endpoint, headers=grant, json={"expected_status": "queued"})
+    assert planned.json()["status"] == "planned"
+    changed = []
+
+    def draft(**kwargs):
+        if changed:
+            return LLMGeneration("SUPPORTED", "synthetic", "synthetic", input_tokens=80, output_tokens=1)
+        with Session(db_session.get_bind()) as other:
+            other.execute(text("SET LOCAL lock_timeout = '1500ms'"))
+            epoch = other.get(User, owner).auth_epoch
+            auth = dict(db=other, user_id=owner, task_id=task_id, authenticated_epoch=epoch)
+            if change == "revoke":
+                tasks.revoke_worker_grant(**auth)
+            elif change == "rotate":
+                tasks.create_worker_grant(**auth, duration_seconds=3600)
+            elif change == "epoch":
+                other.get(User, owner).auth_epoch += 1
+                other.commit()
+            else:
+                other.get(Document, doc).checksum_sha256 = "f" * 64
+                other.commit()
+            changed.append(change)
+        return LLMGeneration("The desk opens at 09:20 [S1].", "synthetic", "synthetic",
+                             input_tokens=100, output_tokens=20)
+
+    provider = Mock()
+    provider.info = LLMProviderInfo("synthetic", "synthetic", 100)
+    provider.generate.side_effect = draft
+    settle = Mock()
+    monkeypatch.setattr(harness, "create_configured_llm_provider", lambda: provider)
+    monkeypatch.setattr(harness, "with_cloudflare_fallback", lambda p: p)
+    monkeypatch.setattr(harness, "_reserve_daily_budget", lambda *a: ("synthetic", "2026-12-16", 3600))
+    monkeypatch.setattr(harness, "_settle_daily_budget", settle)
+    result = client.post(endpoint, headers=grant, json={"expected_status": "planned"})
+    assert changed == [change]
+    assert provider.generate.call_count == 1
+    assert result.status_code == 200 and result.json()["status"] == "failed"
+    settle.assert_not_called()
+    with Session(db_session.get_bind()) as check:
+        parent = check.get(AgentRun, task_id)
+        child = check.get(AgentRun, parent.metadata_json["child_run_id"])
+        assert child.status == "failed" and not child.answer_redacted
+        assert parent.status == "failed"
+        assert parent.metadata_json["generation_ledger"]["reserved_usd"] != "0"
+
+
+def test_task_document_change_before_claim_never_dispatches(task_setup, db_session, monkeypatch):
+    from app.models.document import Document
+
+    owner, _, _, _, doc = task_setup
+    task_id = tasks.create_task(db=db_session, user_id=owner, request=request_for(doc)).id
+    tasks.advance_task(db=db_session, user_id=owner, task_id=task_id, expected_status="queued")
+    db_session.get(Document, doc).checksum_sha256 = "f" * 64
+    db_session.commit()
+    monkeypatch.setattr(tasks, "run_research_agent", lambda **kw: pytest.fail("changed scope dispatched"))
+    with pytest.raises(tasks.TaskNotFound):
+        tasks.advance_task(db=db_session, user_id=owner, task_id=task_id, expected_status="planned")
