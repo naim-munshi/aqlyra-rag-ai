@@ -3,6 +3,12 @@ from fastapi.testclient import TestClient
 from app.config.settings import settings
 
 
+def assert_private_voice(response):
+    assert response.headers["cache-control"] == "private, no-store"
+    assert response.headers["pragma"] == "no-cache"
+    assert response.headers["expires"] == "0"
+
+
 USER = {
     "username": "voiceuser",
     "email": "voiceuser@example.com",
@@ -90,6 +96,7 @@ def test_voice_session_requires_authentication(
     )
 
     assert response.status_code == 401
+    assert_private_voice(response)
 
 
 def test_authenticated_user_can_create_voice_session(
@@ -112,6 +119,7 @@ def test_authenticated_user_can_create_voice_session(
     )
 
     assert response.status_code == 200
+    assert_private_voice(response)
 
     payload = response.json()
 
@@ -157,7 +165,20 @@ def test_voice_session_fails_cleanly_without_config(
     )
 
     assert response.status_code == 503
+    assert_private_voice(response)
 
     assert response.json()["detail"] == (
         "Voice service is not configured"
     )
+
+
+def test_voice_validation_and_status_never_cache(client: TestClient, monkeypatch) -> None:
+    headers = authenticate(client)
+    configure_livekit(monkeypatch)
+    invalid = client.post("/api/v1/voice/session", headers=headers, json={"mode": "invalid"})
+    assert invalid.status_code == 422
+    assert_private_voice(invalid)
+    for auth, expected in (({}, 401), (headers, 200)):
+        response = client.get("/api/v1/voice/status", headers=auth)
+        assert response.status_code == expected
+        assert_private_voice(response)
