@@ -1,4 +1,11 @@
--r requirements.txt
-livekit-agents==1.6.10
-livekit-plugins-groq==1.6.10
-livekit-plugins-silero==1.6.10
+-r requirements-common.txt
+# Keep the newer voice SDK separate from Core's Instructor/OpenAI 2 stack.
+openai==3.19.0
+jiter==0.16.0
+livekit-agents==1.8.8
+livekit-plugins-openai==1.8.8
+livekit-plugins-groq==1.8.8
+livekit-plugins-silero==1.8.8
+opentelemetry-api==1.45.2
+opentelemetry-sdk==1.45.2
+opentelemetry-exporter-otlp==1.45.2
