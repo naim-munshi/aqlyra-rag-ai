@@ -99,6 +99,23 @@ jobs:
           site="$("$venv/bin/python" -c 'import sysconfig; print(sysconfig.get_paths()["purelib"])')"
           pip-audit --strict --path "$site"
 
+      - name: Exercise installed voice worker and shared SDK adapters offline
+        if: matrix.scope == 'voice' && !cancelled()
+        working-directory: backend
+        env:
+          APP_ENV: test
+          SECRET_KEY: test-only-offline-worker-secret-key
+          DATABASE_URL: postgresql+psycopg://postgres:postgres@localhost:5432/aqlyra_rag_ai_test
+          EMBEDDING_PROVIDER: deterministic
+          LLM_PROVIDER: deterministic
+        run: |
+          set -Eeuo pipefail
+          python="$RUNNER_TEMP/aqlyra-audit-env/bin/python"
+          "$python" -c 'from livekit import agents; from livekit.plugins import groq, silero'
+          "$python" -m pytest -q --noconftest \
+            tests/test_voice_worker_runtime.py tests/test_openai_llm_provider.py \
+            tests/test_openai_llm_streaming.py tests/test_openai_embedding_provider.py
+
   image-dependencies:
     name: Container vulnerability audit (${{ matrix.scope }})
     runs-on: ubuntu-latest

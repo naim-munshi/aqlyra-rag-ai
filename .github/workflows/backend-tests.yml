@@ -70,7 +70,9 @@ jobs:
         with:
           python-version: "3.13"
           cache: pip
-          cache-dependency-path: backend/requirements.txt
+          cache-dependency-path: |
+            backend/requirements.txt
+            backend/requirements-common.txt
 
       - name: Install PostgreSQL client
         run: |

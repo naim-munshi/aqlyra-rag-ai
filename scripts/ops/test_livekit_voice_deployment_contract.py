@@ -36,6 +36,7 @@ if [[ "$1" == "agent" && "$2" == "create" ]]; then
   [[ "$secret_file" != "$PWD/"* ]]
   [[ ! -e "$PWD/voice.env" ]]
   [[ ! -e "$PWD/.env" ]]
+  [[ -f "$PWD/requirements-common.txt" && -f "$PWD/requirements-voice.txt" ]]
   printf '[project]\nsubdomain = "synthetic"\n[agent]\nid = "CA_SYNTHETIC"\n' > livekit.toml
   exit 0
 fi
@@ -78,7 +79,7 @@ class LiveKitVoiceDeploymentContractTests(unittest.TestCase):
         (self.backend / "app").mkdir(parents=True)
         for filename in (
             "Dockerfile.voice",
-            "requirements.txt",
+            "requirements-common.txt",
             "requirements-voice.txt",
             ".dockerignore",
         ):

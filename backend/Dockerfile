@@ -14,7 +14,7 @@ RUN python -m venv "$VIRTUAL_ENV"
 
 WORKDIR /build
 
-COPY requirements.txt ./requirements.txt
+COPY requirements.txt requirements-common.txt ./
 
 RUN python -m pip install \
         --no-cache-dir \
