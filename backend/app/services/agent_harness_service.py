@@ -28,7 +28,9 @@ from app.llms.types import LLMGeneration, LLMProvider, LLMProviderInfo, LLMStrea
 from app.llms.cloudflare_fallback import CloudflareFallback, with_cloudflare_fallback
 from app.models.agent_trace import AgentDailyUsage, AgentRun, AgentStep
 from app.retrieval import RetrievalQuery
-from app.retrieval.research_evidence import order_research_evidence
+from app.retrieval.research_evidence import order_research_evidence, prioritize_rank_coverage
+from app.rag.context_builder import build_evidence_context
+from app.rag.types import EvidenceContextConfig
 from app.services.agent_statement_limit import cap_agent_statements
 from app.services.rag_answer_service import (
     INSUFFICIENT_EVIDENCE_MESSAGE,
@@ -230,25 +232,41 @@ def validate_agent_input(question: str) -> str:
 
 
 def build_research_plan(question: str, max_queries: int = 3) -> tuple[str, ...]:
-    """Create a deterministic, bounded plan; the agent never invents tool names."""
+    """Bounded multilingual clause coverage; no new tools or model calls.
+
+    Keep the original query first to preserve subject context. Then cover
+    distinct question clauses, including scripts that omit sentence spaces.
+    De-duplicate the actual bounded query, not its untruncated precursor.
+    """
     if not 1 <= max_queries <= 3:
         raise ValueError("max_queries must be between 1 and 3")
+    full = " ".join(question.split())
     clauses = [
         part.strip(" \t-•")
-        for part in re.split(r"(?<=[?？.!。！？])\s+|\n+|\s+(?:and|also|এবং|そして)\s+", question, flags=re.IGNORECASE)
+        for part in re.split(
+            r"(?<=[?!.])\s+|(?<=[。！？।])|\n+"
+            r"|\s+(?:and|also|এবং)\s+|(?:そして|さらに|また、)",
+            question, flags=re.IGNORECASE,
+        )
         if part.strip(" \t-•")
     ]
-    candidates = [question.strip(), *clauses]
+    # The last requested clause is often the action or comparison target.
+    # With three retrievals, preserve the first and final independent parts.
+    # Single-hop questions still perform just one lookup.
+    independent = clauses if len(clauses) <= 2 else [clauses[0], clauses[-1], *clauses[1:-1]]
+    candidates = [full, *independent]
     result: list[str] = []
     seen: set[str] = set()
     for candidate in candidates:
-        normalized = candidate.casefold()
+        bounded = " ".join(candidate.split())[:500].strip()
+        normalized = bounded.casefold()
         if normalized and normalized not in seen:
             seen.add(normalized)
-            result.append(candidate[:500])
+            result.append(bounded)
         if len(result) >= max_queries:
             break
-    return tuple(result or [question[:500]])
+    return tuple(result or [full[:500]])
+
 
 
 def _budget_key(user_id: str, usage_date: str) -> str:
@@ -276,6 +294,11 @@ def _maximum_reservation(input_rate: Decimal, output_rate: Decimal) -> Decimal:
         input_cap * input_rate + output_cap * output_rate
     ) / Decimal(1_000_000)
     return reserve.quantize(Decimal("0.00000001"), rounding=ROUND_HALF_UP)
+
+
+def maximum_generation_reservation() -> Decimal:
+    """Configured generation allowance; excludes embeddings/unreported attempts."""
+    return _maximum_reservation(*_pricing())
 
 
 def _reserve_daily_budget(user_id: str, reserve: Decimal) -> tuple[str, str, int]:
@@ -354,12 +377,30 @@ def run_research_agent(
     *, db: Session, user_id: str, question: str,
     document_ids: tuple[str, ...] = (), chunk_roles: tuple[str, ...] = ("content", "summary"),
     top_k: int = 8, max_context_tokens: int = 2_400,
+    execution_run_id: str | None = None,
+    execution_budget_ceiling: Decimal | None = None,
+    expanded_evidence: bool = False,
 ) -> AgentExecutionResult:
     if not settings.AGENT_HARNESS_ENABLED:
         raise AgentBudgetUnavailable("The research agent is not enabled.")
+    if expanded_evidence and (execution_run_id is None or execution_budget_ceiling is None):
+        raise AgentBudgetUnavailable("Expanded evidence requires a durable task claim.")
     safe_question = validate_agent_input(question)
+    adaptive = settings.AGENT_ADAPTIVE_RESEARCH_ENABLED
+    if adaptive and (
+        not settings.AGENT_STRICT_GENERATION_BUDGET_ENABLED
+        or not settings.RAG_GROUNDING_VERIFIER_ENABLED
+        or settings.AGENT_RUN_DEADLINE_SECONDS is None
+    ):
+        raise AgentBudgetUnavailable(
+            "Adaptive research requires strict generation budgeting, grounding verification and a deadline."
+        )
     input_rate, output_rate = _pricing()
     reserve = _maximum_reservation(input_rate, output_rate)
+    if execution_budget_ceiling is not None and (
+        not execution_budget_ceiling.is_finite() or execution_budget_ceiling < reserve
+    ):
+        raise AgentBudgetUnavailable("Task generation reservation exceeds its authorization.")
     if reserve > Decimal(str(settings.AGENT_DAILY_BUDGET_USD)):
         raise AgentBudgetUnavailable("Configured per-run maximum exceeds the daily budget.")
     duration = settings.AGENT_RUN_DEADLINE_SECONDS
@@ -367,7 +408,8 @@ def run_research_agent(
     budget_key, usage_date, budget_ttl = _reserve_daily_budget(user_id, reserve)
 
     started = time.perf_counter()
-    run_id = str(uuid.uuid4())
+    # Only the server-side durable task controller may supply a child ID.
+    run_id = execution_run_id or str(uuid.uuid4())
     trace_id = str(uuid.uuid4())
     created = utc_now_naive()
     run = AgentRun(
@@ -411,6 +453,7 @@ def run_research_agent(
         provider = with_cloudflare_fallback(create_configured_llm_provider())
         if isinstance(provider, (GroqLLMProvider, CloudflareFallback)):
             provider.check_available()
+        retrieval_limit = min(top_k, 12 if expanded_evidence else 6)
         query_hits: list[list[Any]] = []
         retrieval_summaries: list[dict[str, Any]] = []
         for offset, query_text in enumerate(queries):
@@ -421,7 +464,7 @@ def run_research_agent(
             hits = _retrieve_rag_hits(
                 db=db,
                 query=RetrievalQuery(
-                    user_id=user_id, text=query_text, top_k=min(top_k, 6),
+                    user_id=user_id, text=query_text, top_k=retrieval_limit,
                     document_ids=document_ids, chunk_roles=chunk_roles,
                 ),
             )
@@ -435,7 +478,7 @@ def run_research_agent(
             steps.append(_step(
                 run_id=run_id, index=len(steps), step_type="tool_call",
                 tool_name="knowledge.search_documents",
-                input_summary={"query": query_text, "top_k": min(top_k, 6), "document_scope_count": len(document_ids)},
+                input_summary={"query": query_text, "top_k": retrieval_limit, "document_scope_count": len(document_ids)},
                 output_summary={"hit_count": len(hits), "chunk_ids": [hit.chunk_id for hit in hits[:8]]},
                 latency_ms=latency,
             ))
@@ -444,6 +487,9 @@ def run_research_agent(
         combined_hits = order_research_evidence(
             query_hits, limit=min(24, max(top_k, top_k * 2)), use_rank_fusion=fusion_enabled,
         )
+
+        if expanded_evidence:
+            combined_hits = prioritize_rank_coverage(query_hits, limit=min(24, max(top_k, top_k * 2)))
 
         _check_deadline(expires_at, "synthesis")
         allowance = None
@@ -476,6 +522,78 @@ def run_research_agent(
             latency_ms=synthesis_latency,
             status="refused" if answer.is_refusal else "completed",
         ))
+
+        # A failed draft is not evidence. Retry at most once, using only
+        # already retrieved, owner-scoped material that changes the actual
+        # packed source set. Keep every original query and the final gate.
+        recovery_reason = "disabled"
+        if adaptive:
+            recovery_reason = "initial_answer_accepted"
+            if answer.is_refusal:
+                recovery_reason = "step_budget_exhausted"
+                if len(steps) + 2 <= settings.AGENT_MAX_STEPS:
+                    _check_deadline(expires_at, "evidence_revision")
+                    revised_hits = prioritize_rank_coverage(
+                        query_hits, limit=min(24, max(top_k, top_k * 2)),
+                    )
+                    config = EvidenceContextConfig(
+                        max_context_tokens=max_context_tokens,
+                        max_source_tokens=min(700, max_context_tokens),
+                        max_sources=8, balance_source_budget=True,
+                        min_similarity=-1.0, include_roles=chunk_roles,
+                    )
+                    initial_context = build_evidence_context(combined_hits, config)
+                    revised_context = build_evidence_context(revised_hits, config)
+                    initial_ids = {source.chunk_id for source in initial_context.sources}
+                    initial_text = {" ".join(source.content.split()) for source in initial_context.sources}
+                    newly_packed = {
+                        source.chunk_id for source in revised_context.sources
+                        if source.chunk_id not in initial_ids
+                        and " ".join(source.content.split()) not in initial_text
+                    }
+                    recovery_reason = "no_new_packed_evidence"
+                    if newly_packed:
+                        _check_deadline(expires_at, "evidence_revision")
+                        revision_started = time.perf_counter()
+                        try:
+                            with research_attempt_deadline(expires_at, disable_retries=True):
+                                revised_answer = answer_question(
+                                    db=db, user_id=user_id, question=safe_question,
+                                    retrieval_question=safe_question, top_k=top_k,
+                                    document_ids=document_ids, chunk_roles=chunk_roles,
+                                    max_context_tokens=max_context_tokens,
+                                    max_source_tokens=min(700, max_context_tokens),
+                                    max_sources=8, provider=usage_meter,
+                                    precomputed_hits=revised_hits,
+                                )
+                        except AgentBudgetExceeded:
+                            # Preserve the already safe refusal. The same
+                            # allowance still accounts for attempted calls.
+                            recovery_reason = "generation_budget_exhausted"
+                            recovery_status = "abstained"
+                        else:
+                            _check_deadline(expires_at, "evidence_revision")
+                            if revised_answer.is_refusal or not revised_answer.citations:
+                                recovery_reason = "revised_answer_refused"
+                                recovery_status = "refused"
+                            elif not any(source.chunk_id in newly_packed for source in revised_answer.citations):
+                                recovery_reason = "revised_answer_without_new_citation"
+                                recovery_status = "refused"
+                            else:
+                                answer = revised_answer
+                                recovery_reason = "revised_answer_accepted"
+                                recovery_status = "completed"
+                        steps.append(_step(
+                            run_id=run_id, index=len(steps), step_type="evidence_revision",
+                            input_summary={"new_packed_source_count": len(newly_packed)},
+                            output_summary={"outcome": recovery_reason,
+                                            "citation_count": answer.citation_count},
+                            latency_ms=(time.perf_counter() - revision_started) * 1000,
+                            status=recovery_status,
+                        ))
+
+        if adaptive:
+            _check_deadline(expires_at, "final_verification")
 
         # Final citation gate is fail-closed. The core RAG service already
         # validates citations and grounding; this is an additional agent boundary.
@@ -562,6 +680,13 @@ def run_research_agent(
         run.metadata_json = {
             **(run.metadata_json or {}),
             "query_count": len(queries),
+            "adaptive_research": adaptive,
+            "expanded_evidence": expanded_evidence,
+            "generation_attempted": bool(usage_meter.generation_count or (allowance is not None and (allowance.input_used or allowance.output_used))),
+            "evidence_shortage_without_generation": bool(answer.is_refusal and getattr(answer, "context_source_count", None) == 0
+                and not usage_meter.generation_count and allowance is not None
+                and not allowance.input_used and not allowance.output_used),
+            "evidence_revision_outcome": recovery_reason,
             "retrieval_count": len(retrieval_summaries),
             "unique_chunks": len(combined_hits),
             "retrieval_ranking": (

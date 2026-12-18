@@ -43,7 +43,11 @@ from app.schemas.conversation import (
     ConversationUpdate,
     MessageResponse,
 )
-from app.services.smart_web_router import route_web_request
+from app.services.smart_web_router import route_web_request, can_recover_public_profile
+from app.services.reasoning_policy import select_public_reasoning_mode
+from app.services.agent_harness_service import (
+    AgentInputRejected, AgentBudgetExceeded, AgentBudgetUnavailable, AgentRunDeadlineExceeded,
+)
 from app.services.web_research_service import (
     WebResearchUnavailable,
     WebResearchEvidenceError,
@@ -240,6 +244,14 @@ def create_message_endpoint(
             web_mode=request.web_mode,
         )
 
+    except AgentInputRejected as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    except AgentBudgetExceeded as exc:
+        raise HTTPException(status_code=429, detail=str(exc)) from exc
+    except AgentBudgetUnavailable as exc:
+        raise HTTPException(status_code=503, detail=str(exc)) from exc
+    except AgentRunDeadlineExceeded as exc:
+        raise HTTPException(status_code=504, detail="Knowledge research ran out of time.") from exc
     except WebResearchUnavailable as exc:
         raise HTTPException(status_code=503, detail="Web research provider unavailable or unconfigured") from exc
     except WebResearchEvidenceError as exc:
@@ -502,7 +514,11 @@ def create_message_stream_endpoint(
                 else user_content
             )
             selected_web = (
-                route_web_request(public_question, request.web_mode)
+                select_public_reasoning_mode(
+                    public_question, request.web_mode,
+                    route_web_request(public_question, request.web_mode),
+                    user_id=user_id,
+                )
                 if not request.document_ids
                 else None
             )
@@ -511,7 +527,11 @@ def create_message_stream_endpoint(
                     "tool_status",
                     {"tool": "web", "status": "searching", "mode": selected_web},
                 )
-            if request.document_ids or selected_web is not None:
+            # Buffer only eligible profile queries so a knowledge-gap draft
+            # cannot be streamed/persisted before the bounded recovery attempt.
+            # Ordinary conversation keeps the existing true streaming path.
+            if (request.document_ids or selected_web is not None
+                    or can_recover_public_profile(public_question, request.web_mode)):
                 result = execute_chat_turn(
                     db=db,
                     conversation=conversation,

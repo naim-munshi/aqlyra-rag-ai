@@ -7,7 +7,7 @@ from pathlib import Path
 
 from app.rag.context_builder import build_evidence_context
 from app.rag.types import EvidenceContextConfig
-from app.retrieval.research_evidence import order_research_evidence
+from app.retrieval.research_evidence import order_research_evidence, prioritize_rank_coverage
 from app.retrieval.types import RetrievalHit
 
 
@@ -30,8 +30,12 @@ def prioritize_query_leaders(groups: list[list[RetrievalHit]], *, limit: int) ->
     ]
 
 
-def replay(cases: list[dict], *, source_limit: int, include_query_leaders: bool = False) -> dict:
+
+def replay(cases: list[dict], *, source_limit: int, include_query_leaders: bool = False,
+           include_rank_coverage: bool = False) -> dict:
     modes = ("legacy", "fusion", "query_leaders") if include_query_leaders else ("legacy", "fusion")
+    if include_rank_coverage:
+        modes += ("rank_coverage",)
     results = []
     for case in cases:
         groups = [
@@ -52,6 +56,8 @@ def replay(cases: list[dict], *, source_limit: int, include_query_leaders: bool 
         for mode in modes:
             if mode == "query_leaders":
                 hits = prioritize_query_leaders(groups, limit=10)
+            elif mode == "rank_coverage":
+                hits = prioritize_rank_coverage(groups, limit=10)
             else:
                 hits = order_research_evidence(groups, limit=10, use_rank_fusion=mode == "fusion")
             context = build_evidence_context(
@@ -84,16 +90,20 @@ def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--source-limit", type=int, choices=range(1, 9), default=8)
     parser.add_argument("--query-leaders", action="store_true", help="include the offline-only variant")
+    parser.add_argument("--rank-coverage", action="store_true", help="include the offline-only rank coverage candidate")
     parser.add_argument(
-        "--fixture", choices=("v1", "query-coverage"), default="v1",
+        "--fixture", choices=("v1", "query-coverage", "multilingual-coverage"), default="v1",
         help="versioned synthetic fixture",
     )
     args = parser.parse_args()
     fixture = Path(__file__).with_name(
-        "agent_evidence_replay_v1.json" if args.fixture == "v1" else "agent_query_coverage_v1.json"
+        {"v1": "agent_evidence_replay_v1.json",
+         "query-coverage": "agent_query_coverage_v1.json",
+         "multilingual-coverage": "agent_multilingual_coverage_v1.json"}[args.fixture]
     )
     cases = json.loads(fixture.read_text(encoding="utf-8"))
-    report = replay(cases, source_limit=args.source_limit, include_query_leaders=args.query_leaders)
+    report = replay(cases, source_limit=args.source_limit, include_query_leaders=args.query_leaders,
+                    include_rank_coverage=args.rank_coverage)
     print(json.dumps(report, indent=2, ensure_ascii=False))
 
 
