@@ -3,6 +3,7 @@ import time
 from dataclasses import dataclass, replace
 
 from app.rag.answer_types import INSUFFICIENT_EVIDENCE_SENTINEL
+from app.rag.citation_validator import normalize_terminal_refusal
 
 from sqlalchemy.orm import Session
 
@@ -421,6 +422,7 @@ def answer_question(
     repair_ms = 0.0
     verifier_calls = 0
     repair_calls = 0
+    terminal_refusal_normalized = False
 
     active_grounding_verifier = (
         grounding_verifier
@@ -437,6 +439,11 @@ def answer_question(
         )
 
     for validation_attempt in range(3):
+        # The blocking provider has returned a complete draft. An explicit
+        # terminal refusal needs no costly repair; discard its entire prefix.
+        normalized = normalize_terminal_refusal(draft)
+        terminal_refusal_normalized |= normalized is not draft
+        draft = normalized
         try:
             validation_started = time.perf_counter()
             try:
@@ -523,10 +530,11 @@ def answer_question(
     logger.info(
         "rag_stage_latency_ms retrieval=%.2f context=%.2f "
         "generation=%.2f citation=%.2f verifier=%.2f repair=%.2f "
-        "verifier_calls=%d repair_calls=%d refused=%s",
+        "verifier_calls=%d repair_calls=%d refused=%s terminal_refusal_normalized=%s",
         retrieval_ms, context_ms, generation_ms, citation_ms,
         verifier_ms, repair_ms, verifier_calls, repair_calls,
         str(validated.is_refusal).lower(),
+        str(terminal_refusal_normalized).lower(),
     )
     return RAGAnswerResult(
         question=cleaned_question,

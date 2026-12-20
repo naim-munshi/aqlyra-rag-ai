@@ -1,5 +1,7 @@
 from datetime import date, datetime
+from decimal import Decimal
 from typing import Any, Literal
+from uuid import UUID
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
@@ -93,3 +95,59 @@ class AgentDailyUsageResponse(BaseModel):
 class AgentUsageDashboardResponse(BaseModel):
     daily_budget_usd: float
     daily_usage: list[AgentDailyUsageResponse]
+
+
+class AgentTaskRequest(AgentResearchRequest):
+    idempotency_key: UUID
+    # Explicit, non-renewing lifetime for starting bounded stages; not a grant
+    # to continue a provider call after cancellation or expiry.
+    execution_window_seconds: int = Field(default=21600, ge=60, le=21600)
+    # Optional explicit generation-only ceiling. Omission authorizes at most
+    # the existing single bounded Harness reservation, not future stages.
+    generation_budget_usd: Decimal | None = Field(default=None, ge=0, le=100, max_digits=11, decimal_places=8)
+    max_research_stages: Literal[1, 2] = 1
+    # Freeze an explicit document scope; no implicit future documents.
+    document_ids: list[str] = Field(min_length=1, max_length=50)
+
+    @field_validator("document_ids")
+    @classmethod
+    def bounded_scope_ids(cls, values: list[str]) -> list[str]:
+        if any(len(value)>128 for value in values):
+            raise ValueError("Invalid document scope")
+        return values
+
+
+class AgentTaskAdvanceRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    expected_status: Literal["queued", "planned", "running", "replanned", "recovery_running"]
+
+
+class AgentTaskResponse(BaseModel):
+    id: str
+    status: Literal["queued", "planned", "running", "replanned", "recovery_running", "completed", "refused", "failed", "cancelled"]
+    question_redacted: str
+    queries: list[str]
+    document_scope_count: int
+    child_run_id: str | None
+    created_at: datetime
+    completed_at: datetime | None
+    outcome: str | None
+    execution_may_be_in_progress: bool
+    generation_budget_usd: Decimal | None = None
+    generation_reserved_usd: Decimal | None = None
+    research_stages: list[dict[str, Any]] = Field(default_factory=list)
+
+
+class AgentTaskGrantRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    duration_seconds: int = Field(default=3600, ge=60, le=21600)
+
+
+class AgentTaskGrantResponse(BaseModel):
+    grant: str
+    expires_at: datetime
+
+
+class AgentTaskWorkerStatus(BaseModel):
+    id: str
+    status: Literal["queued", "planned", "running", "replanned", "recovery_running", "completed", "refused", "failed", "cancelled"]

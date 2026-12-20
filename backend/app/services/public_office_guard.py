@@ -92,6 +92,8 @@ def is_public_officeholder_question(question: str) -> bool:
     # "tell me about bd" as a country name.
     if is_bangladesh_pm_profile_question(question):
         return False
+    if is_japan_pm_profile_question(question):
+        return True
     if _BD_PM_SHORT.fullmatch(romanized):
         return True
     if _ROMANIZED_PUBLIC_NAME.fullmatch(romanized) or _ROMANIZED_COUNTRY_FIRST.fullmatch(romanized):
@@ -216,6 +218,29 @@ _US_PRESIDENT = re.compile(
 )
 
 
+# Only current executive identity questions; Japan has no president.
+_JAPAN_PM = re.compile(
+    r"\b(?:japan(?:ese)?(?:'s)?|jp)\s+(?:(?:current|present)\s+)?(?:pm|prime\s+minister)\b"
+    r"|\b(?:pm|prime\s+minister)\s+(?:(?:name|nam)\s+)?(?:of\s+|in\s+)?(?:japan|jp)\b"
+    r"|日本(?:の)?(?:現在の|今の)?(?:首相|総理大臣)"
+    r"|জাপান(?:ের)?\s*(?:বর্তমান\s*)?প্রধানমন্ত্রী",
+    re.IGNORECASE,
+)
+_JP_PM_PROFILE = re.compile(
+    r"^(?:tell|give)\s+me\s+(?:briefly\s+)?(?:about|information\s+about)\s+"
+    r"(?:the\s+)?(?:(?:current|present)\s+)?"
+    r"(?:japan(?:'s)?|japanese)\s+(?:pm|prime\s+minister)$",
+    re.IGNORECASE,
+)
+
+
+def is_japan_pm_profile_question(question: str) -> bool:
+    return bool(_JP_PM_PROFILE.fullmatch(_TERMINAL_PUNCTUATION.sub("", _normalized(question))))
+
+
+JAPAN_CURRENT_DIRECTORY = "https://www.kantei.go.jp/jp/rekidainaikaku/index.html"
+
+
 def officeholder_primary_domains(question: str) -> list[str] | None:
     """Server-owned official source scope; never trust a model-supplied URL."""
     if not (
@@ -224,6 +249,8 @@ def officeholder_primary_domains(question: str) -> list[str] | None:
     ):
         return None
     normalized = _normalized(question)
+    if _JAPAN_PM.search(normalized):
+        return ["kantei.go.jp"]
     if _US_PRESIDENT.search(normalized):
         return ["whitehouse.gov"]
     if _BD_PM_ROLE.search(normalized):
@@ -234,6 +261,8 @@ def officeholder_primary_domains(question: str) -> list[str] | None:
 def officeholder_authoritative_url(question: str) -> str | None:
     """Stable first-party endpoint. The live page must still be extracted."""
     domains = officeholder_primary_domains(question)
+    if domains == ["kantei.go.jp"]:
+        return JAPAN_CURRENT_DIRECTORY
     if domains == ["whitehouse.gov"]:
         return "https://www.whitehouse.gov/administration/"
     if domains == ["pmo.gov.bd", "cabinet.gov.bd"]:
@@ -289,6 +318,8 @@ def officeholder_source_query(question: str) -> str:
             "প্রধানমন্ত্রী ও মন্ত্রিগণ সরকারি তালিকা "
             "cabinet.gov.bd"
         )
+    if officeholder_primary_domains(question) == ["kantei.go.jp"]:
+        return "site:kantei.go.jp 歴代内閣 現職 内閣総理大臣 日本 current prime minister official cabinet"
     if officeholder_primary_domains(question) == ["whitehouse.gov"]:
         return "site:whitehouse.gov/administration/ current president of the United States"
     return question
@@ -310,6 +341,17 @@ def officeholder_search_query(question: str) -> str:
     # A primary-source query is more precise than a generic officeholder query,
     # especially when the user misspells "president".
     official = officeholder_primary_domains(question)
+    if official == ["kantei.go.jp"]:
+        # Keep the canonical query recognizable after chat routing and
+        # preserve the question's language without transmitting history.
+        if is_japan_pm_profile_question(question):
+            return "Tell me about Japan PM"
+        lang = _language(question)
+        if lang == "ja":
+            return "日本の現在の首相は誰？ official government source"
+        if lang == "bn":
+            return "জাপানের বর্তমান প্রধানমন্ত্রী কে? official government source"
+        return "Who is the current prime minister of Japan? official government source"
     if official == ["whitehouse.gov"]:
         return (
             "Who is the current president of the United States "

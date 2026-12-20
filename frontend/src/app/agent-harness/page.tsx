@@ -1,9 +1,9 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
+import { createTraceReader } from "@/lib/agent/trace-reader";
 
 import type {
-  AgentApiError,
   AgentRunDetail,
   AgentRunSummary,
   AgentUsageDashboard,
@@ -21,14 +21,6 @@ function formatCost(value: number) {
 function formatDuration(value: number) {
   if (value < 1_000) return `${value} ms`;
   return `${(value / 1_000).toFixed(2)} s`;
-}
-
-function messageFrom(data: AgentApiError | null, fallback: string) {
-  if (typeof data?.detail === "string") return data.detail;
-  if (data?.detail && !Array.isArray(data.detail)) {
-    return data.detail.message ?? fallback;
-  }
-  return fallback;
 }
 
 function labelForStep(stepType: string) {
@@ -56,75 +48,17 @@ export default function AgentHarnessPage() {
   const [detailLoading, setDetailLoading] = useState(false);
   const [error, setError] = useState("");
 
-  async function loadUsage() {
-    try {
-      const response = await fetch("/api/agent-harness/usage?days=14", {
-        cache: "no-store",
-      });
-      const data = await response.json() as AgentUsageDashboard | AgentApiError;
-      if (response.ok && "daily_usage" in data) {
-        setUsage(data);
-      }
-    } catch {
-      // The run list remains useful when the daily roll-up is unavailable.
-    }
-  }
-
-  async function loadRuns() {
-    setLoading(true);
-    setError("");
-    try {
-      const response = await fetch("/api/agent-harness/runs?limit=50", {
-        cache: "no-store",
-      });
-      const data = await response.json() as AgentRunSummary[] | AgentApiError;
-      if (!response.ok || !Array.isArray(data)) {
-        setError(messageFrom(data as AgentApiError, "Unable to load traces."));
-        return;
-      }
-      setRuns(data);
-      if (selected) {
-        const refreshed = data.find((item) => item.id === selected.id);
-        if (!refreshed) setSelected(null);
-      }
-    } catch {
-      setError("Trace service is unavailable.");
-    } finally {
-      setLoading(false);
-    }
-  }
-
-  async function openRun(runId: string) {
-    setDetailLoading(true);
-    setError("");
-    try {
-      const response = await fetch(
-        `/api/agent-harness/runs/${encodeURIComponent(runId)}`,
-        { cache: "no-store" },
-      );
-      const data = await response.json() as AgentRunDetail | AgentApiError;
-      if (!response.ok || !("steps" in data)) {
-        setError(messageFrom(data as AgentApiError, "Unable to load trace detail."));
-        return;
-      }
-      setSelected(data);
-    } catch {
-      setError("Trace detail is unavailable.");
-    } finally {
-      setDetailLoading(false);
-    }
-  }
+  const reader = useMemo(() => createTraceReader({
+    setRuns, setUsage, setSelected, setLoading, setDetailLoading, setError,
+  }), []);
 
   useEffect(() => {
-    // Defer initial network loading until after the effect commit.
-    const timer = window.setTimeout(() => {
-      void loadRuns();
-      void loadUsage();
-    }, 0);
-    // This page is an on-demand trace viewer; no background polling.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-    return () => window.clearTimeout(timer);
-  }, []);
+    const timer = window.setTimeout(() => void reader.refresh(), 0);
+    return () => {
+      window.clearTimeout(timer);
+      reader.abort();
+    };
+  }, [reader]);
 
   return (
     <main className="mx-auto flex min-h-screen w-full max-w-7xl flex-col gap-6 px-4 py-8 sm:px-6">
@@ -143,10 +77,7 @@ export default function AgentHarnessPage() {
         </div>
         <button
           type="button"
-          onClick={() => {
-            void loadRuns();
-            void loadUsage();
-          }}
+          onClick={() => void reader.refresh()}
           disabled={loading}
           className="rounded-xl border border-slate-300 bg-white px-4 py-2 text-sm font-medium text-slate-700 shadow-sm hover:bg-slate-50 disabled:opacity-50"
         >
@@ -235,7 +166,7 @@ export default function AgentHarnessPage() {
                 <li key={run.id}>
                   <button
                     type="button"
-                    onClick={() => void openRun(run.id)}
+                    onClick={() => void reader.openRun(run.id)}
                     className={[
                       "w-full px-4 py-4 text-left transition hover:bg-slate-50",
                       selected?.id === run.id ? "bg-sky-50" : "",

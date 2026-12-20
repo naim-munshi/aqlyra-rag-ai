@@ -86,3 +86,17 @@ def test_guard_does_not_expose_unmetered_stream():
     with pytest.raises(AgentBudgetUnavailable):
         guard.stream(instructions="Synthetic", input_text="Evidence")
     upstream.stream.assert_not_called()
+
+
+def test_fallback_rechecks_authority_after_primary_rate_limit():
+    primary, alternate = provider(), provider()
+    primary.generate.side_effect = LLMProviderRateLimitError("synthetic")
+    check = Mock(side_effect=[None, AgentBudgetUnavailable("revoked")])
+    allowance = _GenerationAllowance(2000, 450, check_authority=check)
+    guarded = _guard_generation_provider(CloudflareFallback(primary, alternate), allowance)
+    with pytest.raises(AgentBudgetUnavailable, match="revoked"):
+        call(guarded)
+    primary.generate.assert_called_once()
+    alternate.generate.assert_not_called()
+    assert check.call_count == 2
+    assert allowance.output_used == 200

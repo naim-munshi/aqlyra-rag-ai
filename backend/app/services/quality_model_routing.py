@@ -4,7 +4,7 @@ No separate classifier API request, hidden tools, conversation history,
 private memory or documents are sent to a new provider by this module.
 Disabled by default. Keep the existing configured model for all other turns.
 """
-import re
+from app.services.reasoning_policy import is_complex_request
 
 from app.config.settings import settings
 from app.llms import (
@@ -14,28 +14,11 @@ from app.llms import (
 )
 
 
-_COMPLEX_REQUEST = re.compile(
-    r"\b(?:analy[sz]e|comparison|compare|evaluate|"
-    r"trade[ -]?offs?|architecture|root cause|debug|"
-    r"troubleshoot|roadmap|strategic plan|"
-    r"step[ -]by[ -]step|deep review|deep research)\b"
-    r"|তুলনা|বিশ্লেষণ|পরিকল্পনা|আর্কিটেকচার|সমস্যার কারণ|রোডম্যাপ"
-    r"|比較|分析|設計|原因調査|改善計画|アーキテクチャ",
-    re.IGNORECASE,
-)
-
 # A production quality-tier allowlist avoids arbitrary model strings from
 # silently creating unsupported provider requests or paid provider changes.
 _ALLOWED_GROQ_QUALITY_MODELS = frozenset({
     "openai/gpt-oss-120b",
 })
-
-
-def is_complex_request(message: str) -> bool:
-    """Conservative explicit-intent classifier, no user-data disclosure."""
-    if not isinstance(message, str) or len(message) > 12_000:
-        return False
-    return bool(_COMPLEX_REQUEST.search(message))
 
 
 def select_provider_for_normal_chat(

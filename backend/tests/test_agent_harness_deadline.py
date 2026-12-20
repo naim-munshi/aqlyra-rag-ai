@@ -181,3 +181,154 @@ def test_agent_caps_trace_and_each_retrieval_without_rounding_to_zero(run_setup,
     with pytest.raises(service.AgentRunDeadlineExceeded):
         _run(calls.db)
     assert [c.kwargs["milliseconds"] for c in limits.call_args_list] == [2000, 2000, 1000]
+
+
+def test_adaptive_research_requires_strict_budget_verifier_and_deadline(run_setup, monkeypatch):
+    _, calls = run_setup
+    monkeypatch.setattr(service.settings, "AGENT_ADAPTIVE_RESEARCH_ENABLED", True)
+    monkeypatch.setattr(service.settings, "AGENT_STRICT_GENERATION_BUDGET_ENABLED", False)
+    with pytest.raises(service.AgentBudgetUnavailable, match="Adaptive research requires"):
+        _run(calls.db)
+    calls.reserve.assert_not_called()
+    calls.retrieve.assert_not_called()
+    calls.answer.assert_not_called()
+
+
+@pytest.mark.parametrize("case", ["new_evidence", "same_evidence", "accepted",
+                                   "step_limit", "budget_limit", "deadline", "refused",
+                                   "duplicate_content", "old_citation"])
+def test_adaptive_revision_is_bounded_and_preserves_scope(run_setup, monkeypatch, case):
+    from app.llms.types import LLMProviderInfo
+    from app.retrieval.types import RetrievalHit
+    from app.services.rag_answer_service import RAGAnswerResult
+
+    clock, calls = run_setup
+    monkeypatch.setattr(service.settings, "AGENT_ADAPTIVE_RESEARCH_ENABLED", True)
+    monkeypatch.setattr(service.settings, "AGENT_STRICT_GENERATION_BUDGET_ENABLED", True)
+    monkeypatch.setattr(service.settings, "RAG_GROUNDING_VERIFIER_ENABLED", True)
+    monkeypatch.setattr(service.settings, "AGENT_MAX_STEPS", 6 if case=="step_limit" else 7)
+    monkeypatch.setattr(service.settings, "AGENT_MAX_RETRIEVALS", 2)
+    monkeypatch.setattr(service, "_record_daily_usage", Mock())
+    upstream = Mock()
+    upstream.info = LLMProviderInfo("synthetic", "synthetic", 100)
+    calls.provider.return_value = upstream
+
+    def hit(i):
+        return RetrievalHit(
+            chunk_id=str(i), document_id="owned-doc", original_filename="fiction.txt",
+            parent_chunk_id=None, chunk_role="content", chunk_level=0, chunk_index=i,
+            source_label="", section_path=(), content=f"Fictional evidence {0 if case=='duplicate_content' and i==8 else i}",
+            start_page=None, end_page=None, similarity_score=0.5,
+            cosine_distance=0.5, ranking_score=1/(i+1),
+        )
+    original = [hit(i) for i in range(8)]
+    alternate = [hit(8), *original[:-1]]
+    calls.retrieve.side_effect = [original[:4], original[4:]+[hit(8)]]
+    monkeypatch.setattr(service, "order_research_evidence", lambda *a, **k: original)
+    monkeypatch.setattr(service, "prioritize_rank_coverage",
+                        lambda *a, **k: original if case=="same_evidence" else alternate)
+
+    def result(refused):
+        return RAGAnswerResult(
+            question="Synthetic", answer_text="Insufficient" if refused else "Verified [S1]",
+            is_refusal=refused, provider_name="synthetic", model_name="synthetic",
+            response_id=None, citations=() if refused else (SimpleNamespace(
+                chunk_id="0" if case in ("accepted","old_citation") else "8"),),
+            citation_count=0 if refused else 1, retrieved_count=8, context_source_count=8,
+            skipped_evidence_count=0, evidence_was_truncated=False, evidence_tokens=100,
+            input_tokens=None, output_tokens=None, total_tokens=None,
+        )
+
+    def synthesize(**kwargs):
+        assert kwargs["user_id"]=="synthetic"
+        assert kwargs["document_ids"]==("owned-doc",)
+        assert kwargs["chunk_roles"]==("content",)
+        if calls.answer.call_count==1:
+            return result(case!="accepted")
+        assert kwargs["precomputed_hits"]==alternate
+        assert kwargs["provider"] is calls.answer.call_args_list[0].kwargs["provider"]
+        if case=="budget_limit":
+            raise service.AgentBudgetExceeded("synthetic cap")
+        if case=="deadline":
+            clock.now += 3
+        return result(case=="refused")
+    calls.answer.side_effect = synthesize
+
+    def run():
+        return service.run_research_agent(
+            db=calls.db,user_id="synthetic",question="What are the hours and fees?",
+            document_ids=("owned-doc",),chunk_roles=("content",),
+        )
+    if case=="deadline":
+        with pytest.raises(service.AgentRunDeadlineExceeded, match=".*"):
+            run()
+        calls.settle.assert_not_called()
+    else:
+        outcome=run()
+        expected={
+            "new_evidence":"revised_answer_accepted",
+            "same_evidence":"no_new_packed_evidence",
+            "duplicate_content":"no_new_packed_evidence",
+            "old_citation":"revised_answer_without_new_citation",
+            "accepted":"initial_answer_accepted",
+            "step_limit":"step_budget_exhausted",
+            "budget_limit":"generation_budget_exhausted",
+            "refused":"revised_answer_refused",
+        }[case]
+        assert outcome.run.metadata_json["evidence_revision_outcome"]==expected
+        assert outcome.answer.is_refusal == (case not in ("new_evidence","accepted"))
+        assert len(outcome.steps)<=service.settings.AGENT_MAX_STEPS
+        assert outcome.steps[-1].step_type=="output_guardrail"
+    assert calls.retrieve.call_count==2
+    assert calls.answer.call_count==(1 if case in ("same_evidence","duplicate_content","accepted","step_limit") else 2)
+
+
+def test_adaptive_uses_actual_grounding_and_shared_generation_meter(run_setup, monkeypatch):
+    from app.llms.types import LLMGeneration, LLMProviderInfo
+    from app.rag.answer_types import INSUFFICIENT_EVIDENCE_SENTINEL
+    from app.retrieval.types import RetrievalHit
+    from app.services.rag_answer_service import answer_question
+
+    _, calls = run_setup
+    monkeypatch.setattr(service.settings, "AGENT_ADAPTIVE_RESEARCH_ENABLED", True)
+    monkeypatch.setattr(service.settings, "AGENT_STRICT_GENERATION_BUDGET_ENABLED", True)
+    monkeypatch.setattr(service.settings, "RAG_GROUNDING_VERIFIER_ENABLED", True)
+    monkeypatch.setattr(service.settings, "AGENT_MAX_INPUT_TOKENS", 12000)
+    monkeypatch.setattr(service.settings, "AGENT_MAX_OUTPUT_TOKENS", 2000)
+    monkeypatch.setattr(service.settings, "AGENT_MAX_STEPS", 7)
+    monkeypatch.setattr(service.settings, "AGENT_MAX_RETRIEVALS", 2)
+    monkeypatch.setattr(service, "_record_daily_usage", Mock())
+    monkeypatch.setattr(service, "answer_question", answer_question)
+
+    def hit(i, content):
+        return RetrievalHit(
+            chunk_id=str(i), document_id="owned-doc", original_filename="fiction.txt",
+            parent_chunk_id=None, chunk_role="content", chunk_level=0, chunk_index=i,
+            source_label="", section_path=(), content=content, start_page=None, end_page=None,
+            similarity_score=0.5, cosine_distance=0.5, ranking_score=1/(i+1),
+        )
+    original=[hit(i,f"Unrelated fictional note {i}") for i in range(8)]
+    # Make the alternative rank first in the real context packer.
+    from dataclasses import replace
+    new=replace(hit(8,"The desk opens at 09:20."),ranking_score=2.0)
+    calls.retrieve.side_effect=[original[:4],original[4:]+[new]]
+    monkeypatch.setattr(service, "order_research_evidence", lambda *a, **k: original)
+    monkeypatch.setattr(service, "prioritize_rank_coverage", lambda *a, **k: [new,*original[:-1]])
+    upstream=Mock()
+    upstream.info=LLMProviderInfo("synthetic","synthetic",100)
+    upstream.generate.side_effect=[
+        LLMGeneration(INSUFFICIENT_EVIDENCE_SENTINEL,"synthetic","synthetic",input_tokens=100,output_tokens=5),
+        LLMGeneration("The desk opens at 09:20 [S1].","synthetic","synthetic",input_tokens=200,output_tokens=20),
+        LLMGeneration("SUPPORTED","synthetic","synthetic",input_tokens=150,output_tokens=1),
+    ]
+    calls.provider.return_value=upstream
+    outcome=service.run_research_agent(db=calls.db,user_id="synthetic",
+        question="When does the desk open?",document_ids=("owned-doc",),chunk_roles=("content",))
+    assert outcome.run.metadata_json["evidence_revision_outcome"]=="revised_answer_accepted"
+    assert {source.chunk_id for source in outcome.answer.citations}=={"8"}
+    assert upstream.generate.call_count==3
+    assert "CITED SOURCES" in upstream.generate.call_args.kwargs["input_text"]
+    assert outcome.run.input_tokens==450 and outcome.run.output_tokens==26
+    assert outcome.cost_usd==Decimal("0.00047600")
+    service._record_daily_usage.assert_called_once()
+    assert service._record_daily_usage.call_args.kwargs["input_tokens"]==450

@@ -267,3 +267,36 @@ def test_validator_rejects_malformed_citation(
         validate_grounded_answer_draft(
             draft
         )
+
+
+@pytest.mark.parametrize("text",[
+    "There is no evidence for that. Therefore, the answer is INSUFFICIENT_EVIDENCE.",
+    "The requested condition is not documented.\n\nINSUFFICIENT_EVIDENCE",
+    "No matching evidence [S1], [S2].\n\nLimitation: INSUFFICIENT_EVIDENCE",
+    "余分な説明。 INSUFFICIENT_EVIDENCE。",
+])
+def test_terminal_refusal_discards_entire_prefix_without_weakening_validator(text):
+    from app.rag.citation_validator import normalize_terminal_refusal
+    original=create_draft(text)
+    with pytest.raises(CitationValidationError):
+        validate_grounded_answer_draft(original)
+    normalized=normalize_terminal_refusal(original)
+    assert normalized.answer_text==INSUFFICIENT_EVIDENCE_SENTINEL
+    assert original.answer_text==text
+    checked=validate_grounded_answer_draft(normalized)
+    assert checked.is_refusal and checked.cited_sources==()
+    assert normalized.total_tokens==original.total_tokens
+
+@pytest.mark.parametrize("text",[
+    "Valid answer [S1].",
+    "INSUFFICIENT_EVIDENCE",
+    "INSUFFICIENT_EVIDENCE because of a missing document.",
+    "The token INSUFFICIENT_EVIDENCE means something [S1].",
+    "First INSUFFICIENT_EVIDENCE then INSUFFICIENT_EVIDENCE",
+    'The literal is "INSUFFICIENT_EVIDENCE".',
+    "Unrelated_INSUFFICIENT_EVIDENCE",
+])
+def test_terminal_refusal_does_not_change_other_drafts(text):
+    from app.rag.citation_validator import normalize_terminal_refusal
+    draft=create_draft(text)
+    assert normalize_terminal_refusal(draft) is draft
