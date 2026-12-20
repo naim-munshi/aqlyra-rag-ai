@@ -114,7 +114,7 @@ done
 
 
 
-for required_file in Dockerfile.voice requirements.txt requirements-voice.txt .dockerignore; do
+for required_file in Dockerfile.voice requirements-common.txt requirements-voice.txt .dockerignore; do
   [[ -f "${backend_dir}/${required_file}" ]] || {
     echo "Missing backend file: ${required_file}" >&2
     exit 1
@@ -137,7 +137,7 @@ cleanup() {
 }
 trap cleanup EXIT
 cp "${backend_dir}/Dockerfile.voice" "${context}/Dockerfile"
-cp "${backend_dir}/requirements.txt" "${backend_dir}/requirements-voice.txt" "$context/"
+cp "${backend_dir}/requirements-common.txt" "${backend_dir}/requirements-voice.txt" "$context/"
 cp "${backend_dir}/.dockerignore" "$context/.dockerignore"
 cp -R "${backend_dir}/app" "$context/app"
 

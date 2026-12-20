@@ -70,7 +70,9 @@ jobs:
         with:
           python-version: "3.13"
           cache: pip
-          cache-dependency-path: backend/requirements.txt
+          cache-dependency-path: |
+            backend/requirements.txt
+            backend/requirements-common.txt
 
       - name: Install PostgreSQL client
         run: |
@@ -83,6 +85,7 @@ jobs:
           python -m pip install --upgrade pip
           python -m pip install -r requirements.txt
           python -m pip check
+          python -c "import importlib.util as u, importlib.metadata as m, sys; sys.exit('Unpatched orjson must not be installed') if u.find_spec('orjson') is not None or any(d.metadata.get('Name', '').lower() == 'orjson' for d in m.distributions()) else None"
 
       - name: Prepare PostgreSQL databases
         env:

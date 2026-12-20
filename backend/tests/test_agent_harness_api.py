@@ -1,4 +1,4 @@
-from datetime import date
+from datetime import date, datetime, timezone
 from uuid import uuid4
 
 from fastapi.testclient import TestClient
@@ -99,7 +99,7 @@ def test_agent_trace_endpoints_are_owner_scoped_and_private(
     db_session.add(AgentDailyUsage(
         id=str(uuid4()),
         user_id=owner_id,
-        usage_date=date(2026, 11, 26),
+        usage_date=datetime.now(timezone.utc).date(),
         request_count=1,
         input_tokens=100,
         output_tokens=20,

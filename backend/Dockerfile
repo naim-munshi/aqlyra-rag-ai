@@ -7,23 +7,24 @@ ENV VIRTUAL_ENV=/opt/venv
 ENV PATH="/opt/venv/bin:$PATH"
 
 RUN apt-get update \
-    && apt-get install --yes --no-install-recommends \
-        build-essential \
+    && apt-get upgrade --yes --no-install-recommends \
     && rm -rf /var/lib/apt/lists/*
 
 RUN python -m venv "$VIRTUAL_ENV"
 
 WORKDIR /build
 
-COPY requirements.txt ./requirements.txt
+COPY requirements.txt requirements-common.txt ./
 
 RUN python -m pip install \
         --no-cache-dir \
         --upgrade pip setuptools wheel \
     && python -m pip install \
         --no-cache-dir \
+        --only-binary=:all: \
         -r requirements.txt \
-    && python -m pip check
+    && python -m pip check \
+    && python -c "import importlib.util as u, importlib.metadata as m, sys; sys.exit('Unpatched orjson must not be installed') if u.find_spec('orjson') is not None or any(d.metadata.get('Name', '').lower() == 'orjson' for d in m.distributions()) else None"
 
 
 FROM python:3.13-slim AS runtime
@@ -35,6 +36,7 @@ ENV VIRTUAL_ENV=/opt/venv
 ENV PATH="/opt/venv/bin:$PATH"
 
 RUN apt-get update \
+    && apt-get upgrade --yes --no-install-recommends \
     && apt-get install --yes --no-install-recommends \
         libgomp1 \
         fonts-dejavu-core \

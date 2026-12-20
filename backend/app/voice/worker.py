@@ -673,6 +673,27 @@ class AqlyraVoiceAgent(Agent):
         yield generated.result.content
 
 
+def _session_llm():
+    model = settings.VOICE_SESSION_LLM_MODEL
+    if settings.VOICE_SESSION_LLM_PROVIDER == "livekit":
+        return inference.LLM(model=model)
+    if settings.VOICE_SESSION_LLM_PROVIDER == "groq" and settings.GROQ_API_KEY.strip():
+        return groq.LLM(model=model, api_key=settings.GROQ_API_KEY)
+    raise RuntimeError("Voice session LLM provider unavailable")
+
+
+def _session_stt():
+    model = settings.VOICE_STT_MODEL
+    language = settings.VOICE_STT_LANGUAGE
+    if settings.VOICE_STT_PROVIDER == "livekit":
+        return inference.STT(model=model, language=language)
+    if settings.VOICE_STT_PROVIDER == "groq" and settings.GROQ_API_KEY.strip():
+        options = {"detect_language": True} if language == "multi" else {"language": language}
+        return groq.STT(model=model, api_key=settings.GROQ_API_KEY,
+                        prompt=_VOICE_STT_PROMPT, **options)
+    raise RuntimeError("Voice transcription provider unavailable")
+
+
 def _install_livekit_environment() -> None:
     values = {
         "LIVEKIT_URL":
@@ -738,30 +759,11 @@ async def aqlyra_voice_session(
     )
 
     session = AgentSession(
-        llm=groq.LLM(
-            model="openai/gpt-oss-20b",
-            api_key=(
-                settings.GROQ_API_KEY
-            ),
-        ),
-        stt=groq.STT(
-            model=(
-                settings
-                .VOICE_STT_MODEL
-            ),
-            api_key=(
-                settings.GROQ_API_KEY
-            ),
-            detect_language=True,
-            prompt=(
-                _VOICE_STT_PROMPT
-            ),
-        ),
+        llm=_session_llm(),
+        stt=_session_stt(),
         tts=tts_model,
         vad=silero.VAD.load(),
-        turn_handling=TurnHandlingOptions(
-            **voice_turn_handling_options()
-        ),
+        turn_handling=voice_turn_handling_options(),
     )
 
     voice_agent = (
