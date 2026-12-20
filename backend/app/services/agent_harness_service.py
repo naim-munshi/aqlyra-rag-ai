@@ -6,7 +6,7 @@ import logging
 import re
 import time
 import uuid
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from dataclasses import dataclass
 from datetime import datetime, time as datetime_time, timedelta, timezone
 from decimal import Decimal, ROUND_HALF_UP
@@ -113,13 +113,17 @@ class _GenerationAllowance:
     credited back. Provider-reported overages block subsequent calls.
     """
 
-    def __init__(self, input_limit: int, output_limit: int) -> None:
+    def __init__(self, input_limit: int, output_limit: int, *,
+                 check_authority: Callable[[], None] | None = None) -> None:
+        self.check_authority = check_authority
         self.input_limit = input_limit
         self.output_limit = output_limit
         self.input_used = 0
         self.output_used = 0
 
     def reserve(self, instructions: str, input_text: str, output_cap: int) -> tuple[int, int]:
+        if self.check_authority is not None:
+            self.check_authority()
         input_bound = len(instructions.encode("utf-8")) + len(input_text.encode("utf-8")) + 512
         if output_cap < 1:
             raise AgentBudgetUnavailable("Invalid model output limit.")
@@ -380,6 +384,7 @@ def run_research_agent(
     execution_run_id: str | None = None,
     execution_budget_ceiling: Decimal | None = None,
     expanded_evidence: bool = False,
+    check_authority: Callable[[], None] | None = None,
 ) -> AgentExecutionResult:
     if not settings.AGENT_HARNESS_ENABLED:
         raise AgentBudgetUnavailable("The research agent is not enabled.")
@@ -405,6 +410,15 @@ def run_research_agent(
         raise AgentBudgetUnavailable("Configured per-run maximum exceeds the daily budget.")
     duration = settings.AGENT_RUN_DEADLINE_SECONDS
     expires_at = time.perf_counter() + duration if duration is not None else None
+    def authorize_attempt() -> None:
+        if check_authority is not None:
+            _cap_stage_statements(db, expires_at, "authorization")
+            check_authority()
+            _check_deadline(expires_at, "authorization")
+
+    if check_authority is not None and not settings.AGENT_STRICT_GENERATION_BUDGET_ENABLED:
+        raise AgentBudgetUnavailable("Durable attempts require strict generation budgeting.")
+    authorize_attempt()
     budget_key, usage_date, budget_ttl = _reserve_daily_budget(user_id, reserve)
 
     started = time.perf_counter()
@@ -460,6 +474,7 @@ def run_research_agent(
             if offset + 2 >= settings.AGENT_MAX_STEPS:
                 break
             _cap_stage_statements(db, expires_at, "retrieval")
+            authorize_attempt()
             retrieval_started = time.perf_counter()
             hits = _retrieve_rag_hits(
                 db=db,
@@ -496,6 +511,7 @@ def run_research_agent(
         if settings.AGENT_STRICT_GENERATION_BUDGET_ENABLED:
             allowance = _GenerationAllowance(
                 settings.AGENT_MAX_INPUT_TOKENS, settings.AGENT_MAX_OUTPUT_TOKENS,
+                check_authority=authorize_attempt if check_authority is not None else None,
             )
             provider = _guard_generation_provider(provider, allowance)
         usage_meter = provider if isinstance(provider, CloudflareFallback) else _HarnessUsageMeter(provider)
@@ -595,6 +611,8 @@ def run_research_agent(
         if adaptive:
             _check_deadline(expires_at, "final_verification")
 
+        # A revocation during the last request must not publish its answer.
+        authorize_attempt()
         # Final citation gate is fail-closed. The core RAG service already
         # validates citations and grounding; this is an additional agent boundary.
         answer_text = answer.answer_text

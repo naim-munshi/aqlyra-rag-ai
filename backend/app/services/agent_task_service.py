@@ -82,7 +82,9 @@ def _execution_profile() -> dict:
 def _authorization_epoch(db: Session, user_id: str, authenticated_epoch: int | None) -> int:
     # This runs inside the already authenticated tenant session. A worker
     # must never manufacture a tenant binding from a task identifier.
-    user=db.scalar(select(User).where(User.id==user_id).with_for_update()
+    # PostgreSQL FOR NO KEY UPDATE still serializes account changes. It
+    # lets a grant rotate/revoke while a child holds the FK KEY SHARE.
+    user=db.scalar(select(User).where(User.id==user_id).with_for_update(key_share=True)
                    .execution_options(populate_existing=True))
     if (user is None or not user.is_active or
             (settings.EMAIL_VERIFICATION_REQUIRED and user.email_verified_at is None)):
@@ -92,7 +94,7 @@ def _authorization_epoch(db: Session, user_id: str, authenticated_epoch: int | N
     return user.auth_epoch
 
 
-def _authorization_valid(task: AgentRun, current_epoch: int) -> bool:
+def _authorization_valid(task: AgentRun, current_epoch: int, *, starting: bool = True) -> bool:
     meta=task.metadata_json
     duration=meta.get("request",{}).get("execution_window_seconds")
     epoch=meta.get("authorization_epoch")
@@ -103,18 +105,25 @@ def _authorization_valid(task: AgentRun, current_epoch: int) -> bool:
     # Do not begin a stage if the full configured run deadline cannot fit.
     deadline=settings.AGENT_RUN_DEADLINE_SECONDS
     return (deadline is not None and
-            utc_now_naive()+timedelta(seconds=deadline) <=
+            utc_now_naive()+timedelta(seconds=deadline if starting else 0) <
             task.created_at+timedelta(seconds=duration))
 
 
-def _owned_scope(db: Session, user_id: str, ids: list[str]) -> None:
+def _owned_scope(db: Session, user_id: str, ids: list[str]) -> dict[str, list[str]]:
     if not ids or len(ids)>50 or len(set(ids))!=len(ids):
         raise TaskConflict("An explicit document scope is required.")
-    found=set(db.scalars(select(Document.id).where(
-        Document.user_id==user_id, Document.id.in_(ids),
-    )).all())
-    if found!=set(ids):
-        # Never distinguish a missing document from another owner's document.
+    rows = db.execute(select(Document.id, Document.checksum_sha256, Document.updated_at).where(
+        Document.user_id == user_id, Document.id.in_(ids), Document.status == "ready",
+    ))
+    versions = {doc_id: [checksum, updated.isoformat()] for doc_id, checksum, updated in rows}
+    if set(versions) != set(ids):
+        raise TaskNotFound("Research task or document scope not found.")
+    return versions
+
+
+def _check_scope(db: Session, user_id: str, task: AgentRun, ids: list[str]) -> None:
+    if _owned_scope(db, user_id, ids) != task.metadata_json.get("document_versions"):
+        # Never silently adopt changed content or backfill old, unbound tasks.
         raise TaskNotFound("Research task or document scope not found.")
 
 
@@ -221,7 +230,7 @@ def create_task(*, db: Session, user_id: str, request: AgentTaskRequest,
             or not cap.is_finite()):
         raise TaskConflict("Task generation budget cannot authorize the configured run.")
     epoch=_authorization_epoch(db,user_id,authenticated_epoch)
-    _owned_scope(db,user_id,scope["document_ids"])
+    versions = _owned_scope(db, user_id, scope["document_ids"])
     task_id=str(uuid.uuid5(_TASK_NAMESPACE,user_id+":"+str(request.idempotency_key)))
     # The primary key provides atomic idempotency across concurrent requests.
     # Only the redacted question and validated document scope are persisted.
@@ -230,7 +239,7 @@ def create_task(*, db: Session, user_id: str, request: AgentTaskRequest,
         question_redacted=question,status="queued",guardrail_status="passed",
         cost_usd=Decimal("0"),cost_basis="task_control_only",
         metadata_json={"kind":_KIND,"request":scope,"queries":[],
-                       "authorization_epoch":epoch,
+                       "authorization_epoch":epoch,"document_versions":versions,
                        "generation_ledger":{"ceiling_usd":str(cap),"reserved_usd":"0"},
                        "research_stages":[{"id":"research","depends_on":[],"status":"ready"}]
                        + ([{"id":"evidence_recovery","depends_on":["research"],"status":"blocked"}]
@@ -258,12 +267,13 @@ def create_worker_grant(*, db: Session, user_id: str, task_id: str,
         raise TaskConflict("Task cannot authorize a new worker.")
     if type(duration_seconds) is not int or not 60 <= duration_seconds <= 21600:
         raise TaskConflict("Invalid worker grant duration.")
-    now=int(datetime.now(timezone.utc).timestamp())
+    now=datetime.now(timezone.utc).timestamp()
     task_end=int((task.created_at+timedelta(seconds=task.metadata_json["request"]["execution_window_seconds"]))
                  .replace(tzinfo=timezone.utc).timestamp())
-    expires=min(now+duration_seconds,task_end)
+    expires=min(int(now)+duration_seconds,task_end)
     if expires-now < settings.AGENT_RUN_DEADLINE_SECONDS:
         raise TaskConflict("Insufficient task grant lifetime.")
+    _check_scope(db, user_id, task, task.metadata_json["request"]["document_ids"])
     grant_id=str(uuid.uuid4())
     token=issue_grant(user_id=user_id,epoch=epoch,task_id=task_id,grant_id=grant_id,expires_at=expires)
     task.metadata_json={**task.metadata_json,"worker_grant":{"id":grant_id,"expires_at":expires}}
@@ -329,6 +339,31 @@ def cancel_task(*, db: Session, user_id: str, task_id: str) -> AgentRun:
     return task
 
 
+def _check_active_claim(
+    db: Session, user_id: str, task_id: str, child_id: str, status: str,
+    epoch: int, scope: dict, grant: tuple[str, int] | None,
+) -> None:
+    """Fresh non-locking reads in the authenticated READ COMMITTED transaction."""
+    _require_access(user_id)
+    _require_execution_settings()
+    if db.connection().get_isolation_level() != "READ COMMITTED":
+        raise TaskConflict("Task revocation requires fresh statement snapshots.")
+    user = db.scalar(select(User).where(User.id == user_id)
+                     .execution_options(populate_existing=True))
+    if (user is None or not user.is_active or user.auth_epoch != epoch
+            or (settings.EMAIL_VERIFICATION_REQUIRED and user.email_verified_at is None)):
+        raise TaskNotFound("Research task not found.")
+    task = _load(db, user_id, task_id)
+    meta = task.metadata_json
+    if (task.status != status or meta.get("child_run_id") != child_id
+            or meta.get("request") != scope or meta.get("execution_profile") != _execution_profile()
+            or not _authorization_valid(task, epoch, starting=False)):
+        raise TaskNotFound("Research task not found.")
+    if grant is not None:
+        _check_worker_grant(task, grant)
+    _check_scope(db, user_id, task, scope["document_ids"])
+
+
 def advance_task(*, db: Session, user_id: str, task_id: str, expected_status: str,
                  authenticated_epoch: int | None = None,
                  worker_grant: tuple[str,int] | None = None) -> AgentRun:
@@ -367,7 +402,7 @@ def advance_task(*, db: Session, user_id: str, task_id: str, expected_status: st
         raise TaskConflict("Research execution settings changed; create a new task.")
     scope=dict(task.metadata_json["request"])
     question=validate_agent_input(task.question_redacted)
-    _owned_scope(db,user_id,scope["document_ids"])
+    _check_scope(db, user_id, task, scope["document_ids"])
     queries=build_research_plan(question,min(settings.AGENT_MAX_RETRIEVALS,settings.AGENT_MAX_STEPS-4))
     if task.status=="queued":
         task.status="planned"
@@ -412,8 +447,13 @@ def advance_task(*, db: Session, user_id: str, task_id: str, expected_status: st
     # Commit the claim before dispatch. No row lock or control transaction is
     # held across provider work. A racing request can only reconcile.
     db.commit()
+    def check_authority() -> None:
+        _check_active_claim(db, user_id, task_id, child_id, claimed_status,
+                            current_epoch, scope, worker_grant)
+
     try:
         run_research_agent(db=db,user_id=user_id,question=question,
+            check_authority=check_authority,
             document_ids=tuple(scope["document_ids"]),chunk_roles=tuple(scope["chunk_roles"]),
             top_k=scope["top_k"],max_context_tokens=scope["max_context_tokens"],
             execution_run_id=child_id, execution_budget_ceiling=reserve,
