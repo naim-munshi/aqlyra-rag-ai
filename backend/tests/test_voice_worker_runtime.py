@@ -2,7 +2,7 @@
 import asyncio
 import json
 from types import SimpleNamespace
-from unittest.mock import AsyncMock, Mock
+from unittest.mock import AsyncMock, MagicMock, Mock
 from uuid import uuid4
 
 import pytest
@@ -39,8 +39,9 @@ def test_session_construction(worker, monkeypatch, llm, stt):
     providers = {"livekit": Mock(), "groq": Mock()}
     monkeypatch.setattr(worker, "inference", providers["livekit"])
     monkeypatch.setattr(worker, "groq", providers["groq"])
-    for name in ("silero", "SessionLocal", "authorize_voice_job", "AqlyraVoiceAgent"):
+    for name in ("silero", "authorize_voice_job", "AqlyraVoiceAgent"):
         monkeypatch.setattr(worker, name, Mock())
+    monkeypatch.setattr(worker, "SessionLocal", MagicMock())
     session = Mock()
     session.return_value.start = AsyncMock()
     monkeypatch.setattr(worker, "AgentSession", session)
