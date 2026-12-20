@@ -5,8 +5,9 @@ private memory or documents are sent to a new provider by this module.
 Disabled by default. Keep the existing configured model for all other turns.
 """
 import re
+from dataclasses import dataclass
 
-from app.config.settings import settings
+from app.config.settings import Settings, settings
 from app.llms import (
     LLMProvider,
     create_configured_llm_provider,
@@ -38,6 +39,39 @@ def is_complex_request(message: str) -> bool:
     return bool(_COMPLEX_REQUEST.search(message))
 
 
+@dataclass(frozen=True, slots=True)
+class ConverseProfile:
+    """Inference settings only. Credentials, transports and tools are never shared."""
+
+    model: str
+    max_output_tokens: int
+    reasoning_effort: str | None
+
+
+def quality_profile(message: str, config: Settings) -> ConverseProfile | None:
+    model = config.LLM_QUALITY_MODEL.strip()
+    if (
+        config.LLM_QUALITY_ROUTING_ENABLED
+        and config.LLM_PROVIDER == "groq"
+        and model in _ALLOWED_GROQ_QUALITY_MODELS
+        and model != config.LLM_MODEL
+        and is_complex_request(message)
+    ):
+        return ConverseProfile(model, config.LLM_QUALITY_MAX_OUTPUT_TOKENS, "medium")
+    return None
+
+
+def guest_converse_profile(message: str, config: Settings) -> ConverseProfile:
+    # Never forward a different provider's model identifier to Groq.
+    if config.LLM_PROVIDER != "groq":
+        return ConverseProfile(config.GUEST_GROQ_MODEL.strip(), 400, None)
+    return quality_profile(message, config) or ConverseProfile(
+        config.LLM_MODEL,
+        min(config.LLM_MAX_OUTPUT_TOKENS, 2_048),
+        config.LLM_REASONING_EFFORT or None,
+    )
+
+
 def select_provider_for_normal_chat(
     *,
     message: str,
@@ -53,24 +87,17 @@ def select_provider_for_normal_chat(
     if provider is not None:
         return provider
 
-    quality_model = settings.LLM_QUALITY_MODEL.strip()
-    if not (
-        settings.LLM_QUALITY_ROUTING_ENABLED
-        and settings.LLM_PROVIDER == "groq"
-        and settings.GROQ_API_KEY.strip()
-        and quality_model in _ALLOWED_GROQ_QUALITY_MODELS
-        and quality_model != settings.LLM_MODEL
-        and is_complex_request(message)
-    ):
+    profile = quality_profile(message, settings)
+    if profile is None or not settings.GROQ_API_KEY.strip():
         return create_configured_llm_provider()
 
     return create_llm_provider(
         provider_name="groq",
-        model_name=quality_model,
+        model_name=profile.model,
         api_key=settings.GROQ_API_KEY,
-        max_output_tokens=settings.LLM_QUALITY_MAX_OUTPUT_TOKENS,
+        max_output_tokens=profile.max_output_tokens,
         timeout_seconds=settings.LLM_TIMEOUT_SECONDS,
         # Repeating rate-limited requests can multiply daily free-tier use.
         max_retries=0,
-        reasoning_effort="medium",
+        reasoning_effort=profile.reasoning_effort,
     )
