@@ -1,6 +1,8 @@
 "use client";
 
-import { useCallback, useRef, useState } from "react";
+import { busyMessage, waitForBackendReady } from "@/lib/status/wait-for-backend-ready";
+
+import { useEffect, useCallback, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
 import { LoaderCircle } from "lucide-react";
 import Script from "next/script";
@@ -45,22 +47,38 @@ export function GoogleSignInButton() {
   const router = useRouter();
   const containerRef = useRef<HTMLDivElement>(null);
   const [loading, setLoading] = useState(false);
+  const active = useRef<AbortController | null>(null);
+  const [warming, setWarming] = useState(false);
+  useEffect(() => () => active.current?.abort(), []);
   const [error, setError] = useState("");
   const clientId =
     process.env.NEXT_PUBLIC_GOOGLE_CLIENT_ID?.trim() ?? "";
 
   const authenticate = useCallback(
     async (response: GoogleCredentialResponse) => {
+      if (active.current) return;
       if (!response.credential) {
         setError("Google did not return a sign-in credential.");
         return;
       }
 
+      const operation = new AbortController();
+      active.current = operation;
+      setWarming(true);
       setLoading(true);
       setError("");
 
       try {
+        const ready = await waitForBackendReady(operation.signal);
+        if (operation.signal.aborted) return;
+        if (!ready) {
+          setError("Aqlyra is still starting or busy. Please try signing in shortly.");
+          return;
+        }
+        setWarming(false);
         const loginResponse = await fetch("/api/auth/google", {
+          signal: operation.signal,
+          redirect: "error",
           method: "POST",
           headers: {
             "Content-Type": "application/json",
@@ -69,6 +87,14 @@ export function GoogleSignInButton() {
             credential: response.credential,
           }),
         });
+        if (loginResponse.status === 429) {
+          setError(busyMessage(loginResponse, "sign-in"));
+          return;
+        }
+        if (loginResponse.status >= 500) {
+          setError("Aqlyra sign-in is temporarily unavailable. Please try again shortly.");
+          return;
+        }
         const data = (await loginResponse.json()) as ApiError;
 
         if (!loginResponse.ok) {
@@ -85,6 +111,8 @@ export function GoogleSignInButton() {
       } catch {
         setError("Unable to connect to Aqlyra.");
       } finally {
+        active.current = null;
+        setWarming(false);
         setLoading(false);
       }
     },
@@ -156,7 +184,7 @@ export function GoogleSignInButton() {
       {loading && (
         <div className="flex h-11 items-center justify-center gap-2 rounded-lg border border-[var(--aq-border)] text-sm text-[var(--aq-muted)]">
           <LoaderCircle size={17} className="animate-spin" />
-          Signing in with Google...
+          {warming ? "Connecting to Aqlyra… Startup may take a minute." : "Signing in with Google…"}
         </div>
       )}
 
