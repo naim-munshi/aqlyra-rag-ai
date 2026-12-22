@@ -23,7 +23,7 @@ function pause(ms: number, signal?: AbortSignal) {
   });
 }
 
-export async function waitForBackendReady(signal?: AbortSignal): Promise<boolean> {
+export async function waitForBackendReady(signal?: AbortSignal, onUnavailable?: (retryAt: number) => void): Promise<boolean> {
   const deadline = Date.now() + maxWaitMs;
   for (let attempt = 1; attempt <= LOGIN_READINESS_MAX_ATTEMPTS; attempt++) {
     const remaining = deadline - Date.now();
@@ -55,8 +55,11 @@ export async function waitForBackendReady(signal?: AbortSignal): Promise<boolean
       clearTimeout(timer);
       signal?.removeEventListener("abort", cancel);
     }
-    if (signal?.aborted || attempt === LOGIN_READINESS_MAX_ATTEMPTS ||
-        Date.now() + delay >= deadline) return false;
+    if (signal?.aborted) return false;
+    if (attempt === LOGIN_READINESS_MAX_ATTEMPTS || Date.now() + delay >= deadline) {
+      onUnavailable?.(Date.now() + delay);
+      return false;
+    }
     await pause(delay, signal);
   }
   return false;

@@ -37,11 +37,11 @@ test("healthy backend completes with exactly one credential-free GET", async () 
 
 test("login never sends credentials before readiness or retries a POST", () => {
   assert.match(login, /useEffect\(\(\) => \{/);
-  assert.match(login, /waitForBackendReady\(\)/);
-  assert.match(login, /if \(!\(await waitForBackendReady\(\)\)\)/);
+  assert.match(login, /waitForBackendReady\(operation.signal, setRetryAt\)/);
+  assert.match(login, /if \(!ready\) \{[^}]*return;/);
   assert.match(login, /Aqlyra is still starting/);
   assert.match(login, /fetch\("\/api\/auth\/login",/);
-  assert.ok(login.indexOf("await waitForBackendReady()") <
+  assert.ok(login.indexOf("await waitForBackendReady(operation.signal, setRetryAt)") <
             login.indexOf('fetch("/api/auth/login"'));
   assert.ok(LOGIN_READINESS_MAX_ATTEMPTS <= 8);
   assert.ok(LOGIN_READINESS_INTERVAL_MS >= 3000);

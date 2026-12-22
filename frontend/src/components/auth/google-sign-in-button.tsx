@@ -3,6 +3,7 @@
 import { busyMessage, waitForBackendReady } from "@/lib/status/wait-for-backend-ready";
 
 import { useEffect, useCallback, useRef, useState } from "react";
+import { LoginRecovery } from "./login-recovery";
 import { useRouter } from "next/navigation";
 import { LoaderCircle } from "lucide-react";
 import Script from "next/script";
@@ -48,6 +49,7 @@ export function GoogleSignInButton() {
   const containerRef = useRef<HTMLDivElement>(null);
   const [loading, setLoading] = useState(false);
   const active = useRef<AbortController | null>(null);
+  const [retryAt, setRetryAt] = useState<number | null>(null);
   const [warming, setWarming] = useState(false);
   useEffect(() => () => active.current?.abort(), []);
   const [error, setError] = useState("");
@@ -64,12 +66,13 @@ export function GoogleSignInButton() {
 
       const operation = new AbortController();
       active.current = operation;
+      setRetryAt(null);
       setWarming(true);
       setLoading(true);
       setError("");
 
       try {
-        const ready = await waitForBackendReady(operation.signal);
+        const ready = await waitForBackendReady(operation.signal, setRetryAt);
         if (operation.signal.aborted) return;
         if (!ready) {
           setError("Aqlyra is still starting or busy. Please try signing in shortly.");
@@ -197,6 +200,7 @@ export function GoogleSignInButton() {
         }
       />
 
+      <LoginRecovery retryAt={retryAt} />
       {error && (
         <div className="mt-3 rounded-xl border border-red-500/30 bg-red-500/10 px-4 py-3 text-xs text-red-400">
           {error}

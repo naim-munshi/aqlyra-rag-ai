@@ -66,15 +66,36 @@ test("429 does not tell guests that login can bypass a service limit", () => {
   assert.doesNotMatch(busyMessage(limited("unsafe"), "sign-in"), /unsafe/);
 });
 
-for (const [component, route] of [["guest/guest-chat", "guest/chat"], ["auth/google-sign-in-button", "auth/google"]]) {
+for (const [component, route] of [["auth/login-form", "auth/login"], ["guest/guest-chat", "guest/chat"], ["auth/google-sign-in-button", "auth/google"]]) {
   test(component + " waits for readiness before its only POST", () => {
     const source = readFileSync(new URL("../src/components/" + component + ".tsx", import.meta.url), "utf8");
     const beforePost = source.split('fetch("/api/' + route + '"');
     assert.equal(beforePost.length, 2);
-    assert.match(beforePost[0], /await waitForBackendReady\(operation.signal\)/);
+    assert.match(beforePost[0], /await waitForBackendReady\(operation\.signal(?:, setRetryAt)?\)/);
     assert.match(beforePost[0], /if \(operation.signal.aborted\) return/);
     assert.match(beforePost[0], /if \(!ready\) \{[^}]*return;/);
     assert.match(beforePost[1], /busyMessage\(/);
     assert.equal((source.match(/method: "POST"/g) || []).length, 1);
   });
 }
+
+test("persistent 429 defers recovery until the second Retry-After expires", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout", "Date"], now: 0 });
+  const get = t.mock.method(globalThis, "fetch", async () => limited(60));
+  const deadlines = [];
+  const pending = waitForBackendReady(undefined, at => deadlines.push(at));
+  await new Promise(resolve => setImmediate(resolve));
+  assert.deepEqual(deadlines, []);
+  t.mock.timers.tick(60_000);
+  assert.equal(await pending, false);
+  assert.equal(get.mock.callCount(), 2);
+  assert.deepEqual(deadlines, [120_000]);
+});
+
+test("manual startup link is fixed, production-only and has no referrer", () => {
+  const source = readFileSync(new URL("../src/components/auth/login-recovery.tsx", import.meta.url), "utf8");
+  assert.ok(source.includes('window.location.origin !== "https://aqlyra-ai.vercel.app"'));
+  assert.ok(source.includes('href="https://aqlyra-api-free-launch.onrender.com/api/v1/readiness"'));
+  assert.ok(source.includes('rel="noopener noreferrer"'));
+  assert.doesNotMatch(source, /fetch\(|window\.open|<form|<iframe/);
+});
