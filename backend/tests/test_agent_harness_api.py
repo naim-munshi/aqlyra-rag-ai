@@ -1,4 +1,4 @@
-from datetime import date
+from datetime import datetime, timedelta, timezone
 from uuid import uuid4
 
 from fastapi.testclient import TestClient
@@ -96,10 +96,13 @@ def test_agent_trace_endpoints_are_owner_scoped_and_private(
         metadata_json={"tool_allowlist": ["knowledge.search_documents"]},
     )
     db_session.add(run)
+    # Use a recent UTC day so the owner test remains inside the default
+    # 14-day usage window even after a calendar rollover.
+    usage_day = datetime.now(timezone.utc).date() - timedelta(days=1)
     db_session.add(AgentDailyUsage(
         id=str(uuid4()),
         user_id=owner_id,
-        usage_date=date(2026, 11, 26),
+        usage_date=usage_day,
         request_count=1,
         input_tokens=100,
         output_tokens=20,
@@ -126,6 +129,7 @@ def test_agent_trace_endpoints_are_owner_scoped_and_private(
     assert owner_usage.headers["cache-control"].startswith("private, no-store")
     assert len(owner_usage.json()["daily_usage"]) == 1
     assert owner_usage.json()["daily_usage"][0]["cost_usd"] == 0.001
+    assert owner_usage.json()["daily_usage"][0]["usage_date"] == usage_day.isoformat()
 
     outsider_usage = client.get("/api/v1/agent-harness/usage", headers=outsider_headers)
     assert outsider_usage.status_code == 200
