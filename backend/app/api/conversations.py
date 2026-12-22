@@ -43,7 +43,7 @@ from app.schemas.conversation import (
     ConversationUpdate,
     MessageResponse,
 )
-from app.services.smart_web_router import route_web_request
+from app.services.smart_web_router import route_web_request, can_recover_public_profile
 from app.services.web_research_service import (
     WebResearchUnavailable,
     WebResearchEvidenceError,
@@ -511,7 +511,11 @@ def create_message_stream_endpoint(
                     "tool_status",
                     {"tool": "web", "status": "searching", "mode": selected_web},
                 )
-            if request.document_ids or selected_web is not None:
+            # Buffer only eligible profile queries so a knowledge-gap draft
+            # cannot be streamed/persisted before the bounded recovery attempt.
+            # Ordinary conversation keeps the existing true streaming path.
+            if (request.document_ids or selected_web is not None
+                    or can_recover_public_profile(public_question, request.web_mode)):
                 result = execute_chat_turn(
                     db=db,
                     conversation=conversation,
