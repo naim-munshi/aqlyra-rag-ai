@@ -34,6 +34,10 @@ def main() -> None:
         for c in selected
     ]
     if not args.allow_provider_calls:
+        from evaluation.check_converse_profiles import check_profiles
+
+        count = check_profiles([question.message for _, question in cases])
+        print(f"Passed {count} isolated Guest/account routing comparisons.")
         print(f"Validated {len(cases)} synthetic cases; would make {2 * len(cases)} calls. No provider contacted.")
         return
     if args.output_dir is None:
