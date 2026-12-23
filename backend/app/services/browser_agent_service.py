@@ -14,8 +14,9 @@ import secrets
 import socket
 import threading
 import time
+import unicodedata
 from typing import Any
-from urllib.parse import unquote, urljoin, urlsplit
+from urllib.parse import unquote, unquote_plus, urljoin, urlsplit, urlunsplit
 
 import jwt
 from jwt import InvalidTokenError as JWTInvalidTokenError
@@ -320,12 +321,92 @@ async def _validate_public_dns(host: str) -> str:
     return public_ipv4
 
 
+
+# Tracking-only query arguments add no document evidence but can cause the
+# same page to be revisited. Preserve all other query arguments and order.
+_TRACKING_PARAMETERS = frozenset({
+    "fbclid", "gclid", "dclid", "msclkid", "igshid",
+    "mc_cid", "mc_eid", "ref_src",
+})
+_RESEARCH_STOPWORDS = frozenset({
+    "the", "and", "from", "with", "into", "this", "that", "what",
+    "when", "where", "which", "how", "are", "for", "can", "you",
+    "about", "read", "find", "please", "official", "site",
+    "page", "pages", "information", "summarize", "summarise",
+    "compare", "browse", "research", "explore", "website",
+})
+
+
+def _canonical_public_url(url: str, host: str) -> str | None:
+    """Stable, safe URL for one already-approved host; never change routing host.
+
+    Strip in-page fragments and known *tracking only* query parameters.
+    Preserve application query keys (including search, pagination and IDs).
+    Validate both before and after normalization; no network access here.
+    """
+    if safe_browser_url(url, host) is None:
+        return None
+    parsed = urlsplit(url)
+    # Preserve application query bytes and repeated keys.
+    query = "&".join(
+        item for item in parsed.query.split("&")
+        if not unquote_plus(item.split("=", 1)[0]).casefold().startswith("utm_")
+        and unquote_plus(item.split("=", 1)[0]).casefold() not in _TRACKING_PARAMETERS
+    )
+    canonical = urlunsplit((
+        parsed.scheme, parsed.netloc,
+        parsed.path or "/", query, "",
+    ))
+    return canonical if safe_browser_url(canonical, host) is not None else None
+
+
+def _task_terms(task: str) -> tuple[str, ...]:
+    """Bounded English/Banglish, Japanese and Bengali lexical signals."""
+    normalized = unicodedata.normalize("NFKC", task).casefold()
+    words = re.findall(r"[a-z0-9]{3,}|[\u0980-\u09ff]{2,}", normalized)
+    ignored = _RESEARCH_STOPWORDS | {
+        "koro", "bolo", "kivabe", "amake", "jonno", "করো", "বলুন", "কিভাবে", "জন্য",
+    }
+    terms = [word for word in words if word not in ignored]
+    for run in re.findall(r"[\u3400-\u9fff々]{2,}|[\u30a1-\u30faー]{3,}", normalized):
+        width = 3 if "\u30a1" <= run[0] <= "\u30fa" else 2
+        terms.extend(run[i:i + width] for i in range(len(run) - width + 1))
+    return tuple(dict.fromkeys(terms))[:32]
+
+
+def _rank_link_frontier(
+    links: list[dict[str, str]], task: str,
+) -> list[dict[str, str]]:
+    """Put goal-relevant links in the LLM's limited 25-link window.
+
+    Navigation is still selected by the LLM from explicit numbered links,
+    and every candidate must first pass the existing host/URL guard.
+    Stable ties retain the previous crawl/discovery ordering.
+    """
+    terms = _task_terms(task)
+    if not terms:
+        return list(links)
+
+    def score(link: dict[str, str]) -> int:
+        title = unicodedata.normalize("NFKC", link["title"]).casefold()
+        path = unicodedata.normalize("NFKC", unquote(urlsplit(link["url"]).path)).casefold()
+        found = unicodedata.normalize("NFKC", unquote(urlsplit(link["found_on"]).path)).casefold()
+        return sum(
+            6 * (term in title)
+            + 3 * (term in path)
+            + (term in found)
+            for term in terms
+        )
+    return sorted(links, key=score, reverse=True)
+
+
 def _merge_link_frontier(
     existing: list[dict[str, str]],
     raw_links: list[Any],
     current_url: str,
     approved_host: str,
     visited_urls: set[str],
+    *, task: str = "",
 ) -> list[dict[str, str]]:
     """Keep safe candidate links across pages, preferring newly discovered links.
 
@@ -343,7 +424,8 @@ def _merge_link_frontier(
         except ValueError:
             # Malformed untrusted href must not abort an otherwise valid run.
             continue
-        if url in seen or safe_browser_url(url, approved_host) is None:
+        url = _canonical_public_url(url, approved_host)
+        if url is None or url in seen:
             continue
         seen.add(url)
         title = link.get("text")
@@ -352,13 +434,15 @@ def _merge_link_frontier(
             "title": str(title)[:140] if isinstance(title, str) and title.strip() else url[:140],
             "found_on": current_url,
         })
-    return (
+    candidates = (
         fresh + [
             item for item in existing
             if item["url"] not in seen
             and item["url"] not in visited_urls
         ]
-    )[:MAX_LINK_FRONTIER]
+    )
+    # Rank before truncation so relevant links beyond the first 60 survive.
+    return _rank_link_frontier(candidates, task)[:MAX_LINK_FRONTIER]
 
 
 async def _run_browser(
@@ -376,7 +460,9 @@ async def _run_browser(
 
     visited: list[BrowserPageEvidence] = []
     steps: list[str] = []
-    next_url = start_url
+    next_url = _canonical_public_url(start_url, host)
+    if next_url is None:
+        raise BrowserAgentPlanError("Starting public URL is not approved")
     visited_urls: set[str] = set()
     frontier: list[dict[str, str]] = []
 
@@ -470,9 +556,9 @@ async def _run_browser(
                             }))"""
                         )
                         frontier = _merge_link_frontier(
-                            frontier, raw_links, current, host, visited_urls,
+                            frontier, raw_links, current, host, visited_urls, task=task,
                         )
-                        options = frontier[:MAX_LINKS]
+                        options = _rank_link_frontier(frontier, task)[:MAX_LINKS]
                         if not options:
                             break
                         selection = await asyncio.to_thread(
