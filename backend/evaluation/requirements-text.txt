@@ -1,0 +1,14 @@
+# Synthetic text evaluation only. Full Core and voice audits remain mandatory.
+bcrypt==4.0.1
+email-validator==2.3.0
+fastapi==0.140.13
+httpx==0.28.1
+loguru==0.7.3
+openai==2.54.0
+passlib==1.7.4
+pydantic==2.13.4
+pydantic-settings==2.14.2
+pytest==9.1.1
+PyJWT==2.15.1
+redis==8.0.1
+SQLAlchemy==2.0.51

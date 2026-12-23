@@ -1,0 +1,60 @@
+name: Isolated text Converse
+on:
+  pull_request:
+    paths:
+      - 'backend/**'
+      - '.github/workflows/text-converse.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  offline-text:
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    defaults:
+      run:
+        working-directory: backend
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1
+        with:
+          python-version: '3.13'
+      - name: Build isolated text environment and audit its resolved graph
+        run: |
+          set -euo pipefail
+          python -m venv "$RUNNER_TEMP/auditor"
+          "$RUNNER_TEMP/auditor/bin/python" -m pip install pip-audit==2.10.1
+          python -m venv "$RUNNER_TEMP/text"
+          source "$RUNNER_TEMP/text/bin/activate"
+          python -m pip install -r evaluation/requirements-text.txt
+          python -m pip check
+          python -m pip freeze --all > "$RUNNER_TEMP/resolved-text.txt"
+          "$RUNNER_TEMP/auditor/bin/pip-audit" --no-deps --disable-pip -r "$RUNNER_TEMP/resolved-text.txt"
+          python - <<'PY'
+          import importlib.util
+          from importlib.metadata import distributions
+          names = {d.metadata["Name"].lower() for d in distributions()}
+          if "pillow" in names or importlib.util.find_spec("PIL") is not None:
+              raise SystemExit("Unexpected image dependency in text environment")
+          print(f"Text environment: {len(names)} distributions, no Pillow")
+          PY
+      - name: Test synthetic text requests without database, credentials or live models
+        env:
+          APP_ENV: test
+          SECRET_KEY: synthetic-test-only-not-production
+          DATABASE_URL: postgresql+psycopg://test:test@127.0.0.1:1/test
+          PYTHONPATH: .
+          PYTEST_DISABLE_PLUGIN_AUTOLOAD: '1'
+        run: |
+          set -euo pipefail
+          source "$RUNNER_TEMP/text/bin/activate"
+          python evaluation/run_guest_converse_comparison.py
+          python -m pytest --noconftest -q \
+            tests/test_guest_chat_contract.py::test_guest_and_normal_converse_use_same_model_policy \
+            tests/test_guest_chat_contract.py::test_guest_never_uses_signed_in_key_even_for_same_model \
+            tests/test_guest_chat_contract.py::test_guest_rejects_bad_signature_without_charging_quota \
+            tests/test_guest_chat_contract.py::test_guest_quota_failure_blocks_inference \
+            tests/test_guest_chat_contract.py::test_guest_never_returns_explicitly_unfinished_provider_text \
+            tests/test_guest_chat_contract.py::test_guest_accepts_alternating_multilingual_history

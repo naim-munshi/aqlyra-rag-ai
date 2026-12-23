@@ -1,13 +1,16 @@
 "use client";
 
+import { busyMessage, waitForBackendReady } from "@/lib/status/wait-for-backend-ready";
+
 import Link from "next/link";
-import { type FormEvent, useRef, useState } from "react";
+import { useEffect, type FormEvent, useRef, useState } from "react";
 import { ArrowUp, Mic, Paperclip } from "lucide-react";
 
 import { AqlyraLogo } from "@/components/brand/aqlyra-logo";
 import { GuestWorkspaceNavigation, type PrivateGuestFeature } from "@/components/guest/guest-workspace-navigation";
 
-type Turn = { role: "user" | "assistant"; content: string };
+import { guestRequestBody, type Turn } from "@/lib/guest/request-body";
+
 type GuestResponse = {
   answer?: string;
   hourly_limit?: number;
@@ -31,6 +34,9 @@ export function GuestChat() {
   const [message, setMessage] = useState("");
   const [pending, setPending] = useState("");
   const working = pending !== "";
+  const active = useRef<AbortController | null>(null);
+  const [warming, setWarming] = useState(false);
+  useEffect(() => () => active.current?.abort(), []);
   const [error, setError] = useState("");
   const [usage, setUsage] = useState(5);
 
@@ -59,21 +65,34 @@ export function GuestChat() {
     const text = message.trim();
     if (!text || inFlight.current) return;
     inFlight.current = true;
+    const operation = new AbortController();
+    active.current = operation;
+    setWarming(true);
     setPending(text);
     setError("");
     setMessage("");
     try {
+      const ready = await waitForBackendReady(operation.signal);
+      if (operation.signal.aborted) return;
+      if (!ready) {
+        setMessage(text);
+        setError("Aqlyra is still starting or busy. Your message was not sent. Please try again shortly.");
+        return;
+      }
+      setWarming(false);
       const response = await fetch("/api/guest/chat", {
+        signal: operation.signal,
+        redirect: "error",
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ message: text, history: turns.slice(-4) }),
+        body: guestRequestBody(text, turns),
       });
-      const data = (await response.json()) as GuestResponse;
-      if (!response.ok || typeof data.answer !== "string") {
+      const data = await response.json().catch(() => null) as GuestResponse | null;
+      if (!response.ok || typeof data?.answer !== "string") {
         setMessage(text);
         setError(
           response.status === 429
-            ? "Chat limit reached. Log in to continue, or try again later."
+            ? busyMessage(response, "chat")
             : "Chat is unavailable right now. Please try again.",
         );
         return;
@@ -89,6 +108,8 @@ export function GuestChat() {
       setMessage(text);
       setError("Unable to connect to Aqlyra. Please try again.");
     } finally {
+      active.current = null;
+      setWarming(false);
       inFlight.current = false;
       setPending("");
     }
@@ -137,7 +158,11 @@ export function GuestChat() {
             {working && (
               <>
                 <div className="ml-auto max-w-[92%] whitespace-pre-wrap rounded-2xl bg-blue-600 px-4 py-3 text-sm leading-6 text-white">{pending}</div>
-                <p role="status" className="text-sm text-[var(--aq-muted)]">Aqlyra is replying…</p>
+                {warming ? (
+                  <p role="status" className="text-sm text-[var(--aq-muted)]">Connecting to Aqlyra… Startup may take a minute.</p>
+                ) : (
+                  <p role="status" className="text-sm text-[var(--aq-muted)]">Aqlyra is replying…</p>
+                )}
               </>
             )}
           </div>

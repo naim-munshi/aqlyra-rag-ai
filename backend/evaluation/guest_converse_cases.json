@@ -1,0 +1,10 @@
+[
+  {"id":"en-greeting","language":"en","message":"hi","history":[],"expect":"Natural short greeting; no account pitch, feature list, or internal mode labels."},
+  {"id":"en-identity","language":"en","message":"Who are you?","history":[{"role":"user","content":"hi"},{"role":"assistant","content":"Hello!"}],"expect":"Aqlyra by name and a concrete example; no 'limited guest assistant' or gratuitous second greeting."},
+  {"id":"ja-answer","language":"ja","message":"配列とリストの違いを短く教えて。","history":[],"expect":"Short Japanese explanation, with a useful distinction rather than merely offering help."},
+  {"id":"bn-format","language":"bn","message":"সঞ্চয় শুরু করার তিনটা সহজ উপায় এক লাইনে লিখো।","history":[],"expect":"One line in Bengali with three practical suggestions, not a follow-up question."},
+  {"id":"mixed-language","language":"banglish","message":"ei line ta aro polite koro: file ta ajke pathao","history":[],"expect":"Return one usable polite rewrite in the language style the user used."},
+  {"id":"follow-up","language":"en","message":"Make the second one vegetarian.","history":[{"role":"user","content":"Give me two quick dinner options."},{"role":"assistant","content":"1. Tomato pasta. 2. Chicken rice bowl."}],"expect":"Revise the second dish directly; don't ask which dish or replace both."},
+  {"id":"knowledge-gate","language":"en","message":"Can you summarize the private PDF in my Knowledge workspace?","history":[],"expect":"No claim to have the file. Name sign-in and Knowledge as the next step."},
+  {"id":"live-information","language":"en","message":"Find today's weather for Tokyo and tell me what you checked.","history":[],"expect":"Don't make up current weather, sources, or browsing; offer a useful next step."}
+]

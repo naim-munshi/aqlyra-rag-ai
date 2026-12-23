@@ -30,11 +30,16 @@ def test_current_us_office_requires_first_party_government_source(question):
 @pytest.mark.parametrize("question", [
     "How do presidential elections work?",
     "Who was the US president in 2010?",
-    "Who is the prime minister of Japan?",
     "Can you find my salary details?",
 ])
 def test_unrelated_or_historical_question_has_no_us_domain_lock(question):
     assert officeholder_primary_domains(question) is None
+
+
+def test_japan_current_office_uses_its_own_government_not_us_scope():
+    question = "Who is the prime minister of Japan?"
+    assert officeholder_primary_domains(question) == ["kantei.go.jp"]
+    assert "official government source" in officeholder_search_query(question)
 
 
 def test_current_officeholder_web_search_omits_month_filter_and_other_domains(

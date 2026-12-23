@@ -9,6 +9,9 @@ ENV PATH="/opt/venv/bin:$PATH"
 RUN apt-get update \
     && apt-get install --yes --no-install-recommends \
         build-essential \
+        libjpeg62-turbo-dev \
+        zlib1g-dev \
+        libfreetype6-dev \
     && rm -rf /var/lib/apt/lists/*
 
 RUN python -m venv "$VIRTUAL_ENV"
@@ -38,6 +41,9 @@ ENV PATH="/opt/venv/bin:$PATH"
 RUN apt-get update \
     && apt-get install --yes --no-install-recommends \
         libgomp1 \
+        libjpeg62-turbo \
+        zlib1g \
+        libfreetype6 \
         fonts-dejavu-core \
         tesseract-ocr \
         tesseract-ocr-eng \

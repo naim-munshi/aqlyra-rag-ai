@@ -72,10 +72,10 @@ jobs:
           cache: pip
           cache-dependency-path: backend/requirements.txt
 
-      - name: Install PostgreSQL client
+      - name: Install PostgreSQL client and Pillow build dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install --yes postgresql-client
+          sudo apt-get install --yes postgresql-client libjpeg-dev zlib1g-dev libfreetype6-dev
 
       - name: Install backend dependencies
         working-directory: backend
@@ -419,10 +419,10 @@ jobs:
           cache: pip
           cache-dependency-path: backend/requirements.txt
 
-      - name: Install PostgreSQL client
+      - name: Install PostgreSQL client and Pillow build dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install --yes postgresql-client
+          sudo apt-get install --yes postgresql-client libjpeg-dev zlib1g-dev libfreetype6-dev
 
       - name: Install backend dependencies
         working-directory: backend

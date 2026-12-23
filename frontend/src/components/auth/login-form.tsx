@@ -1,6 +1,7 @@
 "use client";
 
-import { FormEvent, useEffect, useState } from "react";
+import { FormEvent, useEffect, useRef, useState } from "react";
+import { LoginRecovery } from "./login-recovery";
 import { useRouter } from "next/navigation";
 import {
   Eye,
@@ -12,7 +13,7 @@ import {
 import Link from "next/link";
 
 import { GoogleSignInButton } from "@/components/auth/google-sign-in-button";
-import { waitForBackendReady } from "@/lib/status/wait-for-backend-ready";
+import { busyMessage, waitForBackendReady } from "@/lib/status/wait-for-backend-ready";
 
 type LoginError = {
   detail?: string;
@@ -28,24 +29,22 @@ export function LoginForm() {
 
   const [error, setError] = useState("");
   const [loading, setLoading] = useState(false);
+  const [retryAt, setRetryAt] = useState<number | null>(null);
   const [warming, setWarming] = useState(false);
 
+  const active = useRef<AbortController | null>(null);
   useEffect(() => {
-    // Wake a Render Free instance while the user types; no credentials sent.
-    const controller = new AbortController();
-    void fetch("/api/health", {
-      method: "GET",
-      credentials: "omit",
-      cache: "no-store",
-      signal: controller.signal,
-    }).catch(() => {});
-    return () => controller.abort();
+    return () => active.current?.abort();
   }, []);
 
   async function handleSubmit(
     event: FormEvent<HTMLFormElement>,
   ) {
     event.preventDefault();
+    if (active.current) return;
+    const operation = new AbortController();
+    active.current = operation;
+    setRetryAt(null);
 
     setError("");
     setLoading(true);
@@ -53,12 +52,16 @@ export function LoginForm() {
 
     try {
       // A readiness GET is safe to retry; credential-bearing login POST is not.
-      if (!(await waitForBackendReady())) {
+      const ready = await waitForBackendReady(operation.signal, setRetryAt);
+      if (operation.signal.aborted) return;
+      if (!ready) {
         setError("Aqlyra is still starting. Please try signing in shortly.");
         return;
       }
       setWarming(false);
       const response = await fetch("/api/auth/login", {
+        signal: operation.signal,
+        redirect: "error",
         method: "POST",
         headers: {
           "Content-Type": "application/json",
@@ -70,6 +73,14 @@ export function LoginForm() {
         }),
       });
 
+      if (response.status === 429) {
+        setError(busyMessage(response, "sign-in"));
+        return;
+      }
+      if (response.status >= 500) {
+        setError("Aqlyra sign-in is temporarily unavailable. Please try again shortly.");
+        return;
+      }
       const data = (await response.json()) as LoginError;
 
       if (!response.ok) {
@@ -99,6 +110,7 @@ export function LoginForm() {
     } catch {
       setError("Unable to connect to Aqlyra.");
     } finally {
+      active.current = null;
       setWarming(false);
       setLoading(false);
     }
@@ -195,6 +207,7 @@ export function LoginForm() {
         </div>
       </div>
 
+      <LoginRecovery retryAt={retryAt} />
       {error && (
         <div className="mt-5 rounded-xl border border-red-500/30 bg-red-500/10 px-4 py-3 text-xs text-red-400">
           {error}
@@ -226,7 +239,7 @@ export function LoginForm() {
           />
         )}
 
-        {loading ? (warming ? "Connecting..." : "Signing in...") : "Sign in"}
+        {loading ? (warming ? "Connecting… Startup may take a minute." : "Signing in...") : "Sign in"}
       </button>
       </form>
     </>

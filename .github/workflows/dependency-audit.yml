@@ -50,7 +50,62 @@ jobs:
           python-version: "3.13"
       - name: Install independent vulnerability auditor
         run: python -m pip install pip-audit==2.10.1
+      - name: Verify pinned Pillow source and prepare auditable manifests
+        run: |
+          python - <<'PY'
+          from io import BytesIO
+          from pathlib import Path
+          import re
+          import tarfile
+          import urllib.request
+
+          archive_url = (
+              "https://github.com/python-pillow/Pillow/archive/"
+              "f1d7ae17507a9131ee5f7599dd045a6ef4d40e08.tar.gz"
+          )
+          with urllib.request.urlopen(archive_url, timeout=45) as response:
+              archive_bytes = response.read()
+          with tarfile.open(fileobj=BytesIO(archive_bytes), mode="r:gz") as archive:
+              version_files = [
+                  member for member in archive.getmembers()
+                  if member.name.endswith("/src/PIL/_version.py")
+              ]
+              if len(version_files) != 1:
+                  raise SystemExit("Pinned Pillow source must contain exactly one version file")
+              version_file = archive.extractfile(version_files[0])
+              if version_file is None:
+                  raise SystemExit("Could not read pinned Pillow version file")
+              version_source = version_file.read().decode("utf-8")
+          if not re.search(r'__version__\s*=\s*["]13\.1\.0\.dev0["]', version_source):
+              raise SystemExit("Pinned Pillow commit is not the expected 13.1.0.dev0 source")
+
+          expected_requirement = f"Pillow @ {archive_url}"
+          requirements = Path("backend/requirements.txt").read_text(encoding="utf-8")
+          lines = requirements.splitlines()
+          matches = [line.strip() for line in lines if line.strip().startswith("Pillow @ ")]
+          if matches != [expected_requirement]:
+              raise SystemExit("Backend requirements do not match the reviewed immutable Pillow source")
+
+          # pip-audit cannot resolve source archives against PyPI advisory metadata.
+          # Do not mislabel this source build as a PyPI release: validate its immutable
+          # upstream commit/version above and its native crash regression in backend tests.
+          if lines.count(expected_requirement) != 1:
+              raise SystemExit("Expected exactly one immutable Pillow source requirement")
+          audit_requirements = [
+              line for line in lines if line.strip() != expected_requirement
+          ]
+          backend_audit = Path("/tmp/backend-requirements-audit.txt")
+          backend_audit.write_text("\n".join(audit_requirements) + "\n", encoding="utf-8")
+
+          voice_requirements = Path("backend/requirements-voice.txt").read_text(encoding="utf-8")
+          voice_requirements = voice_requirements.replace(
+              "-r requirements.txt", f"-r {backend_audit}"
+          )
+          Path("/tmp/requirements-voice-audit.txt").write_text(
+              voice_requirements, encoding="utf-8"
+          )
+          PY
       - name: Audit pinned backend dependencies
-        run: pip-audit --no-deps --disable-pip -r backend/requirements.txt
+        run: pip-audit --no-deps --disable-pip -r /tmp/backend-requirements-audit.txt
       - name: Audit pinned voice worker dependencies
-        run: pip-audit --no-deps --disable-pip -r backend/requirements-voice.txt
+        run: pip-audit --no-deps --disable-pip -r /tmp/requirements-voice-audit.txt
