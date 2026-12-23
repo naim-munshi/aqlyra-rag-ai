@@ -112,6 +112,7 @@ zstandard==0.25.0
 pytesseract==0.3.13
 livekit-api==1.2.0
 
-Pillow==13.0.0
+# Exact upstream commit containing the merged CVE-2026-137940 fix; 13.1.0 PyPI release is pending.
+Pillow @ git+https://github.com/python-pillow/Pillow.git@f1d7ae17507a9131ee5f7599dd045a6ef4d40e08
 pypdf==6.21.4
 pyasn1==0.6.5
