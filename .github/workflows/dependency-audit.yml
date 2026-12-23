@@ -76,7 +76,7 @@ jobs:
               if version_file is None:
                   raise SystemExit("Could not read pinned Pillow version file")
               version_source = version_file.read().decode("utf-8")
-          if not re.search(r'__version__\\s*=\\s*["\\']13\\.1\\.0\\.dev0["\\']', version_source):
+          if not re.search(r'__version__\s*=\s*["]13\.1\.0\.dev0["]', version_source):
               raise SystemExit("Pinned Pillow commit is not the expected 13.1.0.dev0 source")
 
           expected_requirement = f"Pillow @ {archive_url}"
