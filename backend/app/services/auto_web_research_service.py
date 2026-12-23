@@ -105,11 +105,15 @@ _PRIVATE_DISCLOSURE = re.compile(
     r"|\b(?:my|our)\s+(?:friend|classmate|neighbor|neighbour|coworker|patient)\b"
     r"|\b(?:find|show|give|locate|search for|get)\b.{0,100}"
     r"\b(?:phone number|email address|home address|residential address)\b"
+    r"|\bwhere\s+(?:does|do|is|are)\s+[a-z][a-z .'-]{1,70}\s+"
+    r"(?:live|lives|stay|stays|reside|resides)\b"
+    r"|\b(?:find|show|give|locate|search for|get)\b.{0,100}"
+    r"\b(?:residence|residential location|home location)\b"
     r"|\b(?:password|passcode|otp|api[ _-]?key|access token|refresh token|secret)"
     r"\s*[:=]\s*\S+"
     r"|[\w.+-]+@[\w.-]+\.[a-z]{2,}"
-    r"|自宅住所|個人の電話番号|個人のメールアドレス|私のパスワード"
-    r"|বাসার ঠিকানা|ব্যক্তিগত ফোন|ব্যক্তিগত ঠিকানা|আমার পাসওয়ার্ড|আমার পাসওয়ার্ড",
+    r"|自宅住所|個人の電話番号|個人のメールアドレス|私のパスワード|どこに住んで|自宅はどこ|住居の場所"
+    r"|বাসার ঠিকানা|ব্যক্তিগত ফোন|ব্যক্তিগত ঠিকানা|আমার পাসওয়ার্ড|আমার পাসওয়ার্ড|কোথায় থাকে|কোথায় থাকে|বাসার অবস্থান"
     re.IGNORECASE | re.DOTALL,
 )
 
