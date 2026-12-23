@@ -114,5 +114,5 @@ livekit-api==1.2.0
 
 # Exact upstream commit containing the merged CVE-2026-137940 fix; 13.1.0 PyPI release is pending.
 Pillow @ https://github.com/python-pillow/Pillow/archive/f1d7ae17507a9131ee5f7599dd045a6ef4d40e08.tar.gz
-pypdf==6.21.4
+pypdf==7.2.0
 pyasn1==0.6.5
