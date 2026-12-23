@@ -93,7 +93,7 @@ jobs:
               for line in lines
           ]
           backend_audit = Path("/tmp/backend-requirements-audit.txt")
-          backend_audit.write_text("\\n".join(audit_requirements) + "\\n", encoding="utf-8")
+          backend_audit.write_text("\n".join(audit_requirements) + "\n", encoding="utf-8")
 
           voice_requirements = Path("backend/requirements-voice.txt").read_text(encoding="utf-8")
           voice_requirements = voice_requirements.replace(
