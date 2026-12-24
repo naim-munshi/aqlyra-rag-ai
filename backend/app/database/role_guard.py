@@ -14,8 +14,16 @@ GUARD_CTE = (
     "rolsuper OR rolbypassrls OR rolcreaterole OR rolcreatedb OR rolreplication) "
     "AND NOT EXISTS (SELECT 1 FROM pg_catalog.pg_auth_members m JOIN allowed a ON a.oid=m.member "
     "WHERE NOT EXISTS (SELECT 1 FROM allowed b WHERE b.oid=m.roleid)) "
+    "AND NOT pg_catalog.has_database_privilege(session_user,pg_catalog.current_database(),'CREATE') "
+    "AND NOT EXISTS (SELECT 1 FROM pg_catalog.pg_namespace n WHERE n.nspname='public' "
+    "AND pg_catalog.has_schema_privilege(session_user,n.oid,'CREATE')) "
+    "AND NOT EXISTS (SELECT 1 FROM pg_catalog.pg_namespace n JOIN allowed a ON a.oid=n.nspowner "
+    "WHERE pg_catalog.left(n.nspname,3)<>'pg_' AND n.nspname<>'information_schema') "
     "AND NOT EXISTS (SELECT 1 FROM pg_catalog.pg_class c JOIN pg_catalog.pg_namespace n ON n.oid=c.relnamespace "
-    "JOIN allowed a ON a.oid=c.relowner WHERE n.nspname='public') AS safe) "
+    "JOIN allowed a ON a.oid=c.relowner WHERE pg_catalog.left(n.nspname,3)<>'pg_' AND n.nspname<>'information_schema') "
+    "AND NOT EXISTS (SELECT 1 FROM pg_catalog.pg_proc p JOIN pg_catalog.pg_namespace n ON n.oid=p.pronamespace "
+    "JOIN allowed a ON a.oid=p.proowner WHERE pg_catalog.left(n.nspname,3)<>'pg_' AND n.nspname<>'information_schema') "
+    "AS safe) "
 )
 
 # One round trip checks the unswitched login, its complete reachable role
