@@ -4,7 +4,8 @@
 
 GRANT USAGE ON SCHEMA public TO aqlyra_tenant_runtime;
 
-GRANT SELECT, UPDATE ON TABLE public.users TO aqlyra_tenant_runtime;
+GRANT SELECT (id,email,username,email_verified_at,auth_epoch,is_active,created_at,updated_at) ON TABLE public.users TO aqlyra_tenant_runtime;
+GRANT UPDATE (username,updated_at) ON TABLE public.users TO aqlyra_tenant_runtime;
 
 CREATE POLICY aqlyra_tenant_scope ON public.users FOR ALL TO aqlyra_tenant_runtime USING (id = aqlyra_identity.current_tenant()) WITH CHECK (id = aqlyra_identity.current_tenant());
 
@@ -114,7 +115,7 @@ GRANT SELECT, INSERT, UPDATE, DELETE ON TABLE public.agent_steps TO aqlyra_tenan
 CREATE POLICY aqlyra_tenant_scope ON public.agent_steps FOR ALL TO aqlyra_tenant_runtime USING (EXISTS (SELECT 1 FROM public.agent_runs r WHERE r.id = agent_steps.run_id AND r.user_id = aqlyra_identity.current_tenant())) WITH CHECK (EXISTS (SELECT 1 FROM public.agent_runs r WHERE r.id = agent_steps.run_id AND r.user_id = aqlyra_identity.current_tenant()));
 ALTER TABLE public.agent_steps ENABLE ROW LEVEL SECURITY;
 
-GRANT SELECT, INSERT, UPDATE, DELETE ON TABLE public.agent_daily_usage TO aqlyra_tenant_runtime;
+GRANT SELECT ON TABLE public.agent_daily_usage TO aqlyra_tenant_runtime;
 CREATE POLICY aqlyra_tenant_scope ON public.agent_daily_usage FOR ALL TO aqlyra_tenant_runtime USING (user_id = aqlyra_identity.current_tenant()) WITH CHECK (user_id = aqlyra_identity.current_tenant());
 ALTER TABLE public.agent_daily_usage ENABLE ROW LEVEL SECURITY;
 
