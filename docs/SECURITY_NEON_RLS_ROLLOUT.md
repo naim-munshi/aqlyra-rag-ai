@@ -65,6 +65,8 @@ The application settings validator rejects these RLS flags when `APP_ENV=product
 
 ## SQL and test sequence
 
+The service function/table owners are separate NOLOGIN roles; the bootstrap executor owns the newly created service schemas, while only the reviewed functions/tables are transferred to their dedicated owners. This avoids requiring the bootstrap executor to SET ROLE to a new, otherwise isolated NOLOGIN role while still keeping all service login roles away from schema DDL.
+
 The SQL scripts are **not idempotent migrations**. They use fixed role/function/table/policy names and include ownership and constraint changes. Run them only once in a fresh, disposable branch whose core Aqlyra tables already exist:
 
 1. Review and execute `backend/security/rls/trusted_tenant_identity.sql` as the authorized disposable-branch operator. It creates the restricted roles, invoker identity functions and service interfaces.
