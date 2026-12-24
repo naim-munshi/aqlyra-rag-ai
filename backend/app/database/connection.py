@@ -322,26 +322,36 @@ def require_bound_tenant(session: Session, user_id: str) -> None:
 def _install_scoped_tenant_role(
     session: Session, transaction, connection,
 ) -> None:
-    """Install the database-trusted tenant identity before the first tenant query."""
+    """Install a trusted, transaction-bound tenant identity before ORM access."""
     if not settings.TENANT_RLS_ENABLED:
         return
+
     user_id = session.info.get(_TENANT_INFO_KEY)
+
     if settings.TENANT_RLS_NEON_JWT_ENABLED:
-        services = [name for key, name in (
-            (_AUTH_INFO_KEY, "auth"), (_RECOVERY_INFO_KEY, "recovery"),
-            (_ENROLLMENT_INFO_KEY, "enrollment"), (_GOOGLE_INFO_KEY, "google"),
-            (_ADMIN_SERVICE_INFO_KEY, "admin"), (_WORKER_QUEUE_INFO_KEY, "worker_queue"),
-            (_QUOTA_INFO_KEY, "quota"),
-        ) if session.info.get(key)]
+        services = [
+            name for key, name in (
+                (_AUTH_INFO_KEY, "auth"),
+                (_RECOVERY_INFO_KEY, "recovery"),
+                (_ENROLLMENT_INFO_KEY, "enrollment"),
+                (_GOOGLE_INFO_KEY, "google"),
+                (_ADMIN_SERVICE_INFO_KEY, "admin"),
+                (_WORKER_QUEUE_INFO_KEY, "worker_queue"),
+                (_QUOTA_INFO_KEY, "quota"),
+            )
+            if session.info.get(key)
+        ]
         if len(services) > 1:
             raise RuntimeError("Conflicting account service scopes")
         if services:
-            _install_auth_service_role(session, transaction, connection, service=services[0])
+            _install_auth_service_role(
+                session, transaction, connection, service=services[0],
+            )
             return
-        # The API access token has already been verified by FastAPI. Mint a
-        # separate short-lived EdDSA assertion for the database's public JWK.
+
         if user_id is None or session.info.get(_ADMIN_INFO_KEY):
             raise RuntimeError("Neon JWT tenant transaction requires a verified subject")
+
         if transaction is not None and transaction.nested:
             verified = connection.execute(
                 text("SELECT aqlyra_identity.current_tenant()")
@@ -349,9 +359,13 @@ def _install_scoped_tenant_role(
             if verified != user_id:
                 raise RuntimeError("Nested transaction tenant verification failed")
             return
-        safe_login, xid, pid, epoch, installed_role = connection.execute(V1_GUARD_SQL).one()
-        if safe_login is not True or installed_role != _TENANT_ROLE:
+
+        # Recheck the login and role membership for every top-level transaction.
+        # The guard performs the transaction-local role switch only on success.
+        guard = connection.execute(V1_GUARD_SQL).one()
+        if guard[0] is not True or guard[4] != _TENANT_ROLE:
             raise RuntimeError("Neon JWT tenant RLS requires the isolated API login")
+
         token = create_tenant_db_jwt(user_id)
         verified = connection.execute(
             text("SELECT aqlyra_identity.install_jwt(:token)"),
@@ -360,57 +374,22 @@ def _install_scoped_tenant_role(
         if verified != user_id:
             raise RuntimeError("Database rejected the Neon tenant JWT identity")
         return
-    if user_id is None or session.info.get(_ADMIN_INFO_KEY):
-            raise RuntimeError("Neon JWT tenant transaction requires a verified subject")
-        if transaction is not None and transaction.nested:
-            verified = connection.execute(text("SELECT aqlyra_identity.current_tenant()")).scalar_one_or_none()
-            if verified != user_id:
-                raise RuntimeError("Nested transaction tenant assertion verification failed")
-            return
-        # Keep the privilege check on every real transaction. Fetch its
-        # signing coordinates in the same round trip, without caching a role
-        # decision or a Neon JWT across pooled transactions.
-        safe_login, xid, pid, epoch, installed_role = connection.execute(V1_GUARD_SQL).one()
-        if safe_login is not True or installed_role != _TENANT_ROLE:
-            raise RuntimeError("Neon JWT tenant RLS requires the isolated API login")
-        key_hex = settings.TENANT_RLS_NEON_JWT_PRIVATE_KEY_HEX.get_secret_value()
-        try:
-            key = bytes.fromhex(key_hex)
-        except ValueError as exc:
-            raise RuntimeError("Invalid staged assertion key") from exc
-        if (len(key) != 32 or key_hex.casefold() == settings.SECRET_KEY.casefold()
-                or key == settings.SECRET_KEY.encode("utf-8")):
-            raise RuntimeError("Missing independent staged assertion key")
-        assertion = sign_tenant_assertion(key=key, tenant_id=user_id,
-                                         transaction_id=xid, backend_pid=pid,
-                                         expires_at=epoch + 90)
-        # Role is switched only after the materialized privilege check.
-        # The invoker helper installs the local assertion and calls the existing
-        # verifier in a subsequent internal SQL statement, not the same expression.
-        verified = connection.execute(text(
-            "SELECT aqlyra_identity.install_assertion(:assertion)"
-        ), {"assertion": assertion}).scalar_one_or_none()
-        if verified != user_id:
-            raise RuntimeError("Database tenant assertion verification failed")
-        return
+
+    # Compatibility path for the old, staging-only mutable-GUC experiment.
+    # Production must never enable it; arbitrary SQL could spoof its identity.
     if user_id is None or session.info.get(_ADMIN_INFO_KEY):
         return
-    # A privileged login can RESET ROLE and bypass PostgreSQL RLS even
-    # after SET LOCAL ROLE. This transitional mode must never be enabled
-    # while the application still connects as neondb_owner/BYPASSRLS.
     privileged = connection.execute(text(
         "SELECT rolsuper OR rolbypassrls FROM pg_catalog.pg_roles "
         "WHERE rolname = session_user"
     )).scalar_one_or_none()
     if privileged is not False:
         raise RuntimeError("Tenant RLS requires a non-privileged database login")
-    # No dynamic SQL identifiers. Fail closed on missing/grantless role.
     connection.exec_driver_sql("SET LOCAL ROLE aqlyra_tenant_runtime")
     connection.execute(
         text("SELECT pg_catalog.set_config('aqlyra.tenant_user_id', :id, true)"),
         {"id": user_id},
     )
-
 
 def permit_verified_admin_scope(session: Session) -> None:
     """Only call after the existing admin-user allowlist has passed."""
