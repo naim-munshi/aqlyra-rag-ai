@@ -98,9 +98,11 @@ CREATE ROLE aqlyra_enrollment_runtime NOLOGIN NOSUPERUSER NOCREATEDB NOCREATEROL
 CREATE ROLE aqlyra_enrollment_login LOGIN NOINHERIT NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS;
 GRANT aqlyra_enrollment_runtime TO aqlyra_enrollment_login WITH INHERIT FALSE, SET TRUE;
 GRANT USAGE ON SCHEMA public TO aqlyra_enrollment_runtime;
--- Existing ORM account lookup/password proof needs the full user projection.
--- A separate read-restricted credential interface is a future hardening gate.
-GRANT SELECT ON public.users TO aqlyra_enrollment_runtime;
+-- Enrollment reads only pending-account metadata. Password proof is delegated
+-- to the isolated auth login, so this role cannot read existing password hashes
+-- or Google provider subjects.
+GRANT SELECT (id,email,username,email_verified_at,auth_epoch,is_active,created_at,updated_at)
+    ON public.users TO aqlyra_enrollment_runtime;
 GRANT INSERT (id,email,username,hashed_password,email_verified_at,google_subject,auth_epoch,is_active,created_at,updated_at)
     ON public.users TO aqlyra_enrollment_runtime;
 GRANT UPDATE (username,hashed_password,email_verified_at,auth_epoch,updated_at)
