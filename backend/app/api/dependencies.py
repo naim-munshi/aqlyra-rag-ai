@@ -40,7 +40,7 @@ def get_current_user(
 
     # Verified token subject before the first user query.
     bind_authenticated_tenant(db, user_id)
-    lookup = get_tenant_user_by_id if settings.TENANT_RLS_SIGNED_ASSERTIONS else get_user_by_id
+    lookup = get_tenant_user_by_id if settings.TENANT_RLS_NEON_JWT_ENABLED else get_user_by_id
     user = lookup(db=db, user_id=user_id)
 
     if user is None or token_version != user.auth_epoch:
