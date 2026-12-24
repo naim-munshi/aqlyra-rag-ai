@@ -13,7 +13,7 @@ from sqlalchemy import text
 from app.api.admin import get_current_admin
 from app.config.settings import settings
 from app.core.logging import app_logger
-from app.database.connection import SessionLocal
+from app.database.connection import engine
 
 from fastapi.responses import Response
 from redis.exceptions import RedisError
@@ -70,11 +70,11 @@ def readiness():
     capability is reported separately, never inferred from an ephemeral
     writable filesystem.
     """
-    db = SessionLocal()
+    connection = engine.connect()
     check_stage = "database_connection"
 
     try:
-        db.execute(
+        connection.execute(
             text("SELECT 1")
         )
 
@@ -83,7 +83,7 @@ def readiness():
         # pgvector core dependencies have actually been migrated.
         if settings.is_production:
             check_stage = "schema_revision"
-            version = db.execute(
+            version = connection.execute(
                 text("SELECT version_num FROM public.alembic_version")
             ).scalar_one_or_none()
             # Login, email verification and Google login all persist a refresh
@@ -96,7 +96,7 @@ def readiness():
             # with its owner-scoped tables and program-fit migration columns.
             if version in ("d4ec2f9b7860", "0bd6703bf8a4", "a1f8c6d2e904", "f6a9b2c4d8e1", "c6d4a91e2f70"):
                 check_stage = "schema_study_abroad"
-                study_tables_ready = db.execute(
+                study_tables_ready = connection.execute(
                     text(
                         "SELECT "
                         "to_regclass('public.study_cases') IS NOT NULL "
@@ -110,7 +110,7 @@ def readiness():
 
             if version in ("0bd6703bf8a4", "a1f8c6d2e904", "f6a9b2c4d8e1", "c6d4a91e2f70"):
                 check_stage = "schema_study_fit"
-                study_fit_columns_ready = db.execute(
+                study_fit_columns_ready = connection.execute(
                     text(
                         "SELECT "
                         "EXISTS (SELECT 1 FROM information_schema.columns "
@@ -127,7 +127,7 @@ def readiness():
                     raise RuntimeError("Aqlyra Study Abroad fit schema is unavailable")
             if version in ("f6a9b2c4d8e1", "c6d4a91e2f70"):
                 check_stage = "schema_agent_harness"
-                agent_harness_tables_ready = db.execute(
+                agent_harness_tables_ready = connection.execute(
                     text(
                         "SELECT "
                         "to_regclass('public.agent_runs') IS NOT NULL "
@@ -139,7 +139,7 @@ def readiness():
                     raise RuntimeError("Aqlyra agent harness schema is unavailable")
 
             check_stage = "schema_refresh_sessions"
-            refresh_sessions_ready = db.execute(
+            refresh_sessions_ready = connection.execute(
                 text(
                     "SELECT "
                     "to_regclass('public.refresh_sessions') IS NOT NULL "
@@ -177,7 +177,7 @@ def readiness():
                 raise RuntimeError("Aqlyra refresh-session schema is unavailable")
 
             check_stage = "schema_core"
-            core_schema_ready = db.execute(
+            core_schema_ready = connection.execute(
                 text(
                     "SELECT "
                     "to_regclass('public.users') IS NOT NULL "
@@ -193,7 +193,7 @@ def readiness():
         if settings.TENANT_RLS_ENABLED:
             check_stage = "tenant_rls_policy"
             # Exact table set, role and absence of extra permissive policies.
-            active = db.execute(text(
+            active = connection.execute(text(
                 "SELECT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'aqlyra_tenant_runtime' "
                 "AND NOT rolbypassrls AND NOT rolsuper AND NOT rolcanlogin) "
                 "AND (SELECT count(*) FROM pg_policies WHERE schemaname = 'public' "
@@ -246,7 +246,7 @@ def readiness():
         ) from exc
 
     finally:
-        db.close()
+        connection.close()
 
     if settings.RATE_LIMIT_ENABLED:
         try:
