@@ -1,5 +1,6 @@
 -- DISPOSABLE ACCEPTANCE ONLY. Not an Alembic migration or production rollout.
--- Requires the existing staged tenant policies/role in the same test database.
+-- Creates the API/runtime identity roles and service boundaries; core app tables must already exist.
+-- Apply tenant_runtime_policies.sql after this bootstrap to attach all 20 tenant policies.
 -- Do not execute against live Neon without an independently reviewed migration.
 -- No passwords or private key material are stored by this SQL.
 CREATE ROLE aqlyra_tenant_runtime NOLOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOINHERIT NOBYPASSRLS;
