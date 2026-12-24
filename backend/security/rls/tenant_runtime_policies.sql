@@ -1,39 +1,6 @@
--- STAGING ACCEPTANCE SCRIPT; review the paired service-role SQL and exact grants.
--- Requires Neon Data API / pg_session_jwt on the target branch. The public JWK
--- is passed in the API connection startup packet; no private key is stored here.
-CREATE ROLE aqlyra_tenant_runtime NOLOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOINHERIT NOBYPASSRLS;
-
-CREATE SCHEMA aqlyra_identity;
-REVOKE ALL ON SCHEMA aqlyra_identity FROM PUBLIC;
-GRANT USAGE ON SCHEMA aqlyra_identity TO aqlyra_tenant_runtime;
-GRANT USAGE ON SCHEMA auth TO aqlyra_tenant_runtime;
-GRANT EXECUTE ON FUNCTION auth.jwt_session_init(text), auth.user_id()
-    TO aqlyra_tenant_runtime;
-
-CREATE FUNCTION aqlyra_identity.current_tenant()
-RETURNS text
-LANGUAGE sql STABLE SECURITY INVOKER
-SET search_path = pg_catalog, auth, pg_temp
-AS $tenant$
-    SELECT auth.user_id()
-$tenant$;
-REVOKE ALL ON FUNCTION aqlyra_identity.current_tenant() FROM PUBLIC;
-GRANT EXECUTE ON FUNCTION aqlyra_identity.current_tenant() TO aqlyra_tenant_runtime;
-
-CREATE FUNCTION aqlyra_identity.install_jwt(token text)
-RETURNS text
-LANGUAGE plpgsql VOLATILE SECURITY INVOKER
-SET search_path = pg_catalog, auth, pg_temp
-AS $install$
-BEGIN
-    IF session_user <> 'aqlyra_api_login' OR current_user <> 'aqlyra_tenant_runtime'
-    THEN RETURN NULL; END IF;
-    PERFORM auth.jwt_session_init(token);
-    RETURN auth.user_id();
-END;
-$install$;
-REVOKE ALL ON FUNCTION aqlyra_identity.install_jwt(text) FROM PUBLIC;
-GRANT EXECUTE ON FUNCTION aqlyra_identity.install_jwt(text) TO aqlyra_tenant_runtime;
+-- STAGING ACCEPTANCE ONLY. Apply trusted_tenant_identity.sql first so the role and trusted auth function exist.
+-- Requires the Neon pg_session_jwt extension with an Ed25519 public JWK on the API direct connection.
+-- No mutable application GUC is used as tenant identity.
 
 GRANT USAGE ON SCHEMA public TO aqlyra_tenant_runtime;
 
