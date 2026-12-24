@@ -11,7 +11,7 @@ from app.database.connection import bind_authenticated_tenant
 from app.models.user import User
 from app.services.conversation_service import get_conversation_for_user
 from app.services.document_service import get_user_document
-from app.services.user_service import get_tenant_user_by_id, get_user_by_id
+from app.services.user_service import get_tenant_user_by_id
 from app.voice.job_metadata import VoiceJobData
 
 
@@ -24,8 +24,11 @@ def authorize_voice_job(db: Session, job: VoiceJobData) -> None:
     # LiveKit dispatch request. Participant tokens cannot update metadata.
     # Bind that service-issued subject before any ORM query.
     bind_authenticated_tenant(db, job.user_id)
-    lookup = get_tenant_user_by_id if settings.TENANT_RLS_NEON_JWT_ENABLED else get_user_by_id
-    user = lookup(db=db, user_id=job.user_id)
+    user = (
+        get_tenant_user_by_id(db=db, user_id=job.user_id)
+        if settings.TENANT_RLS_NEON_JWT_ENABLED
+        else db.get(User, job.user_id)
+    )
     if (
         user is None
         or not user.is_active
