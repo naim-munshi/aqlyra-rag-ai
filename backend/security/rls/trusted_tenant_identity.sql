@@ -44,6 +44,7 @@ $install$;
 ALTER FUNCTION aqlyra_identity.install_jwt(text) OWNER TO aqlyra_identity_owner;
 REVOKE ALL ON FUNCTION aqlyra_identity.install_jwt(text) FROM PUBLIC;
 GRANT EXECUTE ON FUNCTION aqlyra_identity.install_jwt(text) TO aqlyra_tenant_runtime;
+REVOKE CREATE ON SCHEMA aqlyra_identity FROM aqlyra_identity_owner;
 
 CREATE ROLE aqlyra_auth_runtime NOLOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS;
 CREATE ROLE aqlyra_admin_runtime NOLOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS;
@@ -271,6 +272,7 @@ ALTER FUNCTION aqlyra_admin_metrics.overview() OWNER TO aqlyra_metrics_owner;
 ALTER FUNCTION aqlyra_admin_metrics.rag_coverage() OWNER TO aqlyra_metrics_owner;
 REVOKE ALL ON FUNCTION aqlyra_admin_metrics.overview(), aqlyra_admin_metrics.rag_coverage() FROM PUBLIC;
 GRANT EXECUTE ON FUNCTION aqlyra_admin_metrics.overview(), aqlyra_admin_metrics.rag_coverage() TO aqlyra_admin_runtime;
+REVOKE CREATE ON SCHEMA aqlyra_admin_metrics FROM aqlyra_metrics_owner;
 
 -- Bounded queue operations. No worker login raw content or tenant role.
 CREATE ROLE aqlyra_queue_owner NOLOGIN NOINHERIT NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS;
@@ -321,6 +323,7 @@ ALTER FUNCTION aqlyra_worker_queue.claim_next() OWNER TO aqlyra_queue_owner;
 ALTER FUNCTION aqlyra_worker_queue.reclaim_stale() OWNER TO aqlyra_queue_owner;
 REVOKE ALL ON FUNCTION aqlyra_worker_queue.claim_next(), aqlyra_worker_queue.reclaim_stale() FROM PUBLIC;
 GRANT EXECUTE ON FUNCTION aqlyra_worker_queue.claim_next(), aqlyra_worker_queue.reclaim_stale() TO aqlyra_worker_runtime;
+REVOKE CREATE ON SCHEMA aqlyra_worker_queue FROM aqlyra_queue_owner;
 
 -- Dedicated append-only settlement interface. The credential may increment
 -- accounting, never debit negative values, read customer content or erase usage.
@@ -395,3 +398,4 @@ $quota$;
 ALTER FUNCTION aqlyra_quota.record_usage(uuid,uuid,date,integer,integer,numeric) OWNER TO aqlyra_quota_owner;
 REVOKE ALL ON FUNCTION aqlyra_quota.record_usage(uuid,uuid,date,integer,integer,numeric) FROM PUBLIC;
 GRANT EXECUTE ON FUNCTION aqlyra_quota.record_usage(uuid,uuid,date,integer,integer,numeric) TO aqlyra_quota_runtime;
+REVOKE CREATE ON SCHEMA aqlyra_quota FROM aqlyra_quota_owner;
