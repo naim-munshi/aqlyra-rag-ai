@@ -651,6 +651,7 @@ class Settings(BaseSettings):
                 raise ValueError("Neon tenant JWT identity requires TENANT_RLS_ENABLED")
             key = self.TENANT_RLS_NEON_JWT_PRIVATE_KEY_HEX.get_secret_value()
             if (not re.fullmatch(r"[0-9a-fA-F]{64}", key)
+                    or key.casefold() == self.SECRET_KEY.casefold()
                     or bytes.fromhex(key) == self.SECRET_KEY.encode("utf-8")):
                 raise ValueError("Neon tenant JWT identity requires an independent 32-byte Ed25519 seed")
             try:
