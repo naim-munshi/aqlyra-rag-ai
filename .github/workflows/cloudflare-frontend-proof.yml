@@ -1,0 +1,98 @@
+name: Cloudflare frontend compatibility proof
+on:
+  pull_request:
+    paths:
+      - '.github/workflows/cloudflare-frontend-proof.yml'
+      - 'frontend/**'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  isolated-proof:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    defaults:
+      run:
+        working-directory: frontend
+    env:
+      NEXT_TELEMETRY_DISABLED: '1'
+      WRANGLER_SEND_METRICS: 'false'
+      CI: 'true'
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: '22'
+      - name: Install existing locked app and temporary pinned adapter
+        run: |
+          npm ci
+          npm install --no-save --package-lock=false --no-audit @opennextjs/cloudflare@1.20.20 wrangler@4.171.0
+          node -e 'const l=require("./package-lock.json");for(const n of ["next","react","react-dom"]){if(require(n+"/package.json").version!==l.packages["node_modules/"+n].version)throw new Error(n+" changed from locked version")}'
+          npm ls next react react-dom @opennextjs/cloudflare wrangler
+      - name: Build isolated Workers candidate without cloud credentials
+        run: |
+          cat > wrangler.jsonc <<'EOF'
+          {
+            "name": "aqlyra-local-compatibility-proof",
+            "main": ".open-next/worker.js",
+            "compatibility_date": "2026-12-01",
+            "compatibility_flags": ["nodejs_compat"],
+            "assets": {"directory": ".open-next/assets", "binding": "ASSETS"},
+            "workers_dev": false,
+            "preview_urls": false
+          }
+          EOF
+          cat > open-next.config.ts <<'EOF'
+          import { defineCloudflareConfig } from "@opennextjs/cloudflare";
+          export default defineCloudflareConfig();
+          EOF
+          # No backend URL, production secrets, or deploy token is supplied.
+          ./node_modules/.bin/opennextjs-cloudflare build
+      - name: Enforce Free worker compressed bundle limit
+        run: |
+          ./node_modules/.bin/wrangler deploy --dry-run --outdir "$RUNNER_TEMP/aqlyra-worker" 2>&1 | tee "$RUNNER_TEMP/aqlyra-worker-size.log"
+          python3 - "$RUNNER_TEMP/aqlyra-worker-size.log" <<'PY'
+          import re, sys
+          from pathlib import Path
+          m = re.search(r"gzip:\s*([0-9.]+)\s*(KiB|MiB)", Path(sys.argv[1]).read_text())
+          assert m, "Missing reported compressed worker size"
+          kib = float(m[1]) * (1024 if m[2] == "MiB" else 1)
+          assert kib <= 3072, f"Free Worker compressed bundle exceeds 3 MiB: {kib} KiB"
+          print(f"Compressed bundle: {kib} KiB")
+          PY
+      - name: Local worker security and unavailable-origin smoke
+        run: |
+          ./node_modules/.bin/wrangler dev --local --ip 127.0.0.1 --port 8787 > "$RUNNER_TEMP/aqlyra-worker-runtime.log" 2>&1 &
+          pid=$!
+          trap 'kill "$pid" 2>/dev/null || true; tail -n 80 "$RUNNER_TEMP/aqlyra-worker-runtime.log"' EXIT
+          python3 - <<'PY'
+          import json, time, urllib.request, urllib.error
+          base = "http://127.0.0.1:8787"
+          def call(path, method="GET", headers=None):
+              req = urllib.request.Request(base+path, method=method, headers=headers or {}, data=b'{}' if method=="POST" else None)
+              try:
+                  with urllib.request.urlopen(req, timeout=10) as r:
+                      return r.status, r.headers, r.read()
+              except urllib.error.HTTPError as r:
+                  return r.code, r.headers, r.read()
+          for _ in range(30):
+              try:
+                  status, headers, body = call("/")
+                  if status == 200:
+                      break
+              except (OSError, TimeoutError):
+                  pass
+              time.sleep(2)
+          else:
+              raise AssertionError("Worker homepage not ready")
+          status, headers, body = call("/api/health")
+          assert status == 503 and json.loads(body)["status"] == "unavailable", (status,body[:200])
+          assert "no-store" in headers.get("Cache-Control","")
+          for path in ("/api/auth/login", "/api/internal/semantic/v1/embed"):
+              status, headers, body = call(path,"POST",{"Origin":"https://untrusted.invalid","Sec-Fetch-Site":"cross-site","Content-Type":"application/json"})
+              assert status == 403 and json.loads(body)["detail"] == "Cross-origin request denied", (path,status,body[:200])
+              assert "no-store" in headers.get("Cache-Control","")
+          print("Homepage, health fail-closed and cross-origin proxy rejection passed")
+          PY
