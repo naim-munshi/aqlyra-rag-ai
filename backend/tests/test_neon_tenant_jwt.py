@@ -12,6 +12,7 @@ from sqlalchemy.engine import make_url
 from sqlalchemy.exc import DBAPIError
 from sqlalchemy.pool import NullPool
 
+from app.database.role_guard import V1_GUARD_SQL
 from app.database.tenant_jwt import (
     create_tenant_db_jwt,
     neon_jwk_startup_options,
@@ -87,7 +88,8 @@ def test_native_neon_pg_session_jwt_integration_is_opt_in_and_direct_only():
     url = make_url(dsn)
     assert url.get_backend_name() == "postgresql"
     assert url.username == "aqlyra_api_login"
-    assert url.host and "pooler" not in url.host.casefold()
+    assert url.host and url.host.casefold().endswith(".neon.tech")
+    assert "pooler" not in url.host.casefold()
     assert url.database and "prod" not in url.database.casefold()
     options = neon_jwk_startup_options(_TEST_SEED)
     engine = create_engine(
@@ -101,7 +103,9 @@ def test_native_neon_pg_session_jwt_integration_is_opt_in_and_direct_only():
             connection.exec_driver_sql("SELECT auth.init()")
             connection.commit()
             with connection.begin():
-                connection.exec_driver_sql("SET LOCAL ROLE aqlyra_tenant_runtime")
+                guard = connection.execute(V1_GUARD_SQL).one()
+                assert guard[0] is True
+                assert guard[1] == "aqlyra_tenant_runtime"
                 first = create_tenant_db_jwt(
                     _TENANT_ONE, ttl_seconds=120, key_hex=_TEST_SEED,
                 )
