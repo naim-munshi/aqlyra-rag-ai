@@ -114,7 +114,7 @@ def test_neon_jwt_catalog_shape_and_definition_drift_are_detected():
                 "SET LOCAL SESSION AUTHORIZATION aqlyra_api_login"
             )
             extra = connection.execute(text(AUDIT.read_text())).mappings().one()
-            assert extra["total_private_policies"] == len(fingerprints) + 18
+            assert extra["total_private_policies"] == row["total_private_policies"] + 1
             assert extra["catalog_prerequisites_met"] is False
         finally:
             transaction.rollback()
