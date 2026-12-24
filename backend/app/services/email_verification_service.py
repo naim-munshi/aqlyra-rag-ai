@@ -7,7 +7,7 @@ import secrets
 
 from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
-from sqlalchemy.orm import Session
+from sqlalchemy.orm import Session, load_only
 
 from app.config.settings import settings
 from app.auth.security import hash_password, verify_password
@@ -16,6 +16,7 @@ from app.models.email_verification_code import (
     EmailVerificationCode,
 )
 from app.models.user import User
+from app.services.user_service import verify_pending_user_password
 
 
 @dataclass(frozen=True)
@@ -81,18 +82,18 @@ def issue_verification_code(
     # Serialize resend requests for the same account across API workers.
     # Otherwise two concurrent requests may both see no recent challenge,
     # bypass the cooldown and leave multiple valid OTPs outstanding.
-    locked_user = db.scalar(
-        select(User)
+    locked_user = db.execute(
+        select(User.id, User.is_active)
         .where(User.id == str(user.id))
         .with_for_update()
-    )
+    ).one_or_none()
     if locked_user is None or not locked_user.is_active:
         raise VerificationCodeError("Account is unavailable")
 
     now = utc_now_naive()
     latest = _latest_code(
         db,
-        user_id=str(locked_user.id),
+        user_id=str(user.id),
     )
 
     if latest is not None and enforce_cooldown:
@@ -174,6 +175,7 @@ def verify_email_code(
     claim_username: str | None = None,
     claim_password: str | None = None,
     existing_password: str | None = None,
+    auth_db: Session | None = None,
 ) -> User:
     """Verify ownership and optionally claim a squatted pending account atomically."""
     if (claim_username is None) != (claim_password is None):
@@ -182,8 +184,15 @@ def verify_email_code(
         raise VerificationCodeError("Password proof required for verification")
     if claim_username is not None and existing_password is not None:
         raise VerificationCodeError("Cannot mix verification and recovery")
+    user_statement = select(User)
+    if settings.TENANT_RLS_NEON_JWT_ENABLED:
+        user_statement = user_statement.options(load_only(
+            User.id, User.email, User.username, User.email_verified_at,
+            User.auth_epoch, User.is_active, User.created_at, User.updated_at,
+            raiseload=True,
+        ))
     user = db.scalar(
-        select(User).where(User.id == user_id).with_for_update()
+        user_statement.where(User.id == user_id).with_for_update()
     )
 
     if user is None or user.email_verified_at is not None or not user.is_active:
@@ -231,15 +240,32 @@ def verify_email_code(
             "Invalid or expired verification code"
         )
 
-    if claim_username is None and not verify_password(
-        existing_password or "", user.hashed_password
-    ):
-        # Email OTP alone must not activate a squatter-chosen password.
-        verification_code.failed_attempts += 1
-        if verification_code.failed_attempts >= settings.EMAIL_VERIFICATION_MAX_ATTEMPTS:
-            verification_code.consumed_at = now
-        db.commit()
-        raise VerificationCodeError("Invalid or expired verification code")
+    if claim_username is None:
+        if settings.TENANT_RLS_NEON_JWT_ENABLED:
+            # Password hashes are read only through aqlyra_auth_login. The
+            # enrollment role checks the observed auth_epoch while holding
+            # this row lock, so a concurrent password reset cannot race OTP use.
+            observed_epoch = (
+                verify_pending_user_password(
+                    auth_db, user_id=str(user.id), password=existing_password or "",
+                )
+                if auth_db is not None else None
+            )
+            password_valid = (
+                observed_epoch is not None
+                and observed_epoch == user.auth_epoch
+            )
+        else:
+            password_valid = verify_password(
+                existing_password or "", user.hashed_password
+            )
+        if not password_valid:
+            # Email OTP alone must not activate a squatter-chosen password.
+            verification_code.failed_attempts += 1
+            if verification_code.failed_attempts >= settings.EMAIL_VERIFICATION_MAX_ATTEMPTS:
+                verification_code.consumed_at = now
+            db.commit()
+            raise VerificationCodeError("Invalid or expired verification code")
 
     if claim_username is not None and claim_password is not None:
         username = claim_username.strip().lower()
@@ -264,6 +290,9 @@ def verify_email_code(
     except IntegrityError as exc:
         db.rollback()
         raise VerificationCodeError("Requested username is unavailable") from exc
-    db.refresh(user)
+    db.refresh(user, attribute_names=[
+        "id", "email", "username", "email_verified_at", "auth_epoch",
+        "is_active", "created_at", "updated_at",
+    ])
 
     return user
