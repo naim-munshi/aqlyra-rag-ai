@@ -151,3 +151,15 @@ def test_native_neon_pg_session_jwt_integration_is_opt_in_and_direct_only():
                 ).scalar_one() == _TENANT_TWO
     finally:
         engine.dispose()
+
+
+def test_tenant_role_guard_rejects_ddl_and_object_ownership_privileges():
+    from app.database.role_guard import V1_GUARD_SQL
+
+    sql = str(V1_GUARD_SQL)
+    assert "has_database_privilege" in sql
+    assert "has_schema_privilege" in sql
+    assert "n.nspname='public'" in sql
+    assert "n.nspowner" in sql
+    assert "c.relowner" in sql
+    assert "p.proowner" in sql
