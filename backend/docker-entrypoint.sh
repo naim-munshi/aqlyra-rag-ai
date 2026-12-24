@@ -2,6 +2,24 @@
 
 set -eu
 
+# Optional startup probes are not yet wired to their own reviewed Neon
+# service roles. Do not allow any of them to run against a tenant-RLS branch.
+if [ "${TENANT_RLS_NEON_JWT_ENABLED:-false}" = "true" ]; then
+  for probe_enabled in \
+    "${AQLYRA_PRIVATE_STORAGE_PROBE_ON_BOOT:-false}" \
+    "${AQLYRA_PRIVATE_STORAGE_CORS_SETUP_ON_BOOT:-false}" \
+    "${AQLYRA_VISION_PROBE_ON_BOOT:-false}" \
+    "${AQLYRA_KNOWLEDGE_PROVIDER_PROBE_ON_BOOT:-false}" \
+    "${AQLYRA_KNOWLEDGE_OCR_PROBE_ON_BOOT:-false}"; do
+    case "$probe_enabled" in
+      true|TRUE|True|1)
+        echo "Optional startup probes are disabled in Neon tenant-RLS mode until separately reviewed." >&2
+        exit 1
+        ;;
+    esac
+  done
+fi
+
 # Explicit one-boot synthetic S3 storage probe, OFF by default.
 # Results are PRIVATE_S3_PROBE=PASS/FAIL in server logs; no user objects touched.
 # Even PASS does NOT authorize turning on public uploads or artifact generation.
