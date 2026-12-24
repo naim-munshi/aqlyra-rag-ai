@@ -115,6 +115,18 @@ def test_tenant_runtime_uses_neon_identity_and_least_privilege_service_roles():
                 ), {"role": role}).scalar_one() is True
 
             connection.exec_driver_sql("RESET SESSION AUTHORIZATION")
+            connection.exec_driver_sql("SET LOCAL SESSION AUTHORIZATION aqlyra_api_login")
+            assert connection.execute(text(
+                "SELECT pg_catalog.has_schema_privilege(session_user,'public','USAGE')"
+            )).scalar_one() is True
+            assert connection.execute(text(
+                "SELECT pg_catalog.has_table_privilege(session_user,'public.alembic_version','SELECT')"
+            )).scalar_one() is True
+            assert connection.execute(text(
+                "SELECT NOT pg_catalog.has_table_privilege(session_user,'public.users','SELECT')"
+            )).scalar_one() is True
+
+            connection.exec_driver_sql("RESET SESSION AUTHORIZATION")
             connection.exec_driver_sql("SET LOCAL SESSION AUTHORIZATION aqlyra_auth_login")
             connection.exec_driver_sql("SET LOCAL ROLE aqlyra_auth_runtime")
             assert connection.execute(text(
