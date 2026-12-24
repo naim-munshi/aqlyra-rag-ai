@@ -1,0 +1,25 @@
+"""Canonical fail-closed role and ownership guard, shared by v1 and staged tickets."""
+from sqlalchemy import text
+
+GUARD_CTE = (
+    "WITH allowed AS MATERIALIZED (SELECT oid,rolname,rolsuper,rolbypassrls,"
+    "rolcreaterole,rolcreatedb,rolreplication,rolcanlogin,rolinherit FROM pg_catalog.pg_roles "
+    "WHERE rolname IN ('aqlyra_api_login','aqlyra_tenant_runtime')), "
+    "checked AS MATERIALIZED (SELECT session_user = 'aqlyra_api_login' AND current_user = session_user "
+    "AND NOT pg_catalog.pg_has_role(session_user,'pg_database_owner','MEMBER') "
+    "AND EXISTS (SELECT 1 FROM allowed WHERE rolname=session_user AND rolcanlogin AND NOT rolinherit) "
+    "AND EXISTS (SELECT 1 FROM allowed WHERE rolname='aqlyra_tenant_runtime' "
+    "AND NOT rolcanlogin AND pg_catalog.pg_has_role(session_user,oid,'SET')) "
+    "AND NOT EXISTS (SELECT 1 FROM allowed WHERE "
+    "rolsuper OR rolbypassrls OR rolcreaterole OR rolcreatedb OR rolreplication) "
+    "AND NOT EXISTS (SELECT 1 FROM pg_catalog.pg_auth_members m JOIN allowed a ON a.oid=m.member "
+    "WHERE NOT EXISTS (SELECT 1 FROM allowed b WHERE b.oid=m.roleid)) "
+    "AND NOT EXISTS (SELECT 1 FROM pg_catalog.pg_class c JOIN pg_catalog.pg_namespace n ON n.oid=c.relnamespace "
+    "JOIN allowed a ON a.oid=c.relowner WHERE n.nspname='public') AS safe, "
+    "pg_catalog.pg_current_xact_id()::text AS xid, pg_catalog.pg_backend_pid() AS pid, "
+    "floor(extract(epoch FROM pg_catalog.statement_timestamp()))::bigint AS epoch) "
+)
+V1_GUARD_SQL = text(
+    GUARD_CTE + "SELECT safe,xid,pid,epoch,CASE WHEN safe THEN "
+    "pg_catalog.set_config('role','aqlyra_tenant_runtime',true) ELSE NULL END FROM checked"
+)
