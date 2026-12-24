@@ -5,7 +5,8 @@
 -- No passwords or private key material are stored by this SQL.
 CREATE ROLE aqlyra_tenant_runtime NOLOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOINHERIT NOBYPASSRLS;
 
-CREATE SCHEMA aqlyra_identity;
+CREATE ROLE aqlyra_identity_owner NOLOGIN NOINHERIT NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS;
+CREATE SCHEMA aqlyra_identity AUTHORIZATION aqlyra_identity_owner;
 REVOKE ALL ON SCHEMA aqlyra_identity FROM PUBLIC;
 GRANT USAGE ON SCHEMA aqlyra_identity TO aqlyra_tenant_runtime;
 GRANT USAGE ON SCHEMA auth TO aqlyra_api_login, aqlyra_tenant_runtime;
@@ -20,6 +21,7 @@ SET search_path = pg_catalog, auth, pg_temp
 AS $tenant$
     SELECT auth.user_id()
 $tenant$;
+ALTER FUNCTION aqlyra_identity.current_tenant() OWNER TO aqlyra_identity_owner;
 REVOKE ALL ON FUNCTION aqlyra_identity.current_tenant() FROM PUBLIC;
 GRANT EXECUTE ON FUNCTION aqlyra_identity.current_tenant() TO aqlyra_tenant_runtime;
 
@@ -35,6 +37,7 @@ BEGIN
     RETURN auth.user_id();
 END;
 $install$;
+ALTER FUNCTION aqlyra_identity.install_jwt(text) OWNER TO aqlyra_identity_owner;
 REVOKE ALL ON FUNCTION aqlyra_identity.install_jwt(text) FROM PUBLIC;
 GRANT EXECUTE ON FUNCTION aqlyra_identity.install_jwt(text) TO aqlyra_tenant_runtime;
 
