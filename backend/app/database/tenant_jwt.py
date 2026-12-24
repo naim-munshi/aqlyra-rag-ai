@@ -33,7 +33,10 @@ def _private_seed(key_hex: str | None = None) -> bytes:
     if not isinstance(value, str) or not re.fullmatch(r"[0-9a-fA-F]{64}", value):
         raise ValueError("Neon tenant JWT key must be exactly 32 bytes encoded as 64 hex characters")
     seed = bytes.fromhex(value)
-    if seed == settings.SECRET_KEY.encode("utf-8"):
+    if (
+        value.casefold() == settings.SECRET_KEY.casefold()
+        or seed == settings.SECRET_KEY.encode("utf-8")
+    ):
         raise ValueError("Neon tenant JWT key must be independent of the application SECRET_KEY")
     return seed
 
