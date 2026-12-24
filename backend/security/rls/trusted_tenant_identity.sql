@@ -126,8 +126,6 @@ ALTER TABLE public.document_chunks
     ADD CONSTRAINT fk_document_chunks_same_document_unit
     FOREIGN KEY (document_id,document_unit_id)
     REFERENCES public.document_units(document_id,id) ON DELETE CASCADE;
-CREATE SCHEMA aqlyra_identity AUTHORIZATION aqlyra_identity_verifier;
-CREATE SCHEMA aqlyra_identity_crypto;
 -- Aggregate-only admin interface. No login may assume the function owner.
 CREATE ROLE aqlyra_metrics_owner NOLOGIN NOINHERIT NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS;
 CREATE SCHEMA aqlyra_admin_metrics AUTHORIZATION aqlyra_metrics_owner;
