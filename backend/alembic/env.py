@@ -29,7 +29,11 @@ config = context.config
 # Docker reads DATABASE_URL from docker-compose.yml.
 config.set_main_option(
     "sqlalchemy.url",
-    settings.DATABASE_URL.replace("%", "%%"),
+    (
+        settings.TENANT_RLS_MIGRATION_DATABASE_URL.get_secret_value()
+        if settings.TENANT_RLS_NEON_JWT_ENABLED
+        else settings.DATABASE_URL
+    ).replace("%", "%%"),
 )
 
 if config.config_file_name is not None:
