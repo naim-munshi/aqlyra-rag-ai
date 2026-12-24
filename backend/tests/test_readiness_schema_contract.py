@@ -49,6 +49,13 @@ class _Database:
         sql = str(query)
         if "alembic_version" in sql:
             return _Scalar(self.revision)
+        # Readiness RLS acceptance contains the names of all 20 private
+        # tables, so it must be recognized before the ordinary Harness check.
+        if "pg_policies" in sql:
+            assert "relforcerowsecurity" in sql
+            assert "aqlyra_identity.current_tenant()" in sql
+            assert "aqlyra_identity.install_jwt(text)" in sql
+            return _Scalar(self.tenant_rls_ready)
         if all(name in sql for name in (
             "agent_runs", "agent_steps", "agent_daily_usage",
         )):
@@ -61,11 +68,6 @@ class _Database:
             return _Scalar(self.study_tables_ready)
         if "to_regclass('public.users')" in sql:
             return _Scalar(self.core_schema_ready)
-        if "pg_policies" in sql:
-            assert "relforcerowsecurity" in sql
-            assert "aqlyra_identity.current_tenant()" in sql
-            assert "aqlyra_identity.install_jwt(text)" in sql
-            return _Scalar(self.tenant_rls_ready)
         if "SELECT 1" in sql:
             return _Scalar(1)
         raise AssertionError("Unexpected SQL in readiness: " + sql)
