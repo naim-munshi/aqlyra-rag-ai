@@ -1,0 +1,138 @@
+from __future__ import annotations
+
+import base64
+import json
+import os
+
+import jwt
+import pytest
+from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
+from sqlalchemy import create_engine, text
+from sqlalchemy.engine import make_url
+from sqlalchemy.exc import DBAPIError
+from sqlalchemy.pool import NullPool
+
+from app.database.tenant_jwt import (
+    create_tenant_db_jwt,
+    neon_jwk_startup_options,
+    public_jwk,
+)
+
+_TEST_SEED = bytes(range(32)).hex()
+_TENANT_ONE = "00000000-0000-4000-8000-000000000001"
+_TENANT_TWO = "00000000-0000-4000-8000-000000000002"
+
+
+def test_public_jwk_is_ed25519_okp_and_contains_no_private_material():
+    jwk = public_jwk(_TEST_SEED)
+    assert set(jwk) == {"kty", "crv", "x"}
+    assert jwk["kty"] == "OKP"
+    assert jwk["crv"] == "Ed25519"
+    public_bytes = base64.urlsafe_b64decode(jwk["x"] + "=" * (-len(jwk["x"]) % 4))
+    assert len(public_bytes) == 32
+    assert "d" not in jwk
+    assert _TEST_SEED not in json.dumps(jwk)
+
+
+def test_startup_options_contain_only_the_compact_public_jwk():
+    options = neon_jwk_startup_options(_TEST_SEED)
+    assert options.startswith("-c pg_session_jwt.jwk='")
+    assert options.endswith("'")
+    parsed = options.split("'", 2)[1]
+    assert json.loads(parsed) == public_jwk(_TEST_SEED)
+    assert _TEST_SEED not in options
+
+
+def test_tenant_jwt_is_signed_ed25519_and_has_integer_monotonic_jti():
+    first = create_tenant_db_jwt(_TENANT_ONE, now=1_800_000_000, ttl_seconds=120, key_hex=_TEST_SEED)
+    second = create_tenant_db_jwt(_TENANT_TWO, now=1_800_000_000, ttl_seconds=120, key_hex=_TEST_SEED)
+    jwk = public_jwk(_TEST_SEED)
+    raw_public = base64.urlsafe_b64decode(jwk["x"] + "=" * (-len(jwk["x"]) % 4))
+    public_key = Ed25519PublicKey.from_public_bytes(raw_public)
+
+    one = jwt.decode(first, public_key, algorithms=["EdDSA"])
+    two = jwt.decode(second, public_key, algorithms=["EdDSA"])
+    assert one["sub"] == _TENANT_ONE
+    assert two["sub"] == _TENANT_TWO
+    assert one["iat"] == two["iat"] == 1_800_000_000
+    assert one["exp"] == two["exp"] == 1_800_000_120
+    assert type(one["jti"]) is int and type(two["jti"]) is int
+    assert two["jti"] > one["jti"]
+
+
+@pytest.mark.parametrize("bad", ["", "abc", "x" * 64, "00" * 31])
+def test_neon_jwt_rejects_non_32_byte_private_seeds(bad):
+    with pytest.raises(ValueError, match="32 bytes"):
+        public_jwk(bad)
+
+
+@pytest.mark.parametrize("bad", ["", "not-a-uuid", "00000000-0000-4000-8000-00000000000A"])
+def test_neon_jwt_rejects_noncanonical_tenant_subjects(bad):
+    with pytest.raises(ValueError, match="canonical UUID"):
+        create_tenant_db_jwt(bad, now=1_800_000_000, key_hex=_TEST_SEED)
+
+
+@pytest.mark.parametrize("ttl", [0, 59, 301])
+def test_neon_jwt_rejects_unsafe_lifetimes(ttl):
+    with pytest.raises(ValueError, match="TTL"):
+        create_tenant_db_jwt(_TENANT_ONE, now=1_800_000_000, ttl_seconds=ttl, key_hex=_TEST_SEED)
+
+
+def test_native_neon_pg_session_jwt_integration_is_opt_in_and_direct_only():
+    """Provider proof runs only against a user-supplied disposable Neon branch."""
+    dsn = os.environ.get("TEST_NEON_SESSION_JWT_DATABASE_URL", "").strip()
+    if not dsn:
+        pytest.skip("TEST_NEON_SESSION_JWT_DATABASE_URL is not configured")
+
+    url = make_url(dsn)
+    assert url.get_backend_name() == "postgresql"
+    assert url.username == "aqlyra_api_login"
+    assert url.host and "pooler" not in url.host.casefold()
+    assert url.database and "prod" not in url.database.casefold()
+    options = neon_jwk_startup_options(_TEST_SEED)
+    engine = create_engine(
+        dsn,
+        connect_args={"options": options},
+        poolclass=NullPool,
+        hide_parameters=True,
+    )
+    try:
+        with engine.connect() as connection:
+            connection.exec_driver_sql("SELECT auth.init()")
+            connection.commit()
+            connection.exec_driver_sql("BEGIN")
+            connection.exec_driver_sql("SET LOCAL ROLE aqlyra_tenant_runtime")
+            first = create_tenant_db_jwt(
+                _TENANT_ONE, ttl_seconds=120, key_hex=_TEST_SEED,
+            )
+            installed = connection.execute(
+                text("SELECT aqlyra_identity.install_jwt(:token)"),
+                {"token": first},
+            ).scalar_one()
+            assert installed == _TENANT_ONE
+
+            second = create_tenant_db_jwt(
+                _TENANT_TWO, ttl_seconds=120, key_hex=_TEST_SEED,
+            )
+            installed = connection.execute(
+                text("SELECT aqlyra_identity.install_jwt(:token)"),
+                {"token": second},
+            ).scalar_one()
+            assert installed == _TENANT_TWO
+
+            # The provider verifier must reject an older, different tenant JWT
+            # after the backend has accepted the newer monotonically-IDed JWT.
+            connection.exec_driver_sql("SAVEPOINT replay_probe")
+            with pytest.raises(DBAPIError):
+                connection.execute(
+                    text("SELECT aqlyra_identity.install_jwt(:token)"),
+                    {"token": first},
+                )
+            connection.exec_driver_sql("ROLLBACK TO SAVEPOINT replay_probe")
+            connection.exec_driver_sql("RELEASE SAVEPOINT replay_probe")
+            assert connection.execute(
+                text("SELECT auth.user_id()")
+            ).scalar_one() == _TENANT_TWO
+            connection.rollback()
+    finally:
+        engine.dispose()
