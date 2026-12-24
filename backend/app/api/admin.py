@@ -3,7 +3,7 @@ from datetime import timedelta
 
 from fastapi import APIRouter, Depends, HTTPException
 from fastapi.responses import JSONResponse
-from sqlalchemy import func, select
+from sqlalchemy import func, select, text
 from sqlalchemy.orm import Session
 
 from app.api.dependencies import get_current_user
@@ -12,6 +12,7 @@ from app.config.settings import settings
 from app.core.datetime_utils import utc_now_naive
 from app.core.monitoring import admin_http_snapshot
 from app.database.connection import get_db, permit_verified_admin_scope
+from app.database import connection as connection_module
 from app.models.conversation import Conversation
 from app.models.cloud_upload_intent import CloudUploadIntent
 from app.models.document import Document
@@ -33,15 +34,40 @@ def get_current_admin(
     """Explicit immutable user-ID allowlist; disabled if not configured."""
     if not is_admin_user(user):
         raise HTTPException(status_code=403, detail="Forbidden")
-    permit_verified_admin_scope(db)
+    if settings.TENANT_RLS_SIGNED_ASSERTIONS:
+        # Staged admin authority requires an immutable allowlisted user ID,
+        # not email alone. Never switch a tenant transaction to an admin role.
+        if str(user.id) not in {item.strip() for item in settings.ADMIN_USER_IDS.split(",") if item.strip()}:
+            raise HTTPException(status_code=403, detail="Forbidden")
+    else:
+        permit_verified_admin_scope(db)
     return user
+
+
+def get_admin_db(
+    _admin: User = Depends(get_current_admin),
+    db: Session = Depends(get_db),
+):
+    if not settings.TENANT_RLS_SIGNED_ASSERTIONS:
+        yield db
+        return
+    if not settings.TENANT_RLS_ADMIN_DATABASE_URL.get_secret_value():
+        raise HTTPException(status_code=503, detail="Staged admin service unavailable")
+    with connection_module._admin_session_factory()() as scoped:
+        scoped.info[connection_module._ADMIN_SERVICE_INFO_KEY] = True
+        yield scoped
 
 
 @router.get("/overview")
 def admin_overview(
     _admin: User = Depends(get_current_admin),
-    db: Session = Depends(get_db),
+    db: Session = Depends(get_admin_db),
 ) -> JSONResponse:
+    if settings.TENANT_RLS_SIGNED_ASSERTIONS:
+        payload = db.execute(text("SELECT aqlyra_admin_metrics.overview()")).scalar_one()
+        payload["traffic"] = admin_http_snapshot()
+        payload["generated_at"] = utc_now_naive().isoformat() + "Z"
+        return JSONResponse(payload, headers={"Cache-Control": "no-store, private"})
     today = utc_now_naive().date()
     first_day = today - timedelta(days=6)
     start = utc_now_naive().replace(
@@ -190,7 +216,7 @@ def admin_overview(
 @router.get("/rag-coverage")
 def admin_rag_coverage(
     _admin: User = Depends(get_current_admin),
-    db: Session = Depends(get_db),
+    db: Session = Depends(get_admin_db),
 ) -> JSONResponse:
     """Current-model vector coverage; aggregate counts only, no private content.
 
@@ -198,6 +224,12 @@ def admin_rag_coverage(
     chunk content hash match. Historical/stale/other-model rows never inflate
     coverage. This route does not issue any embedding/provider requests.
     """
+    if settings.TENANT_RLS_SIGNED_ASSERTIONS:
+        payload = db.execute(text("SELECT aqlyra_admin_metrics.rag_coverage()")).scalar_one()
+        if payload["semantic_index"]["model"] != SEMANTIC_MODEL:
+            raise HTTPException(status_code=503, detail="Admin metrics definition mismatch")
+        payload["generated_at"] = utc_now_naive().isoformat() + "Z"
+        return JSONResponse(payload, headers={"Cache-Control": "private, no-store", "Vary": "Cookie"})
     eligible = (
         Document.status == "ready",
         permitted_retrieval_document(),
