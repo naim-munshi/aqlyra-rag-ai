@@ -7,7 +7,7 @@ CREATE ROLE aqlyra_tenant_runtime NOLOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NO
 CREATE ROLE aqlyra_api_login LOGIN NOINHERIT NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS;
 
 CREATE ROLE aqlyra_identity_owner NOLOGIN NOINHERIT NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS;
-CREATE SCHEMA aqlyra_identity AUTHORIZATION aqlyra_identity_owner;
+CREATE SCHEMA aqlyra_identity;
 REVOKE ALL ON SCHEMA aqlyra_identity FROM PUBLIC;
 GRANT USAGE ON SCHEMA aqlyra_identity TO aqlyra_tenant_runtime;
 GRANT USAGE ON SCHEMA auth TO aqlyra_api_login, aqlyra_tenant_runtime;
@@ -173,7 +173,7 @@ ALTER TABLE public.document_chunks
     REFERENCES public.document_units(document_id,id) ON DELETE CASCADE;
 -- Aggregate-only admin interface. No login may assume the function owner.
 CREATE ROLE aqlyra_metrics_owner NOLOGIN NOINHERIT NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS;
-CREATE SCHEMA aqlyra_admin_metrics AUTHORIZATION aqlyra_metrics_owner;
+CREATE SCHEMA aqlyra_admin_metrics;
 REVOKE ALL ON SCHEMA aqlyra_admin_metrics FROM PUBLIC;
 GRANT USAGE ON SCHEMA aqlyra_admin_metrics TO aqlyra_admin_runtime;
 GRANT USAGE ON SCHEMA public TO aqlyra_metrics_owner;
@@ -271,7 +271,7 @@ GRANT EXECUTE ON FUNCTION aqlyra_admin_metrics.overview(), aqlyra_admin_metrics.
 
 -- Bounded queue operations. No worker login raw content or tenant role.
 CREATE ROLE aqlyra_queue_owner NOLOGIN NOINHERIT NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS;
-CREATE SCHEMA aqlyra_worker_queue AUTHORIZATION aqlyra_queue_owner;
+CREATE SCHEMA aqlyra_worker_queue;
 REVOKE ALL ON SCHEMA aqlyra_worker_queue FROM PUBLIC;
 GRANT USAGE ON SCHEMA aqlyra_worker_queue TO aqlyra_worker_runtime;
 GRANT USAGE ON SCHEMA public TO aqlyra_queue_owner;
@@ -324,9 +324,9 @@ CREATE ROLE aqlyra_quota_runtime NOLOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOR
 CREATE ROLE aqlyra_quota_login LOGIN NOINHERIT NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS;
 CREATE ROLE aqlyra_quota_owner NOLOGIN NOINHERIT NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS;
 GRANT aqlyra_quota_runtime TO aqlyra_quota_login WITH INHERIT FALSE, SET TRUE;
-CREATE SCHEMA aqlyra_quota AUTHORIZATION aqlyra_quota_owner;
+CREATE SCHEMA aqlyra_quota;
 REVOKE ALL ON SCHEMA aqlyra_quota FROM PUBLIC;
-GRANT USAGE ON SCHEMA aqlyra_quota TO aqlyra_quota_runtime;
+GRANT USAGE ON SCHEMA aqlyra_quota TO aqlyra_quota_runtime, aqlyra_quota_owner;
 GRANT USAGE ON SCHEMA public TO aqlyra_quota_owner;
 CREATE TABLE aqlyra_quota.usage_events (
     run_id uuid PRIMARY KEY,
