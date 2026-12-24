@@ -161,7 +161,7 @@ def register_user(
                 # cascading deletes could affect private tenant data. Keep an
                 # unverified row recoverable via the existing mailbox proof flow.
                 cleaned_up = False
-                if not settings.TENANT_RLS_SIGNED_ASSERTIONS:
+                if not settings.TENANT_RLS_NEON_JWT_ENABLED:
                     cleaned_up = discard_new_registration_after_email_failure(
                         db, user_id=str(user.id)
                     )
@@ -419,7 +419,7 @@ def google_login(
         identity = verify_google_credential(
             request_data.credential
         )
-        if settings.TENANT_RLS_SIGNED_ASSERTIONS:
+        if settings.TENANT_RLS_NEON_JWT_ENABLED:
             user = get_or_create_staged_google_user(
                 db, google_subject=identity.subject, email=identity.email,
                 email_authoritative=identity.email_authoritative,
