@@ -42,6 +42,7 @@ class _Database:
         self.agent_tables_ready = agent_tables_ready
         self.study_tables_ready = study_tables_ready
         self.study_fit_columns_ready = study_fit_columns_ready
+        self.tenant_rls_ready = True
         self.closed = False
 
     def execute(self, query):
@@ -60,6 +61,11 @@ class _Database:
             return _Scalar(self.study_tables_ready)
         if "to_regclass('public.users')" in sql:
             return _Scalar(self.core_schema_ready)
+        if "pg_policies" in sql:
+            assert "relforcerowsecurity" in sql
+            assert "aqlyra_identity.current_tenant()" in sql
+            assert "aqlyra_identity.install_jwt(text)" in sql
+            return _Scalar(self.tenant_rls_ready)
         if "SELECT 1" in sql:
             return _Scalar(1)
         raise AssertionError("Unexpected SQL in readiness: " + sql)
@@ -78,6 +84,7 @@ def _prepare(
     agent_tables_ready=True,
     study_tables_ready=True,
     study_fit_columns_ready=True,
+    tenant_rls_ready=True,
 ):
     monkeypatch.setattr(settings, "APP_ENV", "production")
     monkeypatch.setattr(settings, "RATE_LIMIT_ENABLED", False)
@@ -90,6 +97,7 @@ def _prepare(
         study_tables_ready=study_tables_ready,
         study_fit_columns_ready=study_fit_columns_ready,
     )
+    fake.tenant_rls_ready = tenant_rls_ready
     monkeypatch.setattr(health_module, "engine", SimpleNamespace(connect=lambda: fake))
     return fake
 
@@ -207,3 +215,25 @@ def test_bad_render_git_sha_does_not_leak_environment_text(
     assert response.status_code == 200
     assert "deployment_git_sha" not in response.json()
     assert bad_value not in response.text
+
+
+def test_tenant_rls_readiness_requires_trusted_neon_identity_and_force_rls(
+    client, monkeypatch, tmp_path,
+):
+    monkeypatch.setattr(settings, "TENANT_RLS_ENABLED", True)
+    monkeypatch.setattr(settings, "TENANT_RLS_NEON_JWT_ENABLED", True)
+    db = _prepare(monkeypatch, tmp_path, tenant_rls_ready=True)
+    response = client.get("/api/v1/readiness")
+    assert response.status_code == 200
+    assert db.closed
+
+
+def test_tenant_rls_readiness_rejects_missing_force_rls_or_identity(
+    client, monkeypatch, tmp_path,
+):
+    monkeypatch.setattr(settings, "TENANT_RLS_ENABLED", True)
+    monkeypatch.setattr(settings, "TENANT_RLS_NEON_JWT_ENABLED", True)
+    db = _prepare(monkeypatch, tmp_path, tenant_rls_ready=False)
+    response = client.get("/api/v1/readiness")
+    assert response.status_code == 503
+    assert db.closed
