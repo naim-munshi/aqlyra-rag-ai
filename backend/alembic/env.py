@@ -87,6 +87,23 @@ def run_migrations_online() -> None:
     )
 
     with connectable.connect() as connection:
+        if settings.TENANT_RLS_NEON_JWT_ENABLED:
+            login = connection.exec_driver_sql(
+                "SELECT session_user"
+            ).scalar_one()
+            if login != "aqlyra_migration_login":
+                raise RuntimeError("Alembic requires the dedicated migration login")
+            # The login is NOINHERIT. Explicitly assume only its NOLOGIN DDL
+            # owner; closing this NullPool connection discards the session role.
+            connection.exec_driver_sql("SET ROLE aqlyra_migration_owner")
+            connection.commit()
+            current_role = connection.exec_driver_sql(
+                "SELECT current_user"
+            ).scalar_one()
+            connection.commit()
+            if current_role != "aqlyra_migration_owner":
+                raise RuntimeError("Could not assume the dedicated migration owner")
+
         context.configure(
             connection=connection,
             target_metadata=target_metadata,
