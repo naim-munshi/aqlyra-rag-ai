@@ -1,4 +1,4 @@
-"""Canonical fail-closed role and ownership guard, shared by v1 and staged tickets."""
+"""Fail-closed guard for the restricted Neon tenant database login."""
 from sqlalchemy import text
 
 GUARD_CTE = (
@@ -15,11 +15,14 @@ GUARD_CTE = (
     "AND NOT EXISTS (SELECT 1 FROM pg_catalog.pg_auth_members m JOIN allowed a ON a.oid=m.member "
     "WHERE NOT EXISTS (SELECT 1 FROM allowed b WHERE b.oid=m.roleid)) "
     "AND NOT EXISTS (SELECT 1 FROM pg_catalog.pg_class c JOIN pg_catalog.pg_namespace n ON n.oid=c.relnamespace "
-    "JOIN allowed a ON a.oid=c.relowner WHERE n.nspname='public') AS safe, "
-    "pg_catalog.pg_current_xact_id()::text AS xid, pg_catalog.pg_backend_pid() AS pid, "
-    "floor(extract(epoch FROM pg_catalog.statement_timestamp()))::bigint AS epoch) "
+    "JOIN allowed a ON a.oid=c.relowner WHERE n.nspname='public') AS safe) "
 )
+
+# One round trip checks the unswitched login, its complete reachable role
+# boundary, ownership and privilege flags, then sets the transaction-local role.
+# No xid allocation, signing coordinates, or authorization cache is involved.
 V1_GUARD_SQL = text(
-    GUARD_CTE + "SELECT safe,xid,pid,epoch,CASE WHEN safe THEN "
-    "pg_catalog.set_config('role','aqlyra_tenant_runtime',true) ELSE NULL END FROM checked"
+    GUARD_CTE + "SELECT safe,CASE WHEN safe THEN "
+    "pg_catalog.set_config('role','aqlyra_tenant_runtime',true) ELSE NULL END "
+    "FROM checked"
 )
