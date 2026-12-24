@@ -1,6 +1,6 @@
 -- STAGING ACCEPTANCE SCRIPT; review the paired service-role SQL and exact grants.
--- Requires Neon Data API / pg_session_jwt on the target branch. The JWK is passed
--- only in the API connection startup packet; no private key is stored in PostgreSQL.
+-- Requires Neon Data API / pg_session_jwt on the target branch. The public JWK
+-- is passed in the API connection startup packet; no private key is stored here.
 CREATE ROLE aqlyra_tenant_runtime NOLOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOINHERIT NOBYPASSRLS;
 
 CREATE SCHEMA aqlyra_identity;
@@ -34,9 +34,6 @@ END;
 $install$;
 REVOKE ALL ON FUNCTION aqlyra_identity.install_jwt(text) FROM PUBLIC;
 GRANT EXECUTE ON FUNCTION aqlyra_identity.install_jwt(text) TO aqlyra_tenant_runtime;
-
-CREATE ROLE aqlyra_tenant_runtime NOLOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOINHERIT NOBYPASSRLS;
-
 
 GRANT USAGE ON SCHEMA public TO aqlyra_tenant_runtime;
 
