@@ -54,7 +54,7 @@ def neon_jwk_startup_options(key_hex: str | None = None) -> str:
     compact_jwk = json.dumps(public_jwk(key_hex), separators=(",", ":"), sort_keys=True)
     # libpq parses the single-quoted GUC value as one argument. The compact JWK
     # has no single quotes or whitespace, and PostgreSQL sees the JSON verbatim.
-    return f"-c pg_session_jwt.jwk='{compact_jwk}'"
+    return f"-c pg_session_jwt.jwk={compact_jwk}"
 
 
 def _next_jti() -> int:
