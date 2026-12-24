@@ -109,6 +109,16 @@ def test_tenant_runtime_uses_neon_identity_and_least_privilege_service_roles():
                     "SELECT NOT pg_catalog.pg_has_role(session_user,:role,'MEMBER')"
                 ), {"role": role}).scalar_one() is True
 
+            connection.exec_driver_sql("RESET SESSION AUTHORIZATION")
+            connection.exec_driver_sql("SET LOCAL SESSION AUTHORIZATION aqlyra_auth_login")
+            connection.exec_driver_sql("SET LOCAL ROLE aqlyra_auth_runtime")
+            assert connection.execute(text(
+                "SELECT pg_catalog.has_column_privilege(current_user,'public.users','hashed_password','SELECT')"
+            )).scalar_one() is True
+            assert connection.execute(text(
+                "SELECT NOT pg_catalog.has_column_privilege(current_user,'public.users','google_subject','SELECT')"
+            )).scalar_one() is True
+
             # Enrollment can manage pending-account metadata but cannot read
             # either the password hash or the Google provider subject.
             connection.exec_driver_sql("RESET SESSION AUTHORIZATION")
