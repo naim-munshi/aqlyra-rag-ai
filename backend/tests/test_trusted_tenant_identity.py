@@ -1,8 +1,8 @@
 """Catalog and RLS policy wiring tests for the Neon JWT identity boundary.
 
-The local PostgreSQL fixture below deliberately stubs auth.user_id() with a
-test-only GUC. It does not prove JWT signature verification. Native extension,
-JWK, subject rotation and replay tests are opt-in in test_neon_tenant_jwt.py.
+The local PostgreSQL fixture stubs auth.user_id() with a test-only GUC. It
+exercises the SECURITY INVOKER helper and service-role catalog SQL, not JWT
+signature verification. Native provider proof is opt-in in test_neon_tenant_jwt.py.
 """
 from pathlib import Path
 from uuid import uuid4
@@ -11,25 +11,32 @@ from sqlalchemy import text
 
 from conftest import test_engine
 
-
 RLS = Path(__file__).resolve().parents[1] / "security" / "rls"
 
 
-def test_canonical_policies_use_only_the_neon_identity_function():
+def test_tenant_runtime_uses_neon_identity_and_least_privilege_service_roles():
     assert test_engine.url.database.endswith("_test")
-    policy_sql = (RLS / "tenant_runtime_policies.sql").read_text(encoding="utf-8")
-    assert policy_sql.count("CREATE POLICY aqlyra_tenant_scope") == 20
-    assert policy_sql.count("aqlyra_identity.current_tenant()") >= 20
-    assert "current_setting('aqlyra.tenant_user_id'" not in policy_sql
-    assert "aqlyra_identity.install_jwt" in policy_sql
-
     one, two = str(uuid4()), str(uuid4())
+    policy_sql = (RLS / "tenant_runtime_policies.sql").read_text(encoding="utf-8")
+    service_sql = (RLS / "trusted_tenant_identity.sql").read_text(encoding="utf-8")
+    assert policy_sql.count("CREATE POLICY aqlyra_tenant_scope") == 20
+    assert "current_setting('aqlyra.tenant_user_id'" not in policy_sql
+    assert "aqlyra_identity.install_jwt(:token)" not in policy_sql
+    assert "CREATE ROLE aqlyra_api_login LOGIN" in service_sql
+    assert "CREATE ROLE aqlyra_auth_login LOGIN" in service_sql
+    assert "CREATE ROLE aqlyra_migration_login LOGIN" in service_sql
+    assert "aqlyra_identity.install_jwt(token text)" in service_sql
+    assert "signing_key" not in service_sql
+    assert "pgcrypto" not in service_sql
+
     with test_engine.connect() as connection:
         transaction = connection.begin()
         try:
-            # A disposable stub lets local PostgreSQL test the policy function
-            # call graph without pretending to implement the Neon extension.
             connection.exec_driver_sql("CREATE SCHEMA auth")
+            connection.exec_driver_sql("""
+                CREATE FUNCTION auth.init() RETURNS void
+                LANGUAGE sql VOLATILE AS $$ SELECT NULL::void $$
+            """)
             connection.exec_driver_sql("""
                 CREATE FUNCTION auth.user_id() RETURNS text
                 LANGUAGE sql STABLE
@@ -38,8 +45,11 @@ def test_canonical_policies_use_only_the_neon_identity_function():
             connection.exec_driver_sql("""
                 CREATE FUNCTION auth.jwt_session_init(token text) RETURNS void
                 LANGUAGE plpgsql VOLATILE
-                AS $$ BEGIN PERFORM pg_catalog.set_config('aqlyra.test_tenant_user_id', token, true); END $$
+                AS $$ BEGIN PERFORM pg_catalog.set_config('aqlyra.test_tenant_user_id', token, true); END; $$
             """)
+            # The complete bootstrap SQL contains dollar-quoted functions and
+            # intentionally executes as one script inside the disposable transaction.
+            connection.exec_driver_sql(service_sql)
             for statement in policy_sql.split(";"):
                 if statement.strip():
                     connection.exec_driver_sql(statement)
@@ -51,35 +61,51 @@ def test_canonical_policies_use_only_the_neon_identity_function():
                     VALUES (:id,:email,:id,'synthetic',true,0,now(),now())
                 """), {"id": owner, "email": owner + "@example.invalid"})
 
-            connection.exec_driver_sql("GRANT aqlyra_tenant_runtime TO CURRENT_USER")
+            # Emulate the DB login only after the synthetic fixtures are inserted.
+            connection.exec_driver_sql("SET LOCAL SESSION AUTHORIZATION aqlyra_api_login")
             connection.exec_driver_sql("SET LOCAL ROLE aqlyra_tenant_runtime")
             assert connection.execute(text(
-                "SELECT rolbypassrls FROM pg_catalog.pg_roles WHERE rolname=current_user"
-            )).scalar_one() is False
+                "SELECT session_user='aqlyra_api_login' AND current_user='aqlyra_tenant_runtime'"
+            )).scalar_one() is True
 
-            # The retired mutable GUC cannot establish a tenant identity.
+            # The old caller-controlled GUC is irrelevant to RLS.
             connection.execute(text(
                 "SELECT pg_catalog.set_config('aqlyra.tenant_user_id',:id,true)"
-            ), {"id": one})
+            ), {"id": two})
             assert connection.execute(text("SELECT count(*) FROM public.users")).scalar_one() == 0
 
-            connection.execute(text(
-                "SELECT pg_catalog.set_config('aqlyra.test_tenant_user_id',:id,true)"
-            ), {"id": one})
+            # The local shim treats this string as a claim; only Neon CI verifies
+            # its Ed25519 signature. The helper still binds through auth.user_id().
+            installed = connection.execute(text(
+                "SELECT aqlyra_identity.install_jwt(:token)"
+            ), {"token": one}).scalar_one()
+            assert installed == one
             assert connection.execute(text("SELECT id FROM public.users")).scalar_one() == one
 
+            # Attempted caller-GUC spoofing cannot override the verified claim.
             connection.execute(text(
-                "SELECT pg_catalog.set_config('aqlyra.test_tenant_user_id',:id,true)"
+                "SELECT pg_catalog.set_config('aqlyra.tenant_user_id',:id,true)"
             ), {"id": two})
+            assert connection.execute(text("SELECT id FROM public.users")).scalar_one() == one
+
+            installed = connection.execute(text(
+                "SELECT aqlyra_identity.install_jwt(:token)"
+            ), {"token": two}).scalar_one()
+            assert installed == two
             assert connection.execute(text("SELECT id FROM public.users")).scalar_one() == two
 
-            catalog = connection.execute(text("""
-                SELECT qual, with_check
-                FROM pg_catalog.pg_policies
-                WHERE schemaname='public' AND tablename='users'
-                  AND policyname='aqlyra_tenant_scope'
-            """)).one()
-            assert "aqlyra_identity.current_tenant()" in catalog[0]
-            assert "aqlyra_identity.current_tenant()" in catalog[1]
+            for column in ("hashed_password", "google_subject"):
+                assert connection.execute(text(
+                    "SELECT pg_catalog.has_column_privilege(current_user,'public.users',:column,'SELECT')"
+                ), {"column": column}).scalar_one() is False
+            assert connection.execute(text(
+                "SELECT pg_catalog.has_table_privilege(current_user,'public.agent_daily_usage','INSERT,UPDATE,DELETE')"
+            )).scalar_one() is False
+            for role in ("aqlyra_identity_verifier", "aqlyra_auth_runtime",
+                         "aqlyra_admin_runtime", "aqlyra_worker_runtime",
+                         "aqlyra_migration_owner"):
+                assert connection.execute(text(
+                    "SELECT NOT pg_catalog.pg_has_role(session_user,:role,'MEMBER')"
+                ), {"role": role}).scalar_one() is True
         finally:
             transaction.rollback()
