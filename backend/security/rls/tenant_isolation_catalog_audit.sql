@@ -208,6 +208,16 @@ WITH scoped(name) AS (VALUES
         (SELECT pg_catalog.count(*) FROM pg_catalog.pg_proc p JOIN pg_catalog.pg_namespace n ON n.oid=p.pronamespace
             WHERE p.prosecdef AND pg_catalog.left(n.nspname,3)<>'pg_' AND n.nspname<>'information_schema'
               AND p.oid IS DISTINCT FROM (SELECT oid FROM verifier)
+              -- Neon-owned pg_session_jwt routines are an explicit provider trust
+              -- boundary; arbitrary application SECURITY DEFINER routines remain denied.
+              AND NOT EXISTS (
+                  SELECT 1 FROM pg_catalog.pg_depend dep
+                  JOIN pg_catalog.pg_extension ext ON ext.oid=dep.refobjid
+                  WHERE dep.classid='pg_catalog.pg_proc'::pg_catalog.regclass
+                    AND dep.objid=p.oid
+                    AND dep.refclassid='pg_catalog.pg_extension'::pg_catalog.regclass
+                    AND ext.extname='pg_session_jwt'
+              )
               AND EXISTS (SELECT 1 FROM reachable r WHERE pg_catalog.has_function_privilege(r.oid,p.oid,'EXECUTE')))
             AS reachable_unreviewed_definers,
         (SELECT pg_catalog.count(*) FROM pg_catalog.pg_class c JOIN pg_catalog.pg_namespace n ON n.oid=c.relnamespace
