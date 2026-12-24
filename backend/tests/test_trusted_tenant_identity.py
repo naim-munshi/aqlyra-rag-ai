@@ -60,6 +60,10 @@ def test_tenant_runtime_uses_neon_identity_and_least_privilege_service_roles():
                 LANGUAGE plpgsql VOLATILE
                 AS $$ BEGIN PERFORM pg_catalog.set_config('aqlyra.test_tenant_user_id', token, true); END; $$
             """)
+            # The API login receives read-only access to this metadata table.
+            connection.exec_driver_sql(
+                "CREATE TABLE public.alembic_version (version_num varchar(32) NOT NULL)"
+            )
             # The complete bootstrap SQL contains dollar-quoted functions and
             # intentionally executes as one script inside the disposable transaction.
             connection.exec_driver_sql(service_sql)
