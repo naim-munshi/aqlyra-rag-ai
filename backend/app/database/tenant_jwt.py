@@ -52,8 +52,8 @@ def public_jwk(key_hex: str | None = None) -> dict[str, str]:
 def neon_jwk_startup_options(key_hex: str | None = None) -> str:
     """Build libpq startup options; the JWK contains no private key material."""
     compact_jwk = json.dumps(public_jwk(key_hex), separators=(",", ":"), sort_keys=True)
-    # libpq parses the single-quoted GUC value as one argument. The compact JWK
-    # has no single quotes or whitespace, and PostgreSQL sees the JSON verbatim.
+    # The JSON must remain compact because libpq splits the startup options
+    # string on whitespace. It is one argv value without shell quoting.
     return f"-c pg_session_jwt.jwk={compact_jwk}"
 
 
