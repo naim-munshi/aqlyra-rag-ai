@@ -4,7 +4,7 @@ from datetime import timedelta
 from uuid import uuid4
 
 from sqlalchemy import select, update
-from sqlalchemy.orm import Session
+from sqlalchemy.orm import Session, load_only
 
 from app.auth.security import create_refresh_token, refresh_token_jti, refresh_token_jti_hash
 from app.config.settings import settings
@@ -89,7 +89,11 @@ def rotate_refresh_session(
     """
     now = utc_now_naive()
     # Lock user before session so logout and refresh use a consistent lock order.
-    user = db.scalar(select(User).where(User.id == user_id).with_for_update())
+    user = db.scalar(select(User).options(load_only(
+        User.id, User.email, User.username, User.email_verified_at,
+        User.auth_epoch, User.is_active, User.created_at, User.updated_at,
+        raiseload=True,
+    )).where(User.id == user_id).with_for_update())
     if (
         user is None
         or not user.is_active
@@ -188,7 +192,11 @@ def rotate_legacy_refresh_session(
     subject to the same 30-second concurrency grace and replay revocation.
     """
     now = utc_now_naive()
-    user = db.scalar(select(User).where(User.id == user_id).with_for_update())
+    user = db.scalar(select(User).options(load_only(
+        User.id, User.email, User.username, User.email_verified_at,
+        User.auth_epoch, User.is_active, User.created_at, User.updated_at,
+        raiseload=True,
+    )).where(User.id == user_id).with_for_update())
     if (
         user is None
         or not user.is_active
