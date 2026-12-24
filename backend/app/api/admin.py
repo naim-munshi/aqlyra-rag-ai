@@ -34,7 +34,7 @@ def get_current_admin(
     """Explicit immutable user-ID allowlist; disabled if not configured."""
     if not is_admin_user(user):
         raise HTTPException(status_code=403, detail="Forbidden")
-    if settings.TENANT_RLS_SIGNED_ASSERTIONS:
+    if settings.TENANT_RLS_NEON_JWT_ENABLED:
         # Staged admin authority requires an immutable allowlisted user ID,
         # not email alone. Never switch a tenant transaction to an admin role.
         if str(user.id) not in {item.strip() for item in settings.ADMIN_USER_IDS.split(",") if item.strip()}:
@@ -48,7 +48,7 @@ def get_admin_db(
     _admin: User = Depends(get_current_admin),
     db: Session = Depends(get_db),
 ):
-    if not settings.TENANT_RLS_SIGNED_ASSERTIONS:
+    if not settings.TENANT_RLS_NEON_JWT_ENABLED:
         yield db
         return
     if not settings.TENANT_RLS_ADMIN_DATABASE_URL.get_secret_value():
@@ -63,7 +63,7 @@ def admin_overview(
     _admin: User = Depends(get_current_admin),
     db: Session = Depends(get_admin_db),
 ) -> JSONResponse:
-    if settings.TENANT_RLS_SIGNED_ASSERTIONS:
+    if settings.TENANT_RLS_NEON_JWT_ENABLED:
         payload = db.execute(text("SELECT aqlyra_admin_metrics.overview()")).scalar_one()
         payload["traffic"] = admin_http_snapshot()
         payload["generated_at"] = utc_now_naive().isoformat() + "Z"
@@ -224,7 +224,7 @@ def admin_rag_coverage(
     chunk content hash match. Historical/stale/other-model rows never inflate
     coverage. This route does not issue any embedding/provider requests.
     """
-    if settings.TENANT_RLS_SIGNED_ASSERTIONS:
+    if settings.TENANT_RLS_NEON_JWT_ENABLED:
         payload = db.execute(text("SELECT aqlyra_admin_metrics.rag_coverage()")).scalar_one()
         if payload["semantic_index"]["model"] != SEMANTIC_MODEL:
             raise HTTPException(status_code=503, detail="Admin metrics definition mismatch")
