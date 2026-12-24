@@ -30,6 +30,13 @@ def test_tenant_runtime_uses_neon_identity_and_least_privilege_service_roles():
     assert "CREATE SCHEMA aqlyra_worker_queue;" in service_sql
     assert "CREATE SCHEMA aqlyra_quota;" in service_sql
     assert "CREATE SCHEMA aqlyra_identity AUTHORIZATION" not in service_sql
+    for schema, owner in (
+        ("aqlyra_identity", "aqlyra_identity_owner"),
+        ("aqlyra_admin_metrics", "aqlyra_metrics_owner"),
+        ("aqlyra_worker_queue", "aqlyra_queue_owner"),
+        ("aqlyra_quota", "aqlyra_quota_owner"),
+    ):
+        assert f"REVOKE CREATE ON SCHEMA {schema} FROM {owner}" in service_sql
     assert "GRANT USAGE, CREATE ON SCHEMA public TO aqlyra_migration_owner" in service_sql
     assert "aqlyra_identity.install_jwt(token text)" in service_sql
     assert "signing_key" not in service_sql
