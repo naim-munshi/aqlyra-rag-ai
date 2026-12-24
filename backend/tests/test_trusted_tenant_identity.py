@@ -25,6 +25,7 @@ def test_tenant_runtime_uses_neon_identity_and_least_privilege_service_roles():
     assert "CREATE ROLE aqlyra_api_login LOGIN" in service_sql
     assert "CREATE ROLE aqlyra_auth_login LOGIN" in service_sql
     assert "CREATE ROLE aqlyra_migration_login LOGIN" in service_sql
+    assert "GRANT USAGE, CREATE ON SCHEMA public TO aqlyra_migration_owner" in service_sql
     assert "aqlyra_identity.install_jwt(token text)" in service_sql
     assert "signing_key" not in service_sql
     assert "pgcrypto" not in service_sql
