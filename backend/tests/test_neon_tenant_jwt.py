@@ -36,9 +36,9 @@ def test_public_jwk_is_ed25519_okp_and_contains_no_private_material():
 
 def test_startup_options_contain_only_the_compact_public_jwk():
     options = neon_jwk_startup_options(_TEST_SEED)
-    assert options.startswith("-c pg_session_jwt.jwk='")
-    assert options.endswith("'")
-    parsed = options.split("'", 2)[1]
+    assert options.startswith("-c pg_session_jwt.jwk=")
+    parsed = options.split("=", 2)[2]
+    assert " " not in parsed
     assert json.loads(parsed) == public_jwk(_TEST_SEED)
     assert _TEST_SEED not in options
 
