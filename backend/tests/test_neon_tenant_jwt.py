@@ -7,11 +7,14 @@ import os
 import jwt
 import pytest
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
-from sqlalchemy import create_engine, text
+from sqlalchemy import create_engine, event, text
 from sqlalchemy.engine import make_url
 from sqlalchemy.exc import DBAPIError
-from sqlalchemy.pool import NullPool
 
+from app.database.connection import (
+    clear_neon_jwt_backend,
+    initialize_neon_jwt_backend,
+)
 from app.database.role_guard import V1_GUARD_SQL
 from app.database.tenant_jwt import (
     create_tenant_db_jwt,
@@ -95,17 +98,21 @@ def test_native_neon_pg_session_jwt_integration_is_opt_in_and_direct_only():
     engine = create_engine(
         url.set(drivername="postgresql+psycopg"),
         connect_args={"options": options},
-        poolclass=NullPool,
+        pool_size=1,
+        max_overflow=0,
+        pool_timeout=5,
         hide_parameters=True,
     )
+    event.listen(engine, "connect", initialize_neon_jwt_backend)
+    event.listen(engine, "checkin", clear_neon_jwt_backend)
     try:
         with engine.connect() as connection:
-            connection.exec_driver_sql("SELECT auth.init()")
-            connection.commit()
             with connection.begin():
+                backend_pid = connection.execute(text("SELECT pg_backend_pid()")).scalar_one()
                 guard = connection.execute(V1_GUARD_SQL).one()
                 assert guard[0] is True
                 assert guard[1] == "aqlyra_tenant_runtime"
+                assert connection.execute(text("SELECT auth.user_id()")).scalar_one_or_none() is None
                 first = create_tenant_db_jwt(
                     _TENANT_ONE, ttl_seconds=120, key_hex=_TEST_SEED,
                 )
@@ -115,6 +122,14 @@ def test_native_neon_pg_session_jwt_integration_is_opt_in_and_direct_only():
                 ).scalar_one()
                 assert installed == _TENANT_ONE
 
+        # The same physical backend is reused. The checkin listener must clear
+        # the prior subject before another user can acquire that connection.
+        with engine.connect() as connection:
+            with connection.begin():
+                assert connection.execute(text("SELECT pg_backend_pid()")).scalar_one() == backend_pid
+                assert connection.execute(text("SELECT auth.user_id()")).scalar_one_or_none() is None
+                guard = connection.execute(V1_GUARD_SQL).one()
+                assert guard[0] is True and guard[1] == "aqlyra_tenant_runtime"
                 second = create_tenant_db_jwt(
                     _TENANT_TWO, ttl_seconds=120, key_hex=_TEST_SEED,
                 )
