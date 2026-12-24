@@ -661,6 +661,7 @@ class Settings(BaseSettings):
                     and api_url.username == "aqlyra_api_login"
                     and bool(api_url.password)
                     and bool(api_url.host)
+                    and api_url.host.casefold().endswith(".neon.tech")
                     and "pooler" not in api_url.host.casefold()
                 )
             except Exception:
@@ -708,6 +709,7 @@ class Settings(BaseSettings):
                               and auth_db.username == expected_login
                               and bool(auth_db.password)
                               and bool(auth_db.host)
+                              and auth_db.host.casefold().endswith(".neon.tech")
                               and "pooler" not in auth_db.host.casefold()
                               and tenant_db.username == "aqlyra_api_login"
                               and auth_db.database == tenant_db.database
