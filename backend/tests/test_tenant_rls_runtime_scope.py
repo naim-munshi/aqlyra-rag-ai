@@ -119,3 +119,12 @@ def test_production_configuration_rejects_staged_rls():
     candidate = settings.model_copy(update={"APP_ENV": "production", "TENANT_RLS_ENABLED": True})
     with pytest.raises(ValueError, match="production activation is blocked"):
         candidate.validate_provider_configuration()
+
+
+def test_production_configuration_rejects_neon_jwt_rls():
+    candidate = settings.model_copy(update={
+        "APP_ENV": "production",
+        "TENANT_RLS_NEON_JWT_ENABLED": True,
+    })
+    with pytest.raises(ValueError, match="production activation is blocked"):
+        candidate.validate_provider_configuration()
