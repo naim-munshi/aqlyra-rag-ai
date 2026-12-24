@@ -23,7 +23,7 @@ def _digest(user_id: str, code: str) -> str:
 
 def _locked_recovery_user(db: Session, email: str) -> User | None:
     statement = select(User).where(User.email == email).with_for_update()
-    if settings.TENANT_RLS_SIGNED_ASSERTIONS:
+    if settings.TENANT_RLS_NEON_JWT_ENABLED:
         # Recovery must never read existing password hashes or Google subjects.
         statement = statement.options(load_only(
             User.id, User.email, User.is_active, User.email_verified_at,
