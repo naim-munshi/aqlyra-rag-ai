@@ -77,6 +77,7 @@ from app.services.user_service import (
     get_or_create_google_user,
     get_or_create_staged_google_user,
     get_user_by_email,
+    get_enrollment_user_by_email,
 )
 
 router = APIRouter(
@@ -285,6 +286,7 @@ def verify_email(
             challenge_id=challenge_id,
             code=request_data.code,
             existing_password=request_data.password,
+            auth_db=auth_db,
         )
     except (
         InvalidVerificationTokenError,
@@ -351,10 +353,11 @@ def resend_verification(
         "If the account is awaiting verification, "
         "a new code has been sent."
     )
-    user = get_user_by_email(
-        db,
-        str(request_data.email).strip().lower(),
-    )
+    email = str(request_data.email).strip().lower()
+    if settings.TENANT_RLS_NEON_JWT_ENABLED:
+        user = get_enrollment_user_by_email(db, email)
+    else:
+        user = get_user_by_email(db, email)
 
     if user is None or user.email_verified_at is not None:
         return VerificationDispatchResponse(
