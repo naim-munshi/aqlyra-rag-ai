@@ -70,12 +70,12 @@ def test_tenant_rls_denies_missing_context_and_cross_user_reads_or_writes() -> N
             connection.exec_driver_sql("""
                 CREATE FUNCTION auth.user_id() RETURNS text
                 LANGUAGE sql STABLE
-                AS $ SELECT NULLIF(current_setting('aqlyra.test_tenant_user_id', true), '') $
+                AS $$ SELECT NULLIF(current_setting('aqlyra.test_tenant_user_id', true), '') $$
             """)
             connection.exec_driver_sql("""
                 CREATE FUNCTION auth.jwt_session_init(token text) RETURNS void
                 LANGUAGE plpgsql VOLATILE
-                AS $ BEGIN PERFORM pg_catalog.set_config('aqlyra.test_tenant_user_id', token, true); END; $
+                AS $$ BEGIN PERFORM pg_catalog.set_config('aqlyra.test_tenant_user_id', token, true); END; $$
             """)
             connection.exec_driver_sql("CREATE SCHEMA aqlyra_identity")
             connection.exec_driver_sql("GRANT USAGE ON SCHEMA auth, aqlyra_identity TO aqlyra_tenant_runtime")
@@ -84,7 +84,7 @@ def test_tenant_rls_denies_missing_context_and_cross_user_reads_or_writes() -> N
                 CREATE FUNCTION aqlyra_identity.current_tenant() RETURNS text
                 LANGUAGE sql STABLE SECURITY INVOKER
                 SET search_path=pg_catalog,auth,pg_temp
-                AS $ SELECT auth.user_id() $
+                AS $$ SELECT auth.user_id() $$
             """)
             connection.exec_driver_sql("GRANT EXECUTE ON FUNCTION aqlyra_identity.current_tenant() TO aqlyra_tenant_runtime")
             for statement in script.split(";"):
