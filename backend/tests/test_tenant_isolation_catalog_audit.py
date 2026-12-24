@@ -49,16 +49,16 @@ def test_neon_jwt_catalog_shape_and_definition_drift_are_detected():
                 AS $$ BEGIN PERFORM pg_catalog.set_config('aqlyra.test_tenant_user_id', token, true); END; $$
             """)
 
+            # The API login receives read-only access to the migration revision
+            # table for readiness; create it in the disposable schema before grants.
+            connection.exec_driver_sql(
+                "CREATE TABLE public.alembic_version (version_num varchar(32) NOT NULL)"
+            )
             # Bootstrap has PL/pgSQL dollar-quoted bodies; execute as a script.
             connection.exec_driver_sql(bootstrap)
             for statement in policies.split(";"):
                 if statement.strip():
                     connection.exec_driver_sql(statement)
-
-            connection.exec_driver_sql(
-                "CREATE TABLE IF NOT EXISTS public.alembic_version "
-                "(version_num varchar(32) NOT NULL)"
-            )
 
             # The disposable CI superuser can impersonate the real runtime
             # API login. This proves the catalog from the exact intended role.
