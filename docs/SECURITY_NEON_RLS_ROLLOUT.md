@@ -46,6 +46,12 @@ The migration login is not a general owner or superuser. The bootstrap grants sc
 
 Neon currently documents PG16+ behavior and notes that this extension is not available on PostgreSQL 19. Keep the initial acceptance matrix to PostgreSQL 16 and 18 until Neon documents further support.
 
+## Startup and migration safety latch
+
+When `TENANT_RLS_NEON_JWT_ENABLED=true`, the container requires `DATABASE_MIGRATION_MODE=manual`. Startup probes PostgreSQL with the dedicated migration login and checks that `pgvector` already exists; it never attempts `CREATE EXTENSION` using the API login. Automatic Alembic migration is blocked until ownership of all existing tables, sequences, types and functions has been independently planned and transferred to the designated migration owner through a reviewed, data-preserving migration. The API login receives read-only access to `alembic_version` for readiness only. Manual migration remains operator-controlled.
+
+In Neon RLS mode, the current legacy cloud-stage cleanup and startup Knowledge backfill/semantic recovery switches are deliberately skipped or rejected. They need a separate reviewed operator-role design before being re-enabled. Normal document queue indexing uses its metadata-only worker claim function, then processes data with a verified tenant JWT.
+
 ## Staging-only environment flags
 
 Only after the disposable branch has the reviewed role bootstrap and policy SQL, configure:
