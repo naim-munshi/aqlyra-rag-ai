@@ -62,7 +62,8 @@ GRANT aqlyra_tenant_runtime TO aqlyra_api_login WITH INHERIT FALSE, SET TRUE;
 -- Auth must read credentials for verification, but cannot change password,
 -- email, active state, or delete/create users. No document/metering grants.
 GRANT USAGE ON SCHEMA public TO aqlyra_auth_runtime;
-GRANT SELECT ON public.users TO aqlyra_auth_runtime;
+GRANT SELECT (id,email,username,hashed_password,email_verified_at,auth_epoch,is_active,created_at,updated_at)
+    ON public.users TO aqlyra_auth_runtime;
 GRANT UPDATE (auth_epoch, updated_at) ON public.users TO aqlyra_auth_runtime;
 GRANT SELECT, INSERT ON public.refresh_sessions TO aqlyra_auth_runtime;
 GRANT UPDATE (consumed_at, revoked_at) ON public.refresh_sessions TO aqlyra_auth_runtime;
