@@ -201,7 +201,11 @@ def readiness():
                 "AND (SELECT count(*) FROM pg_policies WHERE schemaname = 'public' "
                 "AND tablename IN ('users', 'documents', 'conversations', 'projects', 'memories', 'cloud_upload_intents', 'study_cases', 'document_units', 'document_chunks', 'embedding_records', 'memory_embeddings', 'messages', 'conversation_documents', 'message_attachments', 'study_case_documents', 'study_research_reports', 'study_universities', 'agent_runs', 'agent_steps', 'agent_daily_usage')) = 20 "
                 "AND (SELECT count(*) FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace "
-                "WHERE n.nspname = 'public' AND c.relrowsecurity AND c.relname IN ('users', 'documents', 'conversations', 'projects', 'memories', 'cloud_upload_intents', 'study_cases', 'document_units', 'document_chunks', 'embedding_records', 'memory_embeddings', 'messages', 'conversation_documents', 'message_attachments', 'study_case_documents', 'study_research_reports', 'study_universities', 'agent_runs', 'agent_steps', 'agent_daily_usage')) = 20"
+                "WHERE n.nspname = 'public' AND c.relrowsecurity AND c.relforcerowsecurity AND c.relname IN ('users', 'documents', 'conversations', 'projects', 'memories', 'cloud_upload_intents', 'study_cases', 'document_units', 'document_chunks', 'embedding_records', 'memory_embeddings', 'messages', 'conversation_documents', 'message_attachments', 'study_case_documents', 'study_research_reports', 'study_universities', 'agent_runs', 'agent_steps', 'agent_daily_usage')) = 20 "
+                "AND session_user = 'aqlyra_api_login' AND current_user = session_user "
+                "AND to_regprocedure('aqlyra_identity.current_tenant()') IS NOT NULL "
+                "AND to_regprocedure('aqlyra_identity.install_jwt(text)') IS NOT NULL "
+                "AND to_regprocedure('auth.user_id()') IS NOT NULL"
             )).scalar_one()
             if not active:
                 raise RuntimeError("Staged tenant RLS prerequisites are not installed")
