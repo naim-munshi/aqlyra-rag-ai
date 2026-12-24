@@ -45,34 +45,37 @@ SessionLocal = sessionmaker(
 )
 
 
-if settings.TENANT_RLS_NEON_JWT_ENABLED:
-    @event.listens_for(engine, "connect")
-    def _initialize_neon_jwt_backend(dbapi_connection, connection_record) -> None:
-        """Load the public JWK into pg_session_jwt's backend state."""
-        del connection_record
-        try:
-            with dbapi_connection.cursor() as cursor:
-                cursor.execute("SELECT auth.init()")
-                cursor.fetchone()
-            dbapi_connection.commit()
-        except Exception:
-            dbapi_connection.close()
-            raise
+def initialize_neon_jwt_backend(dbapi_connection, connection_record=None) -> None:
+    """Load the startup-configured public JWK into this physical backend."""
+    del connection_record
+    try:
+        with dbapi_connection.cursor() as cursor:
+            cursor.execute("SELECT auth.init()")
+            cursor.fetchone()
+        dbapi_connection.commit()
+    except Exception:
+        dbapi_connection.close()
+        raise
 
-    @event.listens_for(engine, "checkin")
-    def _clear_neon_jwt_backend(dbapi_connection, connection_record) -> None:
-        """Clear the session-level identity before a physical connection is pooled."""
-        del connection_record
-        if dbapi_connection is None:
-            return
-        try:
-            dbapi_connection.rollback()
-            with dbapi_connection.cursor() as cursor:
-                cursor.execute("RESET pg_session_jwt.jwt")
-            dbapi_connection.commit()
-        except Exception:
-            # A connection whose JWT could not be reset must never be reused.
-            dbapi_connection.close()
+
+def clear_neon_jwt_backend(dbapi_connection, connection_record=None) -> None:
+    """Clear session identity before a direct backend returns to the pool."""
+    del connection_record
+    if dbapi_connection is None:
+        return
+    try:
+        dbapi_connection.rollback()
+        with dbapi_connection.cursor() as cursor:
+            cursor.execute("RESET pg_session_jwt.jwt")
+        dbapi_connection.commit()
+    except Exception:
+        # A connection whose JWT could not be reset must never be reused.
+        dbapi_connection.close()
+
+
+if settings.TENANT_RLS_NEON_JWT_ENABLED:
+    event.listen(engine, "connect", initialize_neon_jwt_backend)
+    event.listen(engine, "checkin", clear_neon_jwt_backend)
 
 
 def get_db():
@@ -83,11 +86,10 @@ def get_db():
     finally:
         db.close()
 
-# Staged tenant-scoped DB access is opt-in until all production prerequisites
-# are verified. A regular Neon owner role has BYPASSRLS and is NOT protected
-# by an RLS policy. SET LOCAL ROLE changes the current effective role only
-# for the signed-in transaction. Backend admin/queue work remains privileged
-# until a separate low-privilege DATABASE_URL is rolled out.
+# Tenant RLS remains explicitly opt-in and production-blocked. A Neon owner
+# role has BYPASSRLS and is not protected by table RLS. Tenant requests use a
+# direct restricted API login; account, admin, queue, quota and DDL operations
+# use separate NOINHERIT service logins.
 _TENANT_ROLE = "aqlyra_tenant_runtime"
 _TENANT_INFO_KEY = "aqlyra_tenant_user_id"
 _ADMIN_INFO_KEY = "aqlyra_rls_verified_admin"
