@@ -73,6 +73,7 @@ def test_neon_jwt_catalog_shape_and_definition_drift_are_detected():
             assert row["neon_jwt_function_surface_present"] is True
             assert row["jwt_installer_candidates"] == 1
             assert row["signed_policy_candidates"] == 20
+            assert row["restricted_service_secret_read_roles"] == 0
             assert row["trusted_catalog_shape_met"] is True, dict(row)
             assert row["reviewed_definition_match_proven"] is False
             assert row["production_approved"] is False
