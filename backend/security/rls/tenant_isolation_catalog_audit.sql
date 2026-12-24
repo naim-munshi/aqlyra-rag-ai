@@ -182,6 +182,21 @@ WITH scoped(name) AS (VALUES
               AND a.attname NOT IN ('username','updated_at')
               AND EXISTS (SELECT 1 FROM reachable r WHERE pg_catalog.has_column_privilege(r.oid,t.oid,a.attnum,'UPDATE')))
             AS unexpected_user_write_columns,
+        (SELECT pg_catalog.count(*) FROM pg_catalog.pg_roles r
+            WHERE r.rolname IN (
+                'aqlyra_tenant_runtime','aqlyra_recovery_runtime','aqlyra_enrollment_runtime',
+                'aqlyra_google_runtime','aqlyra_admin_runtime','aqlyra_worker_runtime',
+                'aqlyra_quota_runtime','aqlyra_identity_owner','aqlyra_metrics_owner',
+                'aqlyra_queue_owner','aqlyra_quota_owner'
+            )
+            AND (
+                pg_catalog.has_column_privilege(r.oid,'public.users','hashed_password','SELECT')
+                OR (
+                    r.rolname <> 'aqlyra_google_runtime'
+                    AND pg_catalog.has_column_privilege(r.oid,'public.users','google_subject','SELECT')
+                )
+            )
+        ) AS restricted_service_secret_read_roles,
         (SELECT pg_catalog.count(*) FROM reachable r WHERE pg_catalog.has_database_privilege(r.oid,pg_catalog.current_database(),'CREATE'))
             AS reachable_database_create_roles,
         (SELECT pg_catalog.count(*) FROM pg_catalog.pg_namespace n WHERE pg_catalog.left(n.nspname,3)<>'pg_'
@@ -465,6 +480,7 @@ SELECT result.*,
      AND privileged_reachable_roles=0 AND reachable_owned_tables=0
      AND accessible_sensitive_tables=0 AND unsafe_private_table_grants=0
      AND readable_user_secret_columns=0 AND writable_user_security_columns=0
+     AND restricted_service_secret_read_roles=0
      AND writable_metering_tables=0
      AND verifier_privilege_shape_ok AND reachable_database_create_roles=0
      AND writable_user_schemas=0 AND reachable_owned_schemas=0
