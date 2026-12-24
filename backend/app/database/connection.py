@@ -165,7 +165,10 @@ def _enrollment_session_factory():
         pool_recycle=settings.DATABASE_POOL_RECYCLE_SECONDS,
         hide_parameters=True,
     )
-    return sessionmaker(bind=enrollment_engine, autoflush=False, autocommit=False)
+    # The enrollment flow returns a deliberately restricted User projection
+    # across OTP commits. Never expire it into an implicit full-row reload.
+    return sessionmaker(bind=enrollment_engine, autoflush=False, autocommit=False,
+                        expire_on_commit=False)
 
 
 def get_enrollment_db(db: Session = Depends(get_db)):
