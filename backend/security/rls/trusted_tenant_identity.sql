@@ -7,7 +7,8 @@ CREATE ROLE aqlyra_tenant_runtime NOLOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NO
 CREATE SCHEMA aqlyra_identity;
 REVOKE ALL ON SCHEMA aqlyra_identity FROM PUBLIC;
 GRANT USAGE ON SCHEMA aqlyra_identity TO aqlyra_tenant_runtime;
-GRANT USAGE ON SCHEMA auth TO aqlyra_tenant_runtime;
+GRANT USAGE ON SCHEMA auth TO aqlyra_api_login, aqlyra_tenant_runtime;
+GRANT EXECUTE ON FUNCTION auth.init() TO aqlyra_api_login;
 GRANT EXECUTE ON FUNCTION auth.jwt_session_init(text), auth.user_id()
     TO aqlyra_tenant_runtime;
 
