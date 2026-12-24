@@ -61,7 +61,7 @@ def test_auth_scopes_role_before_query_and_rejects_identity_switch(monkeypatch):
         ("sql", "SET LOCAL ROLE aqlyra_tenant_runtime"),
         (
             "params",
-            "SELECT set_config('aqlyra.tenant_user_id', :id, true)",
+            "SELECT pg_catalog.set_config('aqlyra.tenant_user_id', :id, true)",
             {"id": "user-1"},
         ),
     ]
