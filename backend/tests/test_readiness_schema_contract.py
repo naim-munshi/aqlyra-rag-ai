@@ -5,6 +5,8 @@ readiness requires the core users/documents/pgvector schema, refresh sessions,
 Agent Harness tables, and the retained Study Abroad tables and program-fit
 columns. These tests keep those required schema contracts explicit.
 """
+from types import SimpleNamespace
+
 from app.config.settings import settings
 from app.api.v1 import health as health_module
 
@@ -88,7 +90,7 @@ def _prepare(
         study_tables_ready=study_tables_ready,
         study_fit_columns_ready=study_fit_columns_ready,
     )
-    monkeypatch.setattr(health_module, "SessionLocal", lambda: fake)
+    monkeypatch.setattr(health_module, "engine", SimpleNamespace(connect=lambda: fake))
     return fake
 
 
