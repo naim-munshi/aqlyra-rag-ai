@@ -35,7 +35,7 @@ def test_tenant_runtime_uses_neon_identity_and_least_privilege_service_roles():
             connection.exec_driver_sql("CREATE SCHEMA auth")
             connection.exec_driver_sql("""
                 CREATE FUNCTION auth.init() RETURNS void
-                LANGUAGE plpgsql VOLATILE AS $ BEGIN RETURN; END; $
+                LANGUAGE plpgsql VOLATILE AS $$ BEGIN RETURN; END; $$
             """)
             connection.exec_driver_sql("""
                 CREATE FUNCTION auth.user_id() RETURNS text
@@ -101,7 +101,7 @@ def test_tenant_runtime_uses_neon_identity_and_least_privilege_service_roles():
             assert connection.execute(text(
                 "SELECT pg_catalog.has_table_privilege(current_user,'public.agent_daily_usage','INSERT,UPDATE,DELETE')"
             )).scalar_one() is False
-            for role in ("aqlyra_auth_runtime",
+            for role in ("aqlyra_identity_owner", "aqlyra_auth_runtime",
                          "aqlyra_admin_runtime", "aqlyra_worker_runtime",
                          "aqlyra_migration_owner"):
                 assert connection.execute(text(
