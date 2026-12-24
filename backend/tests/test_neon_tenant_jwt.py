@@ -91,7 +91,7 @@ def test_native_neon_pg_session_jwt_integration_is_opt_in_and_direct_only():
     assert url.database and "prod" not in url.database.casefold()
     options = neon_jwk_startup_options(_TEST_SEED)
     engine = create_engine(
-        dsn,
+        url.set(drivername="postgresql+psycopg"),
         connect_args={"options": options},
         poolclass=NullPool,
         hide_parameters=True,
@@ -100,39 +100,35 @@ def test_native_neon_pg_session_jwt_integration_is_opt_in_and_direct_only():
         with engine.connect() as connection:
             connection.exec_driver_sql("SELECT auth.init()")
             connection.commit()
-            connection.exec_driver_sql("BEGIN")
-            connection.exec_driver_sql("SET LOCAL ROLE aqlyra_tenant_runtime")
-            first = create_tenant_db_jwt(
-                _TENANT_ONE, ttl_seconds=120, key_hex=_TEST_SEED,
-            )
-            installed = connection.execute(
-                text("SELECT aqlyra_identity.install_jwt(:token)"),
-                {"token": first},
-            ).scalar_one()
-            assert installed == _TENANT_ONE
-
-            second = create_tenant_db_jwt(
-                _TENANT_TWO, ttl_seconds=120, key_hex=_TEST_SEED,
-            )
-            installed = connection.execute(
-                text("SELECT aqlyra_identity.install_jwt(:token)"),
-                {"token": second},
-            ).scalar_one()
-            assert installed == _TENANT_TWO
-
-            # The provider verifier must reject an older, different tenant JWT
-            # after the backend has accepted the newer monotonically-IDed JWT.
-            connection.exec_driver_sql("SAVEPOINT replay_probe")
-            with pytest.raises(DBAPIError):
-                connection.execute(
+            with connection.begin():
+                connection.exec_driver_sql("SET LOCAL ROLE aqlyra_tenant_runtime")
+                first = create_tenant_db_jwt(
+                    _TENANT_ONE, ttl_seconds=120, key_hex=_TEST_SEED,
+                )
+                installed = connection.execute(
                     text("SELECT aqlyra_identity.install_jwt(:token)"),
                     {"token": first},
+                ).scalar_one()
+                assert installed == _TENANT_ONE
+
+                second = create_tenant_db_jwt(
+                    _TENANT_TWO, ttl_seconds=120, key_hex=_TEST_SEED,
                 )
-            connection.exec_driver_sql("ROLLBACK TO SAVEPOINT replay_probe")
-            connection.exec_driver_sql("RELEASE SAVEPOINT replay_probe")
-            assert connection.execute(
-                text("SELECT auth.user_id()")
-            ).scalar_one() == _TENANT_TWO
-            connection.rollback()
+                installed = connection.execute(
+                    text("SELECT aqlyra_identity.install_jwt(:token)"),
+                    {"token": second},
+                ).scalar_one()
+                assert installed == _TENANT_TWO
+
+                # A previous-subject token must fail after a newer JTI is accepted.
+                with pytest.raises(DBAPIError):
+                    with connection.begin_nested():
+                        connection.execute(
+                            text("SELECT aqlyra_identity.install_jwt(:token)"),
+                            {"token": first},
+                        )
+                assert connection.execute(
+                    text("SELECT auth.user_id()")
+                ).scalar_one() == _TENANT_TWO
     finally:
         engine.dispose()
