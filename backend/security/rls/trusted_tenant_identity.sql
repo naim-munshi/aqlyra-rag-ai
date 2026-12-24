@@ -9,6 +9,7 @@ CREATE ROLE aqlyra_api_login LOGIN NOINHERIT NOSUPERUSER NOCREATEDB NOCREATEROLE
 CREATE ROLE aqlyra_identity_owner NOLOGIN NOINHERIT NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS;
 CREATE SCHEMA aqlyra_identity;
 REVOKE ALL ON SCHEMA aqlyra_identity FROM PUBLIC;
+GRANT USAGE, CREATE ON SCHEMA aqlyra_identity TO aqlyra_identity_owner;
 GRANT USAGE ON SCHEMA aqlyra_identity TO aqlyra_tenant_runtime;
 GRANT USAGE ON SCHEMA auth TO aqlyra_api_login, aqlyra_tenant_runtime;
 GRANT EXECUTE ON FUNCTION auth.init() TO aqlyra_api_login;
@@ -175,6 +176,7 @@ ALTER TABLE public.document_chunks
 CREATE ROLE aqlyra_metrics_owner NOLOGIN NOINHERIT NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS;
 CREATE SCHEMA aqlyra_admin_metrics;
 REVOKE ALL ON SCHEMA aqlyra_admin_metrics FROM PUBLIC;
+GRANT USAGE, CREATE ON SCHEMA aqlyra_admin_metrics TO aqlyra_metrics_owner;
 GRANT USAGE ON SCHEMA aqlyra_admin_metrics TO aqlyra_admin_runtime;
 GRANT USAGE ON SCHEMA public TO aqlyra_metrics_owner;
 GRANT SELECT (is_active,email_verified_at,created_at) ON public.users TO aqlyra_metrics_owner;
@@ -273,6 +275,7 @@ GRANT EXECUTE ON FUNCTION aqlyra_admin_metrics.overview(), aqlyra_admin_metrics.
 CREATE ROLE aqlyra_queue_owner NOLOGIN NOINHERIT NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS;
 CREATE SCHEMA aqlyra_worker_queue;
 REVOKE ALL ON SCHEMA aqlyra_worker_queue FROM PUBLIC;
+GRANT USAGE, CREATE ON SCHEMA aqlyra_worker_queue TO aqlyra_queue_owner;
 GRANT USAGE ON SCHEMA aqlyra_worker_queue TO aqlyra_worker_runtime;
 GRANT USAGE ON SCHEMA public TO aqlyra_queue_owner;
 GRANT SELECT (id,user_id,status,file_extension,storage_path,created_at,updated_at)
@@ -326,7 +329,8 @@ CREATE ROLE aqlyra_quota_owner NOLOGIN NOINHERIT NOSUPERUSER NOCREATEDB NOCREATE
 GRANT aqlyra_quota_runtime TO aqlyra_quota_login WITH INHERIT FALSE, SET TRUE;
 CREATE SCHEMA aqlyra_quota;
 REVOKE ALL ON SCHEMA aqlyra_quota FROM PUBLIC;
-GRANT USAGE ON SCHEMA aqlyra_quota TO aqlyra_quota_runtime, aqlyra_quota_owner;
+GRANT USAGE ON SCHEMA aqlyra_quota TO aqlyra_quota_runtime;
+GRANT USAGE, CREATE ON SCHEMA aqlyra_quota TO aqlyra_quota_owner;
 GRANT USAGE ON SCHEMA public TO aqlyra_quota_owner;
 CREATE TABLE aqlyra_quota.usage_events (
     run_id uuid PRIMARY KEY,
