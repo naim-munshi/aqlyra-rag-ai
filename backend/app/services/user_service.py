@@ -60,6 +60,47 @@ def get_user_by_email(
     return db.scalar(statement)
 
 
+def get_enrollment_user_by_email(db: Session, email: str) -> User | None:
+    """Return only non-secret fields needed by the enrollment lifecycle."""
+    statement = select(User).options(load_only(
+        User.id, User.email, User.username, User.email_verified_at,
+        User.auth_epoch, User.is_active, User.created_at, User.updated_at,
+        raiseload=True,
+    )).where(User.email == email)
+    return db.scalar(statement)
+
+
+def verify_pending_user_password(
+    db: Session, *, user_id: str, password: str,
+) -> int | None:
+    """Verify a pending account password using the isolated auth credential.
+
+    Return the auth_epoch observed with the password hash. Enrollment compares
+    this value while holding the pending user row lock, preventing a password
+    reset racing between password proof and OTP consumption.
+    """
+    try:
+        row = db.execute(
+            select(
+                User.hashed_password, User.auth_epoch,
+                User.is_active, User.email_verified_at,
+            ).where(User.id == user_id)
+        ).one_or_none()
+        if (
+            row is None
+            or not row.is_active
+            or row.email_verified_at is not None
+            or not verify_password(password, row.hashed_password)
+        ):
+            return None
+        return int(row.auth_epoch)
+    finally:
+        # Do not retain the auth transaction while the enrollment transaction
+        # updates the account. The auth query is intentionally non-locking;
+        # enrollment checks the observed epoch under its own row lock.
+        db.rollback()
+
+
 def get_user_by_username(
     db: Session,
     username: str,
@@ -91,19 +132,18 @@ def create_user(
     normalized_email = str(user_data.email).strip().lower()
     normalized_username = user_data.username.strip().lower()
 
-    existing_email_user = get_user_by_email(
-        db,
-        normalized_email,
+    # Enrollment needs only existence checks, never the credential projection.
+    existing_email = db.scalar(
+        select(User.id).where(User.email == normalized_email)
     )
-
-    if existing_email_user is not None:
+    if existing_email is not None:
         # A pending email registration has NOT proven mailbox control.
         # Allowing an unauthenticated second registration to replace its
         # password would enable verification-code races and account
         # pre-hijacking. Recovery requires a separate mailbox-verified flow.
         raise DuplicateUserError("email")
 
-    if get_user_by_username(db, normalized_username):
+    if db.scalar(select(User.id).where(User.username == normalized_username)) is not None:
         raise DuplicateUserError("username")
 
     user = User(
@@ -123,7 +163,10 @@ def create_user(
 
     try:
         db.commit()
-        db.refresh(user)
+        db.refresh(user, attribute_names=[
+            "id", "email", "username", "email_verified_at", "auth_epoch",
+            "is_active", "created_at", "updated_at",
+        ])
     except IntegrityError as exc:
         db.rollback()
 
