@@ -79,6 +79,7 @@ def test_tenant_rls_denies_missing_context_and_cross_user_reads_or_writes() -> N
             """)
             connection.exec_driver_sql("CREATE SCHEMA aqlyra_identity")
             connection.exec_driver_sql("GRANT USAGE ON SCHEMA auth, aqlyra_identity TO aqlyra_tenant_runtime")
+            connection.exec_driver_sql("GRANT EXECUTE ON FUNCTION auth.user_id(), auth.jwt_session_init(text) TO aqlyra_tenant_runtime")
             connection.exec_driver_sql("""
                 CREATE FUNCTION aqlyra_identity.current_tenant() RETURNS text
                 LANGUAGE sql STABLE SECURITY INVOKER
