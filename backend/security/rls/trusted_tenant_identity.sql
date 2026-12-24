@@ -1,6 +1,41 @@
 -- DISPOSABLE ACCEPTANCE ONLY. Not an Alembic migration or production rollout.
 -- Requires the existing staged tenant policies/role in the same test database.
--- Do not execute against live Neon. No passwords or key material in this file.
+-- Do not execute against live Neon without an independently reviewed migration.
+-- No passwords or private key material are stored by this SQL.
+CREATE ROLE aqlyra_tenant_runtime NOLOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOINHERIT NOBYPASSRLS;
+
+CREATE SCHEMA aqlyra_identity;
+REVOKE ALL ON SCHEMA aqlyra_identity FROM PUBLIC;
+GRANT USAGE ON SCHEMA aqlyra_identity TO aqlyra_tenant_runtime;
+GRANT USAGE ON SCHEMA auth TO aqlyra_tenant_runtime;
+GRANT EXECUTE ON FUNCTION auth.jwt_session_init(text), auth.user_id()
+    TO aqlyra_tenant_runtime;
+
+CREATE FUNCTION aqlyra_identity.current_tenant()
+RETURNS text
+LANGUAGE sql STABLE SECURITY INVOKER
+SET search_path = pg_catalog, auth, pg_temp
+AS $tenant$
+    SELECT auth.user_id()
+$tenant$;
+REVOKE ALL ON FUNCTION aqlyra_identity.current_tenant() FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION aqlyra_identity.current_tenant() TO aqlyra_tenant_runtime;
+
+CREATE FUNCTION aqlyra_identity.install_jwt(token text)
+RETURNS text
+LANGUAGE plpgsql VOLATILE SECURITY INVOKER
+SET search_path = pg_catalog, auth, pg_temp
+AS $install$
+BEGIN
+    IF session_user <> 'aqlyra_api_login' OR current_user <> 'aqlyra_tenant_runtime'
+    THEN RETURN NULL; END IF;
+    PERFORM auth.jwt_session_init(token);
+    RETURN auth.user_id();
+END;
+$install$;
+REVOKE ALL ON FUNCTION aqlyra_identity.install_jwt(text) FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION aqlyra_identity.install_jwt(text) TO aqlyra_tenant_runtime;
+
 CREATE ROLE aqlyra_api_login LOGIN NOINHERIT NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS;
 CREATE ROLE aqlyra_auth_runtime NOLOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS;
 CREATE ROLE aqlyra_admin_runtime NOLOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS;
