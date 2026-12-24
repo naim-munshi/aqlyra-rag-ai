@@ -399,9 +399,14 @@ def authenticate_user(
 ) -> User | None:
     normalized_email = email.strip().lower()
 
-    user = get_user_by_email(
-        db,
-        normalized_email,
+    # The auth runtime may read the password hash for credential proof,
+    # but it has no permission to read the Google provider subject.
+    user = db.scalar(
+        select(User).options(load_only(
+            User.id, User.email, User.username, User.hashed_password,
+            User.email_verified_at, User.auth_epoch, User.is_active,
+            User.created_at, User.updated_at, raiseload=True,
+        )).where(User.email == normalized_email)
     )
 
     if user is None:
