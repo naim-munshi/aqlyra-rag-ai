@@ -363,7 +363,7 @@ def _install_scoped_tenant_role(
         # Recheck the login and role membership for every top-level transaction.
         # The guard performs the transaction-local role switch only on success.
         guard = connection.execute(V1_GUARD_SQL).one()
-        if guard[0] is not True or guard[4] != _TENANT_ROLE:
+        if guard[0] is not True or guard[1] != _TENANT_ROLE:
             raise RuntimeError("Neon JWT tenant RLS requires the isolated API login")
 
         token = create_tenant_db_jwt(user_id)
