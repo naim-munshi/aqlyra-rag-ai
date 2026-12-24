@@ -310,7 +310,7 @@ WITH scoped(name) AS (VALUES
             WHERE n.nspname='aqlyra_quota' AND p.proname='record_usage'
               AND pg_catalog.oidvectortypes(p.proargtypes)='uuid, uuid, date, integer, integer, numeric'
               AND p.prorettype='pg_catalog.bool'::pg_catalog.regtype AND p.prosecdef AND p.provolatile='v'
-              AND p.proconfig=ARRAY['search_path=pg_catalog, auth, pg_temp']
+              AND p.proconfig=ARRAY['search_path=pg_catalog, pg_temp']
               AND o.rolname='aqlyra_quota_owner' AND NOT o.rolcanlogin AND NOT o.rolsuper
               AND NOT o.rolbypassrls AND NOT o.rolcreaterole AND NOT o.rolcreatedb AND NOT o.rolreplication
               AND NOT EXISTS (SELECT 1 FROM pg_catalog.pg_auth_members m WHERE m.roleid=o.oid)
@@ -327,7 +327,7 @@ WITH scoped(name) AS (VALUES
             JOIN pg_catalog.pg_roles o ON o.oid=p.proowner
             WHERE n.nspname='aqlyra_worker_queue' AND p.proname IN ('claim_next','reclaim_stale')
               AND p.pronargs=0 AND p.prosecdef AND p.provolatile='v'
-              AND p.proconfig=ARRAY['search_path=pg_catalog, auth, pg_temp']
+              AND p.proconfig=ARRAY['search_path=pg_catalog, pg_temp']
               AND o.rolname='aqlyra_queue_owner' AND NOT o.rolcanlogin AND NOT o.rolsuper
               AND NOT o.rolbypassrls AND NOT o.rolcreaterole AND NOT o.rolcreatedb AND NOT o.rolreplication
               AND NOT EXISTS (SELECT 1 FROM pg_catalog.pg_auth_members m WHERE m.roleid=o.oid)
@@ -344,7 +344,7 @@ WITH scoped(name) AS (VALUES
             JOIN pg_catalog.pg_roles o ON o.oid=p.proowner
             WHERE n.nspname='aqlyra_admin_metrics' AND p.proname IN ('overview','rag_coverage')
               AND p.pronargs=0 AND p.prorettype='pg_catalog.jsonb'::pg_catalog.regtype AND p.prosecdef AND p.provolatile='s'
-              AND p.proconfig=ARRAY['search_path=pg_catalog, auth, pg_temp']
+              AND p.proconfig=ARRAY['search_path=pg_catalog, pg_temp']
               AND o.rolname='aqlyra_metrics_owner' AND NOT o.rolcanlogin AND NOT o.rolsuper
               AND NOT o.rolbypassrls AND NOT o.rolcreaterole AND NOT o.rolcreatedb AND NOT o.rolreplication
               AND NOT EXISTS (SELECT 1 FROM pg_catalog.pg_auth_members m WHERE m.roleid=o.oid)
@@ -393,7 +393,7 @@ WITH scoped(name) AS (VALUES
             AND r.rolname='aqlyra_identity_owner' AND NOT r.rolcanlogin
             AND NOT r.rolsuper AND NOT r.rolbypassrls AND NOT r.rolcreaterole
             AND NOT r.rolcreatedb AND NOT r.rolreplication
-            AND p.proconfig=ARRAY['search_path=pg_catalog, aqlyra_identity, pg_temp']
+            AND p.proconfig=ARRAY['search_path=pg_catalog, auth, pg_temp']
             AND NOT EXISTS (SELECT 1 FROM reachable x WHERE x.oid=p.proowner)
             AND NOT EXISTS (SELECT 1 FROM pg_catalog.aclexplode(COALESCE(p.proacl,pg_catalog.acldefault('f',p.proowner))) a
                 WHERE a.grantee=0 AND a.privilege_type='EXECUTE')
