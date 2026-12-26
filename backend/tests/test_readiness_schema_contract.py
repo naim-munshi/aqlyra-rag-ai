@@ -53,8 +53,11 @@ class _Database:
         # tables, so it must be recognized before the ordinary Harness check.
         if "pg_policies" in sql:
             assert "relforcerowsecurity" in sql
-            assert "aqlyra_identity.current_tenant()" in sql
-            assert "aqlyra_identity.install_jwt(text)" in sql
+            # The restricted login cannot resolve regprocedure in the identity schema.
+            assert "n.nspname='aqlyra_identity' AND p.proname='current_tenant' AND p.pronargs=0" in sql
+            assert "n.nspname='aqlyra_identity' AND p.proname='install_jwt' AND p.pronargs=1 AND p.proargtypes[0]='text'::regtype" in sql
+            assert sql.count("p.prokind='f' AND NOT p.prosecdef AND NOT p.proretset AND p.prorettype='text'::regtype") == 2
+            assert "n.nspname='auth' AND p.proname='user_id' AND p.pronargs=0" in sql
             return _Scalar(self.tenant_rls_ready)
         if all(name in sql for name in (
             "agent_runs", "agent_steps", "agent_daily_usage",

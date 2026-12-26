@@ -1,4 +1,5 @@
 """Catalog audit acceptance on transactionally isolated PostgreSQL fixtures only."""
+import json
 from pathlib import Path
 
 from sqlalchemy import text
@@ -49,8 +50,7 @@ def test_neon_jwt_catalog_shape_and_definition_drift_are_detected():
                 AS $$ BEGIN PERFORM pg_catalog.set_config('aqlyra.test_tenant_user_id', token, true); END; $$
             """)
 
-            # The API login receives read-only access to the migration revision
-            # table for readiness; create it in the disposable schema before grants.
+            # Include migration metadata in the inventory without granting direct reads.
             connection.exec_driver_sql(
                 "CREATE TABLE public.alembic_version (version_num varchar(32) NOT NULL)"
             )
@@ -69,12 +69,15 @@ def test_neon_jwt_catalog_shape_and_definition_drift_are_detected():
             assert row["expected_private_tables"] == 20
             assert row["rls_private_tables"] == 20
             assert row["forced_private_tables"] == 20
-            assert row["catalog_prerequisites_met"] is True, dict(row)
+            counts = {k: v for k, v in row.items() if type(v) in (bool, int)}
+            assert row["accessible_sensitive_tables"] == 0
+            assert row["direct_login_public_data_grants"] == 0
+            assert row["catalog_prerequisites_met"] is True, json.dumps(counts, sort_keys=True)
             assert row["neon_jwt_function_surface_present"] is True
             assert row["jwt_installer_candidates"] == 1
             assert row["signed_policy_candidates"] == 20
             assert row["restricted_service_secret_read_roles"] == 0
-            assert row["trusted_catalog_shape_met"] is True, dict(row)
+            assert row["trusted_catalog_shape_met"] is True, json.dumps(counts, sort_keys=True)
             assert row["reviewed_definition_match_proven"] is False
             assert row["production_approved"] is False
             fingerprints = {
@@ -84,6 +87,13 @@ def test_neon_jwt_catalog_shape_and_definition_drift_are_detected():
             assert len(fingerprints) == 20
 
             connection.exec_driver_sql("RESET SESSION AUTHORIZATION")
+            connection.exec_driver_sql("GRANT SELECT (version_num) ON public.alembic_version TO aqlyra_api_login")
+            connection.exec_driver_sql("SET LOCAL SESSION AUTHORIZATION aqlyra_api_login")
+            leaked = connection.execute(text(AUDIT.read_text())).mappings().one()
+            assert leaked["catalog_prerequisites_met"] is False
+            assert leaked["trusted_catalog_shape_met"] is False
+            connection.exec_driver_sql("RESET SESSION AUTHORIZATION")
+            connection.exec_driver_sql("REVOKE SELECT (version_num) ON public.alembic_version FROM aqlyra_api_login")
             # A permissive replacement retains policy counts but loses the
             # trusted function dependency and changes the exact fingerprint.
             connection.exec_driver_sql(

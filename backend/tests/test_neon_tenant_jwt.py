@@ -3,6 +3,7 @@ from __future__ import annotations
 import base64
 import json
 import os
+import time
 
 import jwt
 import pytest
@@ -48,18 +49,32 @@ def test_startup_options_contain_only_the_compact_public_jwk():
 
 
 def test_tenant_jwt_is_signed_ed25519_and_has_integer_monotonic_jti():
-    first = create_tenant_db_jwt(_TENANT_ONE, now=1_800_000_000, ttl_seconds=120, key_hex=_TEST_SEED)
-    second = create_tenant_db_jwt(_TENANT_TWO, now=1_800_000_000, ttl_seconds=120, key_hex=_TEST_SEED)
+    now = int(time.time())
+    first = create_tenant_db_jwt(_TENANT_ONE, now=now, ttl_seconds=120, key_hex=_TEST_SEED)
+    second = create_tenant_db_jwt(_TENANT_TWO, now=now, ttl_seconds=120, key_hex=_TEST_SEED)
     jwk = public_jwk(_TEST_SEED)
     raw_public = base64.urlsafe_b64decode(jwk["x"] + "=" * (-len(jwk["x"]) % 4))
     public_key = Ed25519PublicKey.from_public_bytes(raw_public)
 
-    one = jwt.decode(first, public_key, algorithms=["EdDSA"])
-    two = jwt.decode(second, public_key, algorithms=["EdDSA"])
+    # PyJWT expects a string jti. Neon requires a positive signed int8.
+    # Validate the provider-specific type here with signature and time checks on.
+    def decode(token):
+        claims = jwt.decode(token, public_key, algorithms=["EdDSA"], options={
+            "require": ["iat", "exp", "sub", "jti"], "verify_jti": False,
+        })
+        assert type(claims["jti"]) is int and 0 < claims["jti"] < 2**63
+        return claims
+
+    one = decode(first)
+    two = decode(second)
+    with pytest.raises(jwt.ImmatureSignatureError):
+        decode(create_tenant_db_jwt(_TENANT_ONE, now=now+3600, ttl_seconds=120, key_hex=_TEST_SEED))
+    with pytest.raises(jwt.ExpiredSignatureError):
+        decode(create_tenant_db_jwt(_TENANT_ONE, now=now-3600, ttl_seconds=120, key_hex=_TEST_SEED))
     assert one["sub"] == _TENANT_ONE
     assert two["sub"] == _TENANT_TWO
-    assert one["iat"] == two["iat"] == 1_800_000_000
-    assert one["exp"] == two["exp"] == 1_800_000_120
+    assert one["iat"] == two["iat"] == now
+    assert one["exp"] == two["exp"] == now + 120
     assert type(one["jti"]) is int and type(two["jti"]) is int
     assert two["jti"] > one["jti"]
 

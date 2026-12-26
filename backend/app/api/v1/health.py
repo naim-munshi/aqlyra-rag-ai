@@ -205,9 +205,11 @@ def readiness():
                 "WHERE n.nspname = 'public' AND c.relrowsecurity AND c.relforcerowsecurity AND c.relname IN ('users', 'documents', 'conversations', 'projects', 'memories', 'cloud_upload_intents', 'study_cases', 'document_units', 'document_chunks', 'embedding_records', 'memory_embeddings', 'messages', 'conversation_documents', 'message_attachments', 'study_case_documents', 'study_research_reports', 'study_universities', 'agent_runs', 'agent_steps', 'agent_daily_usage')) = 20 "
                 "AND session_user = 'aqlyra_api_login' AND current_user = session_user "
                 "AND EXISTS (SELECT 1 FROM pg_proc p JOIN pg_namespace n ON n.oid=p.pronamespace "
-                "WHERE n.nspname='aqlyra_identity' AND p.proname='current_tenant' AND p.pronargs=0) "
+                "WHERE n.nspname='aqlyra_identity' AND p.proname='current_tenant' AND p.pronargs=0 "
+                "AND p.prokind='f' AND NOT p.prosecdef AND NOT p.proretset AND p.prorettype='text'::regtype) "
                 "AND EXISTS (SELECT 1 FROM pg_proc p JOIN pg_namespace n ON n.oid=p.pronamespace "
-                "WHERE n.nspname='aqlyra_identity' AND p.proname='install_jwt' AND p.pronargs=1 AND p.proargtypes[0]='text'::regtype) "
+                "WHERE n.nspname='aqlyra_identity' AND p.proname='install_jwt' AND p.pronargs=1 AND p.proargtypes[0]='text'::regtype "
+                "AND p.prokind='f' AND NOT p.prosecdef AND NOT p.proretset AND p.prorettype='text'::regtype) "
                 "AND EXISTS (SELECT 1 FROM pg_proc p JOIN pg_namespace n ON n.oid=p.pronamespace "
                 "WHERE n.nspname='auth' AND p.proname='user_id' AND p.pronargs=0)"
             )).scalar_one()
