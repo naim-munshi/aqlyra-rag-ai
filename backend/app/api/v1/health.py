@@ -81,7 +81,10 @@ def readiness():
         # SELECT 1 succeeds on an empty Neon database. In production,
         # block RAG and accounts until the exact reviewed schema and
         # pgvector core dependencies have actually been migrated.
-        if settings.is_production:
+        # Exercise the same schema contract during a restricted staging rehearsal.
+        # information_schema.columns hides columns that this login cannot read.
+        # Inspect schema metadata without granting access to private table data.
+        if settings.is_production or settings.TENANT_RLS_ENABLED:
             check_stage = "schema_revision"
             version = connection.execute(
                 text("SELECT version_num FROM public.alembic_version")
@@ -113,14 +116,14 @@ def readiness():
                 study_fit_columns_ready = connection.execute(
                     text(
                         "SELECT "
-                        "EXISTS (SELECT 1 FROM information_schema.columns "
-                        "WHERE table_schema = 'public' "
-                        "AND table_name = 'study_cases' "
-                        "AND column_name = 'applicant_facts') "
-                        "AND EXISTS (SELECT 1 FROM information_schema.columns "
-                        "WHERE table_schema = 'public' "
-                        "AND table_name = 'study_universities' "
-                        "AND column_name = 'requirements')"
+                        "EXISTS (SELECT 1 FROM pg_catalog.pg_attribute "
+                        "WHERE attrelid = pg_catalog.to_regclass('public.study_cases') "
+                        "AND attnum > 0 AND NOT attisdropped "
+                        "AND attname = 'applicant_facts') "
+                        "AND EXISTS (SELECT 1 FROM pg_catalog.pg_attribute "
+                        "WHERE attrelid = pg_catalog.to_regclass('public.study_universities') "
+                        "AND attnum > 0 AND NOT attisdropped "
+                        "AND attname = 'requirements')"
                     )
                 ).scalar_one()
                 if not study_fit_columns_ready:
@@ -145,10 +148,10 @@ def readiness():
                     "to_regclass('public.refresh_sessions') IS NOT NULL "
                     "AND ("
                     "  SELECT count(*) = 8 "
-                    "  FROM information_schema.columns "
-                    "  WHERE table_schema = 'public' "
-                    "  AND table_name = 'refresh_sessions' "
-                    "  AND column_name IN ("
+                    "  FROM pg_catalog.pg_attribute "
+                    "  WHERE attrelid = pg_catalog.to_regclass('public.refresh_sessions') "
+                    "  AND attnum > 0 AND NOT attisdropped "
+                    "  AND attname IN ("
                     "    'session_id', 'generation', 'user_id', 'jti_hash', "
                     "    'issued_at', 'expires_at', 'consumed_at', 'revoked_at'"
                     "  )"

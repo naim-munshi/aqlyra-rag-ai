@@ -5,6 +5,7 @@ exercises the SECURITY INVOKER helper and service-role catalog SQL, not JWT
 signature verification. Native provider proof is opt-in in test_neon_tenant_jwt.py.
 """
 from pathlib import Path
+from types import SimpleNamespace
 from uuid import uuid4
 
 from sqlalchemy import text
@@ -14,7 +15,7 @@ from conftest import test_engine
 RLS = Path(__file__).resolve().parents[1] / "security" / "rls"
 
 
-def test_tenant_runtime_uses_neon_identity_and_least_privilege_service_roles():
+def test_tenant_runtime_uses_neon_identity_and_least_privilege_service_roles(monkeypatch):
     assert test_engine.url.database.endswith("_test")
     one, two = str(uuid4()), str(uuid4())
     policy_sql = (RLS / "tenant_runtime_policies.sql").read_text(encoding="utf-8")
@@ -64,6 +65,7 @@ def test_tenant_runtime_uses_neon_identity_and_least_privilege_service_roles():
             connection.exec_driver_sql(
                 "CREATE TABLE public.alembic_version (version_num varchar(32) NOT NULL)"
             )
+            connection.exec_driver_sql("INSERT INTO public.alembic_version VALUES ('c6d4a91e2f70')")
             # The complete bootstrap SQL contains dollar-quoted functions and
             # intentionally executes as one script inside the disposable transaction.
             connection.exec_driver_sql(service_sql)
@@ -135,7 +137,19 @@ def test_tenant_runtime_uses_neon_identity_and_least_privilege_service_roles():
             )).scalar_one() is False
             assert connection.execute(text(
                 "SELECT version_num FROM public.alembic_version"
-            )).all() == []
+            )).scalar_one() == "c6d4a91e2f70"
+
+            # Run the real readiness SQL under the unswitched restricted login.
+            # Keep the outer fixture transaction open when readiness closes its handle.
+            from app.api.v1 import health
+            with monkeypatch.context() as patch:
+                handle = SimpleNamespace(execute=connection.execute, close=lambda: None)
+                patch.setattr(health, "engine", SimpleNamespace(connect=lambda: handle))
+                patch.setattr(health.settings, "TENANT_RLS_ENABLED", True)
+                patch.setattr(health.settings, "TENANT_RLS_NEON_JWT_ENABLED", True)
+                patch.setattr(health.settings, "RATE_LIMIT_ENABLED", False)
+                patch.setattr(health, "local_writes_permitted", lambda: False)
+                assert health.readiness()["checks"]["database"] == "ready"
             assert connection.execute(text(
                 "SELECT NOT pg_catalog.has_table_privilege(session_user,'public.users','SELECT')"
             )).scalar_one() is True
