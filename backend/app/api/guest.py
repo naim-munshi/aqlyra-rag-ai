@@ -135,7 +135,7 @@ def _generate(question: _Question) -> str:
     if public_fact is not None:
         return public_fact
     try:
-        profile = guest_converse_profile(question.message, settings)
+        profile = guest_converse_profile(question.message, settings, history=question.history)
         provider = create_llm_provider(
             provider_name="groq",
             model_name=profile.model,

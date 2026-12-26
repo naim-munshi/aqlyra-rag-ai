@@ -75,7 +75,7 @@ jobs:
       - name: Install PostgreSQL client
         run: |
           sudo apt-get update
-          sudo apt-get install --yes postgresql-client
+          sudo apt-get install --yes postgresql-client libjpeg-dev zlib1g-dev libfreetype6-dev
 
       - name: Install backend dependencies
         working-directory: backend
