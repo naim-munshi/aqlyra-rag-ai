@@ -2,6 +2,7 @@
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from datetime import datetime, timedelta, timezone
 import json
+import math
 import os
 import re
 import subprocess
@@ -13,6 +14,8 @@ MAX_RUNS = 300
 LOG_LIMIT = 2_000_000
 READY_OUTCOMES = {"first_attempt_ready", "recovered"}
 MIN_INITIAL_READY_RATE = 0.95
+MIN_SLOT_COVERAGE = 0.95
+SLOT_SECONDS = 360  # Cron at :03, :09, ... centers each UTC six-minute slot.
 LABELS = {"Frontend initial user path", "API dependency readiness",
           "Frontend post-origin recovery", "API dependency readiness after warmup"}
 
@@ -52,9 +55,25 @@ def report_evidence(rows, now, hours=24):
     initial_points = sorted({r["started_at"] for r in initial})
     initial_gaps = [(b-a).total_seconds() for a,b in
                     zip([start,*initial_points],[*initial_points,now])]
-    initial_coverage_warning = not initial_points or any(
+    # Only score complete UTC slots. A retry, duplicate or late burst cannot
+    # replace a missing first attempt in another slot. Keep both edge gaps.
+    first_slot = math.ceil(start.timestamp() / SLOT_SECONDS)
+    end_slot = math.floor(now.timestamp() / SLOT_SECONDS)
+    expected = max(0, end_slot - first_slot)
+
+    def occupied(attempts, label):
+        slots = {int(r["started_at"].timestamp() // SLOT_SECONDS) for r in attempts
+                 if r["label"] == label and r["attempt"] == 1}
+        return sum(first_slot <= slot < end_slot for slot in slots)
+
+    initial_slots = occupied(initial, "Frontend initial user path")
+    origin_slots = occupied(origin, "API dependency readiness")
+    required = max(1, math.ceil(expected * MIN_SLOT_COVERAGE))
+    initial_coverage_warning = initial_slots < required or any(
         gap > TARGET_GAP_SECONDS for gap in initial_gaps)
-    return {"observed_origin_attempts":len(origin), "origin_ready_attempts":origin_ready, "max_observed_attempt_gap_seconds":round(max(gaps)),
+    return {"expected_complete_slots":expected, "required_slots":required,
+            "initial_slots_observed":initial_slots, "origin_slots_observed":origin_slots,
+            "observed_origin_attempts":len(origin), "origin_ready_attempts":origin_ready, "max_observed_attempt_gap_seconds":round(max(gaps)),
             "gaps_over_12_minutes":sum(g > TARGET_GAP_SECONDS for g in gaps),
             "gaps_over_15_minutes":sum(g > IDLE_SECONDS for g in gaps),
             "initial_user_path_observed":len(initial), "initial_user_path_ready":ready,
@@ -63,7 +82,7 @@ def report_evidence(rows, now, hours=24):
             "max_initial_user_path_gap_seconds":round(max(initial_gaps)),
             "initial_user_path_gaps_over_12_minutes":sum(g > TARGET_GAP_SECONDS for g in initial_gaps),
             "initial_user_path_coverage_warning":initial_coverage_warning,
-            "coverage_warning":not points or any(g > TARGET_GAP_SECONDS for g in gaps) or initial_coverage_warning}
+            "coverage_warning":origin_slots < required or any(g > TARGET_GAP_SECONDS for g in gaps) or initial_coverage_warning}
 
 def run_readiness(rows, conclusion):
     """A successful job must contain both user-path and origin readiness evidence."""
@@ -82,7 +101,7 @@ def run_readiness(rows, conclusion):
 
 def audit_exit(report):
     return int(bool(report["coverage_warning"] or report["readiness_warning"] or
-                    report["missing_run_evidence"] or report["failed_probe_runs"] or
+                    report.get("budget_denied_runs", 0) or report["missing_run_evidence"] or report["failed_probe_runs"] or
                     report["incomplete_probe_runs"] or report["truncated"]))
 
 def api(path):
@@ -100,7 +119,10 @@ def read_run(repo, run):
         matches = [j for j in jobs if j.get("name") == "Public frontend and backend readiness" and j.get("status") == "completed" and j.get("conclusion") != "skipped"]
         if len(matches) != 1:
             return None
-        rows = parse_log(api(f"repos/{repo}/actions/jobs/{int(matches[0]['id'])}/logs"))
+        log = api(f"repos/{repo}/actions/jobs/{int(matches[0]['id'])}/logs")
+        rows = parse_log(log)
+        if not rows and "Watchcat approved bounded budget: DENIED" in log:
+            return [], "budget_denied"
         return (rows, run_readiness(rows, matches[0].get("conclusion"))) if rows else None
     except (KeyError, ValueError, TypeError, OSError, subprocess.SubprocessError):
         return None
@@ -125,6 +147,7 @@ def main():
     items = list(selected.values())
     truncated = len(items) > MAX_RUNS
     rows = []
+    budget_denied = 0
     missing = 0
     failed = 0
     incomplete = 0
@@ -140,11 +163,12 @@ def main():
             else:
                 attempts, status = value
                 rows.extend(attempts)
+                budget_denied += status == "budget_denied"
                 failed += status == "failed"
                 incomplete += status == "incomplete"
                 ready_runs += status == "ready"
     report = report_evidence(rows, now)
-    report.update({"selected_runs":len(items),"missing_run_evidence":missing,
+    report.update({"budget_denied_runs":budget_denied, "selected_runs":len(items),"missing_run_evidence":missing,
                    "failed_probe_runs":failed,"incomplete_probe_runs":incomplete,
                    "ready_probe_runs":ready_runs,"truncated":truncated,"scheduler":summarize(runs,now,24)})
     line = json.dumps(report,sort_keys=True)
