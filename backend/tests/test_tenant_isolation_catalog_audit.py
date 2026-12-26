@@ -50,9 +50,9 @@ def test_neon_jwt_catalog_shape_and_definition_drift_are_detected():
                 AS $$ BEGIN PERFORM pg_catalog.set_config('aqlyra.test_tenant_user_id', token, true); END; $$
             """)
 
-            # Include migration metadata in the inventory without granting direct reads.
+            # Include migration metadata in the inventory with a narrow revision grant.
             connection.exec_driver_sql(
-                "CREATE TABLE public.alembic_version (version_num varchar(32) NOT NULL)"
+                "CREATE TABLE public.alembic_version (version_num varchar(32) NOT NULL, extra text)"
             )
             # Bootstrap has PL/pgSQL dollar-quoted bodies; execute as a script.
             connection.exec_driver_sql(bootstrap)
@@ -87,13 +87,26 @@ def test_neon_jwt_catalog_shape_and_definition_drift_are_detected():
             assert len(fingerprints) == 20
 
             connection.exec_driver_sql("RESET SESSION AUTHORIZATION")
-            connection.exec_driver_sql("GRANT SELECT (version_num) ON public.alembic_version TO aqlyra_api_login")
-            connection.exec_driver_sql("SET LOCAL SESSION AUTHORIZATION aqlyra_api_login")
-            leaked = connection.execute(text(AUDIT.read_text())).mappings().one()
-            assert leaked["catalog_prerequisites_met"] is False
-            assert leaked["trusted_catalog_shape_met"] is False
-            connection.exec_driver_sql("RESET SESSION AUTHORIZATION")
-            connection.exec_driver_sql("REVOKE SELECT (version_num) ON public.alembic_version FROM aqlyra_api_login")
+            assert row["revision_read_granted"] is True
+            for change in (
+                "GRANT SELECT ON public.alembic_version TO aqlyra_api_login",
+                "GRANT SELECT (extra) ON public.alembic_version TO aqlyra_api_login",
+                "GRANT UPDATE (version_num) ON public.alembic_version TO aqlyra_api_login",
+                "GRANT SELECT (version_num) ON public.alembic_version TO aqlyra_api_login WITH GRANT OPTION",
+                "GRANT SELECT (version_num) ON public.alembic_version TO aqlyra_tenant_runtime",
+                "GRANT SELECT (version_num) ON public.alembic_version TO PUBLIC",
+                "REVOKE SELECT (version_num) ON public.alembic_version FROM aqlyra_api_login",
+            ):
+                savepoint = connection.begin_nested()
+                try:
+                    connection.exec_driver_sql(change)
+                    connection.exec_driver_sql("SET LOCAL SESSION AUTHORIZATION aqlyra_api_login")
+                    leaked = connection.execute(text(AUDIT.read_text())).mappings().one()
+                    assert leaked["catalog_prerequisites_met"] is False, change
+                    assert leaked["trusted_catalog_shape_met"] is False, change
+                    connection.exec_driver_sql("RESET SESSION AUTHORIZATION")
+                finally:
+                    savepoint.rollback()
             # A permissive replacement retains policy counts but loses the
             # trusted function dependency and changes the exact fingerprint.
             connection.exec_driver_sql(

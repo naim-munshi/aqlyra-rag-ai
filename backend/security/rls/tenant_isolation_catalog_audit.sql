@@ -45,6 +45,31 @@ WITH scoped(name) AS (VALUES
 ), reachable AS (
     SELECT r.* FROM pg_catalog.pg_roles r
     WHERE pg_catalog.pg_has_role(session_user, r.oid, 'MEMBER')
+), revision_reader AS (
+    -- The only permitted metadata read is a direct, non-delegable column
+    -- grant. Table-level grants are tested separately, even on a one-column table.
+    SELECT t.oid, a.attnum, acl.grantee
+    FROM tables t
+    JOIN pg_catalog.pg_attribute a ON a.attrelid=t.oid
+    CROSS JOIN LATERAL pg_catalog.aclexplode(a.attacl) acl
+    JOIN pg_catalog.pg_roles r ON r.oid=acl.grantee
+    WHERE t.name='alembic_version' AND a.attname='version_num'
+      AND a.attnum>0 AND NOT a.attisdropped AND r.rolname='aqlyra_api_login'
+      AND acl.privilege_type='SELECT' AND NOT acl.is_grantable
+), unexpected_access AS (
+    SELECT t.oid, r.rolname
+    FROM tables t CROSS JOIN reachable r
+    WHERE pg_catalog.has_table_privilege(r.oid,t.oid,'SELECT,INSERT,UPDATE,DELETE,TRUNCATE,REFERENCES,TRIGGER')
+       OR pg_catalog.has_any_column_privilege(r.oid,t.oid,'INSERT,UPDATE,REFERENCES')
+       OR EXISTS (
+           SELECT 1 FROM pg_catalog.pg_attribute a
+           WHERE a.attrelid=t.oid AND a.attnum>0 AND NOT a.attisdropped
+             AND pg_catalog.has_column_privilege(r.oid,t.oid,a.attnum,'SELECT')
+             AND NOT EXISTS (
+                 SELECT 1 FROM revision_reader rr
+                 WHERE rr.oid=t.oid AND rr.attnum=a.attnum AND rr.grantee=r.oid
+             )
+       )
 ), verifier AS (
     -- Resolve the exact zero-argument function from catalogs. Name-to-regprocedure
     -- resolution requires schema USAGE, which the unswitched login must not have.
@@ -124,10 +149,9 @@ WITH scoped(name) AS (VALUES
         (SELECT pg_catalog.count(*) FROM reachable WHERE rolsuper OR rolbypassrls
             OR rolcreaterole OR rolcreatedb OR rolreplication) AS privileged_reachable_roles,
         (SELECT pg_catalog.count(*) FROM tables t JOIN reachable r ON r.oid=t.relowner) AS reachable_owned_tables,
+        (SELECT pg_catalog.count(*)=1 FROM revision_reader) AS revision_read_granted,
         (SELECT pg_catalog.count(*) FROM tables t JOIN sensitive USING(name)
-            WHERE EXISTS (SELECT 1 FROM reachable r WHERE
-                pg_catalog.has_table_privilege(r.oid,t.oid,'SELECT,INSERT,UPDATE,DELETE,TRUNCATE,REFERENCES,TRIGGER')
-                OR pg_catalog.has_any_column_privilege(r.oid,t.oid,'SELECT,INSERT,UPDATE,REFERENCES'))) AS accessible_sensitive_tables,
+            WHERE EXISTS (SELECT 1 FROM unexpected_access u WHERE u.oid=t.oid)) AS accessible_sensitive_tables,
         (SELECT pg_catalog.count(*) FROM tables t JOIN scoped USING(name)
             WHERE EXISTS (SELECT 1 FROM reachable r WHERE
                 pg_catalog.has_table_privilege(r.oid,t.oid,'TRUNCATE,TRIGGER'))) AS unsafe_private_table_grants,
@@ -168,9 +192,7 @@ WITH scoped(name) AS (VALUES
             ('aqlyra_api_login','aqlyra_tenant_runtime')) AS unexpected_reachable_roles,
         COALESCE((SELECT NOT rolcanlogin AND pg_catalog.pg_has_role(session_user,oid,'SET')
             FROM pg_catalog.pg_roles WHERE rolname='aqlyra_tenant_runtime'),false) AS explicit_tenant_role_available,
-        (SELECT pg_catalog.count(*) FROM tables t WHERE
-            pg_catalog.has_table_privilege(session_user,t.oid,'SELECT,INSERT,UPDATE,DELETE,TRUNCATE,REFERENCES,TRIGGER')
-            OR pg_catalog.has_any_column_privilege(session_user,t.oid,'SELECT,INSERT,UPDATE,REFERENCES'))
+        (SELECT pg_catalog.count(*) FROM unexpected_access WHERE rolname=session_user)
             AS direct_login_public_data_grants,
         (SELECT pg_catalog.count(*) FROM tables t JOIN pg_catalog.pg_attribute a ON a.attrelid=t.oid
             WHERE t.name='users' AND a.attnum>0 AND NOT a.attisdropped
@@ -450,7 +472,7 @@ SELECT result.*,
      AND expected_private_tables=readable_private_tables
      AND unclassified_tables=0 AND sensitive_tables_present=4
      AND privileged_reachable_roles=0 AND reachable_owned_tables=0
-     AND accessible_sensitive_tables=0 AND unsafe_private_table_grants=0
+     AND revision_read_granted AND accessible_sensitive_tables=0 AND unsafe_private_table_grants=0
     ) AS catalog_prerequisites_met,
     (server_major >= 16 AND unswitched_login AND login_capable
      AND expected_api_login_name AND login_noinherit AND explicit_tenant_role_available
@@ -482,7 +504,7 @@ SELECT result.*,
      AND expected_private_tables=readable_private_tables
      AND unclassified_tables=0 AND sensitive_tables_present=4
      AND privileged_reachable_roles=0 AND reachable_owned_tables=0
-     AND accessible_sensitive_tables=0 AND unsafe_private_table_grants=0
+     AND revision_read_granted AND accessible_sensitive_tables=0 AND unsafe_private_table_grants=0
      AND readable_user_secret_columns=0 AND writable_user_security_columns=0
      AND restricted_service_secret_read_roles=0
      AND auth_google_subject_read_roles=0

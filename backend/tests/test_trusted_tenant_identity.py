@@ -132,7 +132,10 @@ def test_tenant_runtime_uses_neon_identity_and_least_privilege_service_roles():
             )).scalar_one() is True
             assert connection.execute(text(
                 "SELECT pg_catalog.has_table_privilege(session_user,'public.alembic_version','SELECT')"
-            )).scalar_one() is True
+            )).scalar_one() is False
+            assert connection.execute(text(
+                "SELECT version_num FROM public.alembic_version"
+            )).all() == []
             assert connection.execute(text(
                 "SELECT NOT pg_catalog.has_table_privilege(session_user,'public.users','SELECT')"
             )).scalar_one() is True

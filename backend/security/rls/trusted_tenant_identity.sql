@@ -16,7 +16,7 @@ GRANT EXECUTE ON FUNCTION auth.init() TO aqlyra_api_login;
 GRANT EXECUTE ON FUNCTION auth.jwt_session_init(text), auth.user_id()
     TO aqlyra_tenant_runtime;
 GRANT USAGE ON SCHEMA public TO aqlyra_api_login;
--- No direct login grants on migration metadata. Production activation remains blocked.
+GRANT SELECT (version_num) ON public.alembic_version TO aqlyra_api_login;
 
 CREATE FUNCTION aqlyra_identity.current_tenant()
 RETURNS text
