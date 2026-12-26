@@ -660,7 +660,7 @@ def _prepare_normal_chat_generation(
     # normal conversations unless the quality tier is explicitly enabled.
     # Several streaming and privacy tests inject the configured factory.
     if provider is None and settings.LLM_QUALITY_ROUTING_ENABLED:
-        active_provider = select_provider_for_normal_chat(message=message)
+        active_provider = select_provider_for_normal_chat(message=message, history=history)
     else:
         active_provider = provider or create_configured_llm_provider()
 
