@@ -13,7 +13,7 @@ from sqlalchemy import text
 from app.api.admin import get_current_admin
 from app.config.settings import settings
 from app.core.logging import app_logger
-from app.database.connection import SessionLocal
+from app.database.connection import engine
 
 from fastapi.responses import Response
 from redis.exceptions import RedisError
@@ -70,20 +70,23 @@ def readiness():
     capability is reported separately, never inferred from an ephemeral
     writable filesystem.
     """
-    db = SessionLocal()
+    connection = engine.connect()
     check_stage = "database_connection"
 
     try:
-        db.execute(
+        connection.execute(
             text("SELECT 1")
         )
 
         # SELECT 1 succeeds on an empty Neon database. In production,
         # block RAG and accounts until the exact reviewed schema and
         # pgvector core dependencies have actually been migrated.
-        if settings.is_production:
+        # Exercise the same schema contract during a restricted staging rehearsal.
+        # information_schema.columns hides columns that this login cannot read.
+        # Inspect schema metadata without granting access to private table data.
+        if settings.is_production or settings.TENANT_RLS_ENABLED:
             check_stage = "schema_revision"
-            version = db.execute(
+            version = connection.execute(
                 text("SELECT version_num FROM public.alembic_version")
             ).scalar_one_or_none()
             # Login, email verification and Google login all persist a refresh
@@ -96,7 +99,7 @@ def readiness():
             # with its owner-scoped tables and program-fit migration columns.
             if version in ("d4ec2f9b7860", "0bd6703bf8a4", "a1f8c6d2e904", "f6a9b2c4d8e1", "c6d4a91e2f70"):
                 check_stage = "schema_study_abroad"
-                study_tables_ready = db.execute(
+                study_tables_ready = connection.execute(
                     text(
                         "SELECT "
                         "to_regclass('public.study_cases') IS NOT NULL "
@@ -110,24 +113,24 @@ def readiness():
 
             if version in ("0bd6703bf8a4", "a1f8c6d2e904", "f6a9b2c4d8e1", "c6d4a91e2f70"):
                 check_stage = "schema_study_fit"
-                study_fit_columns_ready = db.execute(
+                study_fit_columns_ready = connection.execute(
                     text(
                         "SELECT "
-                        "EXISTS (SELECT 1 FROM information_schema.columns "
-                        "WHERE table_schema = 'public' "
-                        "AND table_name = 'study_cases' "
-                        "AND column_name = 'applicant_facts') "
-                        "AND EXISTS (SELECT 1 FROM information_schema.columns "
-                        "WHERE table_schema = 'public' "
-                        "AND table_name = 'study_universities' "
-                        "AND column_name = 'requirements')"
+                        "EXISTS (SELECT 1 FROM pg_catalog.pg_attribute "
+                        "WHERE attrelid = pg_catalog.to_regclass('public.study_cases') "
+                        "AND attnum > 0 AND NOT attisdropped "
+                        "AND attname = 'applicant_facts') "
+                        "AND EXISTS (SELECT 1 FROM pg_catalog.pg_attribute "
+                        "WHERE attrelid = pg_catalog.to_regclass('public.study_universities') "
+                        "AND attnum > 0 AND NOT attisdropped "
+                        "AND attname = 'requirements')"
                     )
                 ).scalar_one()
                 if not study_fit_columns_ready:
                     raise RuntimeError("Aqlyra Study Abroad fit schema is unavailable")
             if version in ("f6a9b2c4d8e1", "c6d4a91e2f70"):
                 check_stage = "schema_agent_harness"
-                agent_harness_tables_ready = db.execute(
+                agent_harness_tables_ready = connection.execute(
                     text(
                         "SELECT "
                         "to_regclass('public.agent_runs') IS NOT NULL "
@@ -139,16 +142,16 @@ def readiness():
                     raise RuntimeError("Aqlyra agent harness schema is unavailable")
 
             check_stage = "schema_refresh_sessions"
-            refresh_sessions_ready = db.execute(
+            refresh_sessions_ready = connection.execute(
                 text(
                     "SELECT "
                     "to_regclass('public.refresh_sessions') IS NOT NULL "
                     "AND ("
                     "  SELECT count(*) = 8 "
-                    "  FROM information_schema.columns "
-                    "  WHERE table_schema = 'public' "
-                    "  AND table_name = 'refresh_sessions' "
-                    "  AND column_name IN ("
+                    "  FROM pg_catalog.pg_attribute "
+                    "  WHERE attrelid = pg_catalog.to_regclass('public.refresh_sessions') "
+                    "  AND attnum > 0 AND NOT attisdropped "
+                    "  AND attname IN ("
                     "    'session_id', 'generation', 'user_id', 'jti_hash', "
                     "    'issued_at', 'expires_at', 'consumed_at', 'revoked_at'"
                     "  )"
@@ -177,7 +180,7 @@ def readiness():
                 raise RuntimeError("Aqlyra refresh-session schema is unavailable")
 
             check_stage = "schema_core"
-            core_schema_ready = db.execute(
+            core_schema_ready = connection.execute(
                 text(
                     "SELECT "
                     "to_regclass('public.users') IS NOT NULL "
@@ -193,15 +196,25 @@ def readiness():
         if settings.TENANT_RLS_ENABLED:
             check_stage = "tenant_rls_policy"
             # Exact table set, role and absence of extra permissive policies.
-            active = db.execute(text(
+            active = connection.execute(text(
                 "SELECT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'aqlyra_tenant_runtime' "
                 "AND NOT rolbypassrls AND NOT rolsuper AND NOT rolcanlogin) "
                 "AND (SELECT count(*) FROM pg_policies WHERE schemaname = 'public' "
                 "AND policyname = 'aqlyra_tenant_scope' AND tablename IN ('users', 'documents', 'conversations', 'projects', 'memories', 'cloud_upload_intents', 'study_cases', 'document_units', 'document_chunks', 'embedding_records', 'memory_embeddings', 'messages', 'conversation_documents', 'message_attachments', 'study_case_documents', 'study_research_reports', 'study_universities', 'agent_runs', 'agent_steps', 'agent_daily_usage')) = 20 "
-                "AND (SELECT count(*) FROM pg_policies WHERE schemaname = 'public' "
-                "AND tablename IN ('users', 'documents', 'conversations', 'projects', 'memories', 'cloud_upload_intents', 'study_cases', 'document_units', 'document_chunks', 'embedding_records', 'memory_embeddings', 'messages', 'conversation_documents', 'message_attachments', 'study_case_documents', 'study_research_reports', 'study_universities', 'agent_runs', 'agent_steps', 'agent_daily_usage')) = 20 "
+                "AND NOT EXISTS (SELECT 1 FROM pg_policies WHERE schemaname = 'public' "
+                "AND tablename IN ('users', 'documents', 'conversations', 'projects', 'memories', 'cloud_upload_intents', 'study_cases', 'document_units', 'document_chunks', 'embedding_records', 'memory_embeddings', 'messages', 'conversation_documents', 'message_attachments', 'study_case_documents', 'study_research_reports', 'study_universities', 'agent_runs', 'agent_steps', 'agent_daily_usage') "
+                "AND 'public' = ANY(roles)) "
                 "AND (SELECT count(*) FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace "
-                "WHERE n.nspname = 'public' AND c.relrowsecurity AND c.relname IN ('users', 'documents', 'conversations', 'projects', 'memories', 'cloud_upload_intents', 'study_cases', 'document_units', 'document_chunks', 'embedding_records', 'memory_embeddings', 'messages', 'conversation_documents', 'message_attachments', 'study_case_documents', 'study_research_reports', 'study_universities', 'agent_runs', 'agent_steps', 'agent_daily_usage')) = 20"
+                "WHERE n.nspname = 'public' AND c.relrowsecurity AND c.relforcerowsecurity AND c.relname IN ('users', 'documents', 'conversations', 'projects', 'memories', 'cloud_upload_intents', 'study_cases', 'document_units', 'document_chunks', 'embedding_records', 'memory_embeddings', 'messages', 'conversation_documents', 'message_attachments', 'study_case_documents', 'study_research_reports', 'study_universities', 'agent_runs', 'agent_steps', 'agent_daily_usage')) = 20 "
+                "AND session_user = 'aqlyra_api_login' AND current_user = session_user "
+                "AND EXISTS (SELECT 1 FROM pg_proc p JOIN pg_namespace n ON n.oid=p.pronamespace "
+                "WHERE n.nspname='aqlyra_identity' AND p.proname='current_tenant' AND p.pronargs=0 "
+                "AND p.prokind='f' AND NOT p.prosecdef AND NOT p.proretset AND p.prorettype='text'::regtype) "
+                "AND EXISTS (SELECT 1 FROM pg_proc p JOIN pg_namespace n ON n.oid=p.pronamespace "
+                "WHERE n.nspname='aqlyra_identity' AND p.proname='install_jwt' AND p.pronargs=1 AND p.proargtypes[0]='text'::regtype "
+                "AND p.prokind='f' AND NOT p.prosecdef AND NOT p.proretset AND p.prorettype='text'::regtype) "
+                "AND EXISTS (SELECT 1 FROM pg_proc p JOIN pg_namespace n ON n.oid=p.pronamespace "
+                "WHERE n.nspname='auth' AND p.proname='user_id' AND p.pronargs=0)"
             )).scalar_one()
             if not active:
                 raise RuntimeError("Staged tenant RLS prerequisites are not installed")
@@ -246,7 +259,7 @@ def readiness():
         ) from exc
 
     finally:
-        db.close()
+        connection.close()
 
     if settings.RATE_LIMIT_ENABLED:
         try:

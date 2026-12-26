@@ -17,7 +17,7 @@ from uuid import UUID, uuid4
 from sqlalchemy import text
 
 from app.config.settings import settings
-from app.database.connection import SessionLocal
+from app.database.connection import SessionLocal, bind_authenticated_tenant
 from app.services.artifact_rendering import MIMES, render_artifact
 from app.services.private_object_storage import (
     _client as neon_private_client,
@@ -81,6 +81,7 @@ def _owner_lock(owner: str):
     )
     try:
         with SessionLocal() as db:
+            bind_authenticated_tenant(db, owner)
             with db.begin():
                 db.execute(text("SELECT pg_advisory_xact_lock(:key)"), {"key": lock})
                 yield
