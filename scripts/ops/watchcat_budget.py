@@ -40,8 +40,13 @@ def check_budget(raw, now):
         return False
 
 def main():
-    ok = check_budget(os.environ.get("WATCHCAT_BUDGET", ""), datetime.now(timezone.utc))
-    print("Watchcat approved bounded budget: " + ("PASS" if ok else "DENIED (missing, expired or insufficient approval)"))
+    raw = os.environ.get("WATCHCAT_BUDGET", "")
+    ok = check_budget(raw, datetime.now(timezone.utc))
+    reason = "invalid, expired or insufficient approval" if raw.strip() else "WATCHCAT_BUDGET missing"
+    print("Watchcat approved bounded budget: " + ("PASS" if ok else f"DENIED ({reason})"))
+    if not ok:
+        print(f"::error::{reason}. Probe blocked before network access. Verify current Render workspace hours "
+              "and instance count before renewing WATCHCAT_BUDGET.")
     return 0 if ok else 1
 
 if __name__ == "__main__":

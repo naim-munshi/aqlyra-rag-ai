@@ -102,11 +102,41 @@ class ControlTests(unittest.TestCase):
                 for i in range(241)]
         frontend=[self.attempt("Frontend initial user path","first_attempt_ready",i*12)
                   for i in range(121)]
-        self.assertEqual(self.gate(origin+frontend),0)
+        # Twelve minutes meets the gap limit but misses half the nominal slots.
+        self.assertEqual(self.gate(origin+frontend),1)
+        self.assertEqual(report_evidence(origin+frontend,self.now)["initial_slots_observed"],120)
         report=report_evidence(origin+frontend[2:],self.now)
         self.assertEqual(report["max_initial_user_path_gap_seconds"],1440)
         self.assertTrue(report["initial_user_path_coverage_warning"])
         self.assertEqual(self.gate(origin+frontend[2:]),1)
+
+    def test_slot_coverage_counts_each_first_attempt_once(self):
+        rows = [self.attempt(label, "first_attempt_ready", i*6+3) for i in range(240)
+                for label in ("API dependency readiness", "Frontend initial user path")]
+        for missing in (12, 13):
+            absent = {self.now-timedelta(minutes=i*12+3) for i in range(missing)}
+            sample = [r for r in rows if r["label"].startswith("Frontend") or
+                      r["started_at"] not in absent]
+            sample += [self.attempt("API dependency readiness", "recovered", i*12+3, 2)
+                       for i in range(missing)]
+            report = report_evidence(sample + sample, self.now)
+            self.assertEqual(report["origin_slots_observed"], 240-missing)
+            self.assertEqual(self.gate(sample + sample), int(missing > 12))
+
+    def test_budget_denied_stays_red_without_request_evidence(self):
+        import watchcat_evidence as ev
+        job = {"id": 1, "name": "Public frontend and backend readiness",
+               "status": "completed", "conclusion": "failure"}
+        with patch.object(ev, "api", side_effect=[json.dumps({"jobs":[job]}),
+                          "2026-12-26T18:28:06Z Watchcat approved bounded budget: DENIED (missing)"]):
+            self.assertEqual(ev.read_run("owner/repo", {"id":1}), ([], "budget_denied"))
+        self.assertEqual(self.gate([], budget_denied_runs=1), 1)
+
+    def test_missing_budget_diagnostic_is_explicit(self):
+        import watchcat_budget as budget
+        with patch.dict("os.environ", {"WATCHCAT_BUDGET":""}), patch("builtins.print") as log:
+            self.assertEqual(budget.main(), 1)
+            self.assertIn("WATCHCAT_BUDGET missing", log.call_args.args[0])
 
     def test_healthy_coverage_and_readiness_pass(self):
         rows=[self.attempt(label,"first_attempt_ready",i*6) for i in range(241)

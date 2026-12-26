@@ -18,6 +18,12 @@ Render Free sleeps after 15 idle minutes and has 750 shared workspace instance-h
 
 See [Render Free limits](https://render.com/docs/free) and [GitHub schedule limitations](https://docs.github.com/en/actions/how-tos/troubleshoot-workflows).
 
+## Interpreting the daily audit
+
+A budget denial blocks probes before network access. Check `budget_denied_runs` separately from missing logs and HTTP errors. Every denial fails the audit. If the variable is missing, verify fresh workspace usage, service count and owner approval before setting it. Never copy an old snapshot forward.
+
+In addition to the 12-minute maximum gap and 95% initial readiness, require first attempts on both paths in at least 95% of complete six-minute UTC intervals, scored independently. Each interval starts at :00, :06, etc. Only complete intervals within the rolling window count. Delayed attempts count where observed. Duplicate attempts, retries and warmup checks cannot fill earlier intervals. This measures observation density, not exact cron delivery or uptime.
+
 ## December 11 incident and tighter monitoring
 
 The verified 02:33 UTC scheduled run (48699030473) recorded five API 503s and recovery on attempt six after 68.694 seconds; Render application logs recorded shutdown at 01:36:43 UTC and a different instance starting Uvicorn at 02:34:08 UTC. This establishes a process restart, not its exact platform cause. The six-minute nominal schedule adds margin without a second keepalive workflow. Standard GitHub hosted runners are free for this public repository, but check quotas/terms before rollout; one continuously running Render instance uses up to 744 of the 750 monthly shared free hours in a 31-day month. No extra services or fabricated workload. Keep daily scheduler audit independent of the probe lock; report failed, cancelled, pending and successful workflows separately. Explicit first probe outcome and one bounded final recheck prevent confusing retry success with initial readiness. Missing history remains unknown. No guarantee of uptime; investigate platform restarts, dependency latency and actual scheduling gaps separately. Roll back cadence if provider policy, usage, or scheduler evidence requires it. Production cutover remains independently gated.

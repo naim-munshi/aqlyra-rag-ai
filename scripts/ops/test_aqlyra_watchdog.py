@@ -25,6 +25,21 @@ class WatchdogTests(unittest.TestCase):
         self.assertEqual(fetch.call_count, 3)
         self.assertEqual(sleep.call_count, 2)
 
+    def test_incomplete_http_body_is_bounded_and_recorded(self):
+        from http.client import IncompleteRead
+        for recover in (True, False):
+            fetch = Mock(side_effect=[IncompleteRead(b"partial"),
+                                      b'{"status":"ready"}' if recover else IncompleteRead(b"")])
+            evidence = []
+            delay = Mock()
+            ok = watchdog.probe("fake", "https://example.invalid", watchdog.frontend_ready,
+                                fetch=fetch, sleep=delay, evidence=evidence, max_attempts=2)
+            self.assertEqual(ok, recover)
+            self.assertEqual(fetch.call_count, 2)
+            delay.assert_called_once_with(3)
+            self.assertEqual(evidence[0]["first_outcome"], "transport_error")
+            self.assertEqual(evidence[0]["outcome"], "recovered" if recover else "transport_error")
+
     def test_failure_is_bounded(self):
         fetch = Mock(return_value=b'<html>error</html>')
         sleep = Mock()

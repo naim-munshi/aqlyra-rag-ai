@@ -3,6 +3,7 @@ import json
 import os
 import time
 from datetime import datetime, timezone
+from http.client import HTTPException
 from urllib.error import HTTPError, URLError
 from urllib.request import HTTPRedirectHandler, Request, build_opener
 
@@ -74,7 +75,7 @@ def probe(label, url, validate, *, fetch=get, sleep=time.sleep, clock=time.monot
             outcome = "http_" + str(exc.code)
             terminal = exc.code in TERMINAL_HTTP
             print(f"HTTP {label} status={exc.code}", flush=True)
-        except (URLError, OSError, ValueError) as exc:
+        except (URLError, OSError, HTTPException, ValueError) as exc:
             outcome = "invalid_response" if isinstance(exc, ValueError) else "transport_error"
             print(f"ERROR {label} type={type(exc).__name__}", flush=True)
         # A completed attempt is evidence of a request attempt, not proof Render received it.
