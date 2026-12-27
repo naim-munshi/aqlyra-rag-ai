@@ -109,3 +109,71 @@ jobs:
         run: pip-audit --no-deps --disable-pip -r /tmp/backend-requirements-audit.txt
       - name: Audit pinned voice worker dependencies
         run: pip-audit --no-deps --disable-pip -r /tmp/requirements-voice-audit.txt
+
+  image-dependencies:
+    name: Container vulnerability audit (${{ matrix.scope }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - scope: core
+            dockerfile: backend/Dockerfile
+            context: backend
+            builder: builder
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - name: Install checksum-pinned Grype
+        run: |
+          set -Eeuo pipefail
+          mkdir -p "$RUNNER_TEMP/grype"
+          cd "$RUNNER_TEMP/grype"
+          curl --fail --silent --show-error --location --retry 2 \
+            https://github.com/anchore/grype/releases/download/v0.122.1/grype_0.122.1_linux_amd64.tar.gz \
+            -o grype.tar.gz
+          printf '%s  %s\n' f1ba7e2917ee1395618de20a98da0aa7c0fb1788927797651047c50502a37538 grype.tar.gz | sha256sum --check --strict
+          tar -xzf grype.tar.gz grype
+          echo "$RUNNER_TEMP/grype" >> "$GITHUB_PATH"
+      - name: Build candidate builder and runtime images
+        env:
+          DOCKERFILE: ${{ matrix.dockerfile }}
+          CONTEXT: ${{ matrix.context }}
+          BUILDER: ${{ matrix.builder }}
+        run: |
+          set -Eeuo pipefail
+          docker build --pull --target "$BUILDER" -f "$DOCKERFILE" -t aqlyra-audit:builder "$CONTEXT"
+          docker build -f "$DOCKERFILE" -t aqlyra-audit:runtime "$CONTEXT"
+          docker image inspect --format '{{.Id}}' aqlyra-audit:builder aqlyra-audit:runtime
+      - name: Verify native image and OCR support in the non-root Render image
+        run: |
+          docker run --rm -i --network none --entrypoint python aqlyra-audit:runtime - <<'PY'
+          import os
+          import subprocess
+          from io import BytesIO
+
+          import pytesseract
+          from PIL import Image, ImageDraw, ImageFont
+
+          assert os.getuid() != 0
+          assert {"eng", "ben", "jpn"} <= set(pytesseract.get_languages(config=""))
+          subprocess.run(["pdftoppm", "-v"], check=True)
+          font = ImageFont.truetype("/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf", 64)
+          image = Image.new("RGB", (480, 120), "white")
+          ImageDraw.Draw(image).text((30, 12), "TEST 2468", fill="black", font=font)
+          for fmt in ("JPEG", "PNG"):
+              data = BytesIO()
+              image.save(data, format=fmt)
+              with Image.open(data) as decoded:
+                  result = pytesseract.image_to_string(decoded, lang="eng", config="--psm 7", timeout=15)
+                  assert "".join(result.split()) == "TEST2468", (fmt, result)
+                  print(fmt, "OCR passed")
+          PY
+      - name: Scan builder image (all known findings, high/critical block)
+        if: ${{ !cancelled() }}
+        run: grype docker:aqlyra-audit:builder --fail-on high
+      - name: Scan runtime image (all known findings, high/critical block)
+        if: ${{ !cancelled() }}
+        run: grype docker:aqlyra-audit:runtime --fail-on high
