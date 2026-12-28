@@ -6,10 +6,13 @@ ENV PIP_DISABLE_PIP_VERSION_CHECK=1
 ENV VIRTUAL_ENV=/opt/venv
 ENV PATH="/opt/venv/bin:$PATH"
 
+# Pillow is the only source build. Avoid pulling in dpkg-dev, full Perl
+# and the C++ toolchain via build-essential.
 RUN apt-get update \
     && apt-get upgrade --yes --no-install-recommends \
     && apt-get install --yes --no-install-recommends \
-        build-essential \
+        gcc \
+        libc6-dev \
         libjpeg62-turbo-dev \
         zlib1g-dev \
         libfreetype6-dev \
@@ -78,6 +81,8 @@ RUN chmod +x ./docker-entrypoint.sh \
     && chown -R appuser:appuser /app
 
 USER appuser
+
+RUN python -c "from PIL import features; import sys; missing = [f for f in ('jpg', 'zlib', 'freetype2') if not features.check(f)]; sys.exit('Missing Pillow features: ' + str(missing)) if missing else None"
 
 EXPOSE 8000
 
