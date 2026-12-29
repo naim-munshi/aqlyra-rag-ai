@@ -6,7 +6,7 @@ FROM cgr.dev/chainguard/wolfi-base@sha256:046a67617955321254c25dcffa15f1e0d23724
 # 89c3edfb3a (CVE-2026-154740), bbbd431a20 (CVE-2026-154739).
 # Keep FTS5 enabled and expose the actual prerelease and source ID.
 FROM wolfi AS sqlite-build
-RUN apk upgrade --no-cache && apk add --no-cache build-base readline-dev
+RUN --mount=type=bind,source=build-locks,target=/locks sh /locks/install.sh sqlite-build
 ADD https://github.com/sqlite/sqlite.git#8b7c885564b6c6730953413a3c7d396954f69038 /src/
 WORKDIR /src
 RUN <<'BUILD'
@@ -35,7 +35,7 @@ BUILD
 # Package the Wolfi binaries as signed APKv2 files. The short-lived signing
 # key lives only in tmpfs. The final image trusts only the normal Wolfi keys.
 FROM alpine:3.22@sha256:49340b346798875b5592e5d420241f2f9cfba5f47e62ebb1446a1b34734e898f AS sqlite-pack
-RUN apk add --no-cache abuild openssl tar gzip
+RUN --mount=type=bind,source=build-locks,target=/locks sh /locks/install.sh sqlite-pack
 COPY --from=sqlite-build /pkg /pkg
 RUN --mount=type=tmpfs,target=/sign <<'PACK'
 set -eu
@@ -80,12 +80,11 @@ done
 PACK
 
 FROM wolfi AS base
-RUN --mount=from=sqlite-pack,source=/packages,target=/packages \
-    apk upgrade --no-cache && cp /packages/build.rsa.pub /etc/apk/keys/ \
+RUN --mount=type=bind,source=build-locks,target=/locks --mount=from=sqlite-pack,source=/packages,target=/packages \
+    cp /packages/build.rsa.pub /etc/apk/keys/ \
     && apk add --no-cache /packages/sqlite-libs-*.apk \
     && rm /etc/apk/keys/build.rsa.pub \
-    && apk add --no-cache python-3.13 ca-certificates-bundle \
-    libstdc++ libgomp libjpeg-turbo zlib freetype libpng tiff giflib libwebp openjpeg
+    && sh /locks/install.sh base
 ENV PYTHONDONTWRITEBYTECODE=1
 ENV PYTHONUNBUFFERED=1
 ENV PIP_DISABLE_PIP_VERSION_CHECK=1
@@ -93,13 +92,11 @@ ENV VIRTUAL_ENV=/opt/venv
 ENV PATH="/opt/venv/bin:$PATH"
 
 FROM base AS builder
-RUN --mount=from=sqlite-pack,source=/packages,target=/packages \
+RUN --mount=type=bind,source=build-locks,target=/locks --mount=from=sqlite-pack,source=/packages,target=/packages \
     cp /packages/build.rsa.pub /etc/apk/keys/ \
     && apk add --no-cache /packages/sqlite-3*.apk /packages/sqlite-dev-*.apk \
     && rm /etc/apk/keys/build.rsa.pub \
-    && apk add --no-cache build-base cmake pkgconf python-3.13-dev py3-pip-wheel \
-    libjpeg-turbo-dev zlib-dev freetype-dev libpng-dev tiff-dev giflib-dev \
-    libwebp-dev openjpeg-dev openjpeg-static openjpeg-tools
+    && sh /locks/install.sh builder
 RUN sqlite3 --version | grep -F '0a16447a37e01285527c0d8bf5de927af130ec84e5b153e7200510cb84fb429e'
 RUN python3.13 -m venv "$VIRTUAL_ENV"
 
@@ -107,12 +104,12 @@ WORKDIR /build
 
 COPY requirements.txt ./requirements.txt
 
-RUN python -m pip install \
+RUN --mount=type=bind,source=build-locks,target=/locks python -m pip install \
         --no-cache-dir \
-        pip==26.3.1 setuptools==84.2.1 wheel==0.48.0 packaging==26.2 \
+        -c /locks/python-build.txt pip setuptools wheel packaging \
     && python -m pip install \
         --no-cache-dir \
-        -r requirements.txt \
+        --build-constraint /locks/python-build.txt -r requirements.txt \
     && python -m pip check \
     && python -c "import importlib.util as u, importlib.metadata as m, sys; sys.exit('Unpatched orjson must not be installed') if u.find_spec('orjson') is not None or any(d.metadata.get('Name', '').lower() == 'orjson' for d in m.distributions()) else None"
 
@@ -144,7 +141,7 @@ ADD --checksum=sha256:9cf5d576fcc47564f11265841e5ca839001e7e6f38ff7f7aacf46d15a9
 RUN chmod 644 /opt/ocr/share/tessdata/*.traineddata && /opt/ocr/bin/tesseract --version
 
 FROM base AS runtime
-RUN apk add --no-cache poppler-utils ttf-dejavu \
+RUN --mount=type=bind,source=build-locks,target=/locks sh /locks/install.sh runtime \
     && mkdir -p /usr/share/fonts/truetype \
     && ln -s /usr/share/fonts/ttf-dejavu /usr/share/fonts/truetype/dejavu \
     && test -r /usr/share/fonts/truetype/dejavu/DejaVuSans.ttf

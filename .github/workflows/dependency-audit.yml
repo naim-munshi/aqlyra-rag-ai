@@ -68,6 +68,9 @@ jobs:
           )
           with urllib.request.urlopen(archive_url, timeout=45) as response:
               archive_bytes = response.read()
+          digest = "df52016021bf423b62e56a09d5feb303d3ff429c320df4b2dbe7dff6bff25e05"
+          if hashlib.sha256(archive_bytes).hexdigest() != digest:
+              raise SystemExit("Pillow source checksum mismatch")
           # Compare every archive file with the independently fetched pinned Git tree.
           revision = archive_url.rsplit("/", 1)[1].removesuffix(".tar.gz")
           with tempfile.TemporaryDirectory() as checkout:
@@ -115,7 +118,7 @@ jobs:
           if not re.search(r'__version__\s*=\s*["]13\.1\.0\.dev0["]', version_source):
               raise SystemExit("Pinned Pillow commit is not the expected 13.1.0.dev0 source")
 
-          expected_requirement = f"Pillow @ {archive_url}"
+          expected_requirement = f"Pillow @ {archive_url}#sha256={digest}"
           requirements = Path("backend/requirements.txt").read_text(encoding="utf-8")
           lines = requirements.splitlines()
           matches = [line.strip() for line in lines if line.strip().startswith("Pillow @ ")]
