@@ -34,7 +34,7 @@ BUILD
 
 # Package the Wolfi binaries as signed APKv2 files. The short-lived signing
 # key lives only in tmpfs. The final image trusts only the normal Wolfi keys.
-FROM alpine:3.22 AS sqlite-pack
+FROM alpine:3.22@sha256:49340b346798875b5592e5d420241f2f9cfba5f47e62ebb1446a1b34734e898f AS sqlite-pack
 RUN apk add --no-cache abuild openssl tar gzip
 COPY --from=sqlite-build /pkg /pkg
 RUN --mount=type=tmpfs,target=/sign <<'PACK'
@@ -109,7 +109,7 @@ COPY requirements.txt ./requirements.txt
 
 RUN python -m pip install \
         --no-cache-dir \
-        --upgrade pip setuptools wheel \
+        pip==26.3.1 setuptools==84.2.1 wheel==0.48.0 packaging==26.2 \
     && python -m pip install \
         --no-cache-dir \
         -r requirements.txt \

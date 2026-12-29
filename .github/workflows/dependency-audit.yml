@@ -80,7 +80,14 @@ jobs:
           for entry in tree.split(b"\0"):
               if entry:
                   meta, name = entry.split(b"\t", 1)
-                  expected[name.decode()] = meta.split()[2].decode()
+                  mode, kind, oid = meta.split()
+                  # Git archives contain a directory for this gitlink, not vendored files.
+                  if (mode, kind, name, oid) == (b"160000", b"commit", b"wheels/multibuild",
+                                                b"c893f305c6066b6d940e10d3333be8cb27fa3947"):
+                      continue
+                  if kind != b"blob":
+                      raise SystemExit(f"Unexpected tree entry: {name!r}")
+                  expected[name.decode()] = oid.decode()
           with tarfile.open(fileobj=BytesIO(archive_bytes), mode="r:gz") as archive:
               for item in archive:
                   if item.isdir():
