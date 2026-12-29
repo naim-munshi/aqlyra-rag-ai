@@ -180,6 +180,10 @@ def test_sync_chat_uses_sanitized_live_weather_question(live_search, monkeypatch
 
 def test_sync_user_web_off_never_rewrites_private_statement(live_search, monkeypatch):
     monkeypatch.setattr(
+        chat_service, "decide_public_profile_recovery",
+        lambda *args, **kwargs: pytest.fail("Web Off must not enter recovery"),
+    )
+    monkeypatch.setattr(
         chat_service, "get_recent_messages_for_conversation",
         lambda **kwargs: pytest.fail("No history needed for web-off"),
     )
