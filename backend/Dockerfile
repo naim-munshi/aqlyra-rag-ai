@@ -1,7 +1,82 @@
 # syntax=docker/dockerfile:1.7
 # Keep builder and runtime on the same glibc and CPython ABI.
-FROM cgr.dev/chainguard/wolfi-base@sha256:046a67617955321254c25dcffa15f1e0d237249e244286edebf0e3a4ea526a22 AS base
-RUN apk upgrade --no-cache && apk add --no-cache python-3.13 ca-certificates-bundle \
+FROM cgr.dev/chainguard/wolfi-base@sha256:046a67617955321254c25dcffa15f1e0d237249e244286edebf0e3a4ea526a22 AS wolfi
+
+# Snapshot of SQLite trunk containing both upstream FTS5 fixes:
+# 89c3edfb3a (CVE-2026-154740), bbbd431a20 (CVE-2026-154739).
+# Keep FTS5 enabled and expose the actual prerelease and source ID.
+FROM wolfi AS sqlite-build
+RUN apk upgrade --no-cache && apk add --no-cache build-base readline-dev
+ADD https://github.com/sqlite/sqlite.git#8b7c885564b6c6730953413a3c7d396954f69038 /src/
+WORKDIR /src
+RUN <<'BUILD'
+set -eu
+test "$(cat VERSION)" = "3.56.0"
+test "$(cat manifest.uuid)" = "0a16447a37e01285527c0d8bf5de927af130ec84e5b153e7200510cb84fb429e"
+export CFLAGS="-O2 -fPIC -fstack-protector-strong -D_FORTIFY_SOURCE=2 \
+ -DSQLITE_ENABLE_FTS4 -DSQLITE_ENABLE_FTS3_PARENTHESIS -DSQLITE_ENABLE_FTS3 \
+ -DSQLITE_ENABLE_FTS5 -DSQLITE_ENABLE_COLUMN_METADATA -DSQLITE_SECURE_DELETE \
+ -DSQLITE_ENABLE_UNLOCK_NOTIFY -DSQLITE_ENABLE_RTREE -DSQLITE_ENABLE_GEOPOLY \
+ -DSQLITE_USE_URI -DSQLITE_ENABLE_DBSTAT_VTAB -DSQLITE_MAX_VARIABLE_NUMBER=250000 \
+ -DSQLITE_ENABLE_SESSION -DSQLITE_ENABLE_PREUPDATE_HOOK"
+export LDFLAGS="-Wl,-z,relro,-z,now"
+./configure --prefix=/usr --soname=legacy --disable-tcl --enable-threadsafe \
+    --enable-readline --enable-load-extension --enable-fts3 --enable-fts5
+make -j2
+make DESTDIR=/stage install
+mkdir -p /pkg/sqlite-libs/usr/lib /pkg/sqlite/usr/bin /pkg/sqlite-dev/usr/lib
+mv /stage/usr/lib/libsqlite3.so* /pkg/sqlite-libs/usr/lib/
+mv /stage/usr/bin/sqlite3 /pkg/sqlite/usr/bin/
+mv /stage/usr/include /pkg/sqlite-dev/usr/
+mv /stage/usr/lib/pkgconfig /pkg/sqlite-dev/usr/lib/
+test -f /pkg/sqlite-libs/usr/lib/libsqlite3.so.0
+BUILD
+
+# Package the Wolfi binaries as signed APKv2 files. The short-lived signing
+# key lives only in tmpfs. The final image trusts only the normal Wolfi keys.
+FROM alpine:3.22 AS sqlite-pack
+RUN apk add --no-cache abuild openssl tar gzip
+COPY --from=sqlite-build /pkg /pkg
+RUN --mount=type=tmpfs,target=/sign <<'PACK'
+set -eu
+set -o pipefail
+mkdir /packages
+openssl genrsa -out /sign/build.rsa 3072
+openssl rsa -in /sign/build.rsa -pubout -out /packages/build.rsa.pub
+version=3.56.0_pre20261228-r0
+for name in sqlite-libs sqlite sqlite-dev; do
+    cd "/pkg/$name"
+    tar --format=ustar --owner=0 --group=0 --numeric-owner -cf - usr | abuild-tar --hash | gzip -n > /tmp/data.tar.gz
+    {
+        echo "pkgname = $name"
+        echo "pkgver = $version"
+        echo "arch = $(apk --print-arch)"
+        echo "size = $(du -sk usr | awk '{print $1*1024}')"
+        echo "pkgdesc = SQLite upstream development build for Aqlyra"
+        echo "url = https://sqlite.org/"
+        echo "license = blessing"
+        echo "origin = sqlite"
+        echo "commit = 8b7c885564b6c6730953413a3c7d396954f69038"
+        echo "depend = so:libc.so.6"
+        case "$name" in
+            sqlite-libs) echo "provides = so:libsqlite3.so.0=0" ;;
+            sqlite) echo "depend = sqlite-libs=$version"; echo "depend = readline" ;;
+            sqlite-dev) echo "depend = sqlite=$version"; echo "provides = pc:sqlite3=3.56.0" ;;
+        esac
+        echo "datahash = $(sha256sum /tmp/data.tar.gz | cut -d' ' -f1)"
+    } > .PKGINFO
+    tar --format=ustar --owner=0 --group=0 --numeric-owner -cf - .PKGINFO | abuild-tar --cut | gzip -n > control.tar.gz
+    abuild-sign -k /sign/build.rsa -p /packages/build.rsa.pub -t RSA256 control.tar.gz
+    cat control.tar.gz /tmp/data.tar.gz > "/packages/$name-$version.apk"
+done
+PACK
+
+FROM wolfi AS base
+RUN --mount=from=sqlite-pack,source=/packages,target=/packages \
+    apk upgrade --no-cache && cp /packages/build.rsa.pub /etc/apk/keys/ \
+    && apk add --no-cache /packages/sqlite-libs-*.apk \
+    && rm /etc/apk/keys/build.rsa.pub \
+    && apk add --no-cache python-3.13 ca-certificates-bundle \
     libstdc++ libgomp libjpeg-turbo zlib freetype libpng tiff giflib libwebp openjpeg
 ENV PYTHONDONTWRITEBYTECODE=1
 ENV PYTHONUNBUFFERED=1
@@ -10,9 +85,14 @@ ENV VIRTUAL_ENV=/opt/venv
 ENV PATH="/opt/venv/bin:$PATH"
 
 FROM base AS builder
-RUN apk add --no-cache build-base cmake pkgconf python-3.13-dev py3-pip-wheel \
+RUN --mount=from=sqlite-pack,source=/packages,target=/packages \
+    cp /packages/build.rsa.pub /etc/apk/keys/ \
+    && apk add --no-cache /packages/sqlite-3*.apk /packages/sqlite-dev-*.apk \
+    && rm /etc/apk/keys/build.rsa.pub \
+    && apk add --no-cache build-base cmake pkgconf python-3.13-dev py3-pip-wheel \
     libjpeg-turbo-dev zlib-dev freetype-dev libpng-dev tiff-dev giflib-dev \
     libwebp-dev openjpeg-dev openjpeg-static openjpeg-tools
+RUN sqlite3 --version | grep -F '0a16447a37e01285527c0d8bf5de927af130ec84e5b153e7200510cb84fb429e'
 RUN python3.13 -m venv "$VIRTUAL_ENV"
 
 WORKDIR /build
@@ -83,6 +163,22 @@ USER appuser
 RUN tesseract --version && pdftoppm -v && python -m pip check \
     && python -c "import sqlite3, ssl, pytesseract, sys; assert sys.version_info[:2] == (3, 13); assert {'eng', 'ben', 'jpn', 'osd'} <= set(pytesseract.get_languages())" \
     && python -c "from PIL import features; import sys; missing = [f for f in ('jpg', 'zlib', 'freetype2') if not features.check(f)]; sys.exit('Missing Pillow features: ' + str(missing)) if missing else None"
+
+# Check the library actually loaded by Python, not only the APK version.
+RUN python - <<'PY'
+import sqlite3
+db = sqlite3.connect(":memory:")
+source = db.execute("select sqlite_source_id()").fetchone()[0]
+if not source.endswith("0a16447a37e01285527c0d8bf5de927af130ec84e5b153e7200510cb84fb429e"):
+    raise RuntimeError(source)
+db.execute("CREATE VIRTUAL TABLE docs USING fts5(body, prefix='2 3')")
+db.executemany("INSERT INTO docs VALUES (?)", [("testing search",), ("tester",), ("other",)])
+db.execute("INSERT INTO docs(docs) VALUES ('optimize')")
+if db.execute("SELECT count(*) FROM docs WHERE docs MATCH 'tes*'").fetchone() != (2,):
+    raise RuntimeError("FTS5 prefix search failed")
+db.execute("INSERT INTO docs(docs) VALUES ('integrity-check')")
+print("SQLite FTS5 verified", source)
+PY
 
 EXPOSE 8000
 
