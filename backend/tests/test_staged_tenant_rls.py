@@ -6,11 +6,12 @@ back, including CREATE ROLE and policy changes. No production connection.
 from pathlib import Path
 
 import pytest
-from sqlalchemy import text
+from sqlalchemy import select, text
 from sqlalchemy.exc import DBAPIError
 
 from conftest import test_engine
 from app.database.base import Base
+from app.database.role_guard import NEON_PROVIDER_SQL, TENANT_COVERAGE_SQL
 from datetime import date, datetime, timezone
 
 
@@ -90,6 +91,28 @@ def test_tenant_rls_denies_missing_context_and_cross_user_reads_or_writes() -> N
             for statement in script.split(";"):
                 if statement.strip():
                     connection.exec_driver_sql(statement)
+
+            # The policy shim must never qualify as the native provider.
+            assert connection.exec_driver_sql(NEON_PROVIDER_SQL).scalar_one() is False
+
+            def coverage():
+                return connection.exec_driver_sql(TENANT_COVERAGE_SQL).scalar_one()
+
+            assert coverage() is True
+            for table in _SCOPED_TABLES:
+                for drift in (
+                    f"ALTER TABLE public.{table} NO FORCE ROW LEVEL SECURITY",
+                    f"ALTER TABLE public.{table} DISABLE ROW LEVEL SECURITY",
+                    f"DROP POLICY aqlyra_tenant_scope ON public.{table}",
+                    f"CREATE POLICY extra ON public.{table} FOR SELECT TO PUBLIC USING (true)",
+                    f"CREATE POLICY extra ON public.{table} TO aqlyra_tenant_runtime USING (true)",
+                    f"ALTER POLICY aqlyra_tenant_scope ON public.{table} USING (true) WITH CHECK (true)",
+                ):
+                    with connection.begin_nested() as probe:
+                        connection.exec_driver_sql(drift)
+                        assert coverage() is False, drift
+                        probe.rollback()
+            assert coverage() is True
 
             for who in ("test-tenant-one", "test-tenant-two"):
                 connection.execute(
@@ -198,6 +221,8 @@ def test_tenant_rls_denies_missing_context_and_cross_user_reads_or_writes() -> N
                 "SELECT rolbypassrls FROM pg_roles WHERE rolname = current_user"
             )).scalar_one() is False
 
+            assert coverage() is True
+
             # No authenticated actor context -> fail closed.
             connection.execute(text(
                 "SELECT set_config('aqlyra.test_tenant_user_id', '', true)"
@@ -220,6 +245,19 @@ def test_tenant_rls_denies_missing_context_and_cross_user_reads_or_writes() -> N
                 assert connection.execute(
                     text("SELECT count(*) FROM public." + table)
                 ).scalar_one() == 1
+
+            # Compare primary keys, since count=1 also passes for a swapped owner.
+            def visible_keys():
+                result = {}
+                for table in _SCOPED_TABLES:
+                    model = Base.metadata.tables[table]
+                    result[table] = tuple(connection.execute(
+                        select(*model.primary_key.columns)
+                    ).one())
+                return result
+
+            first_keys = visible_keys()
+            assert first_keys["users"] == ("test-tenant-one",)
 
             # An explicit attempt to UPDATE the other tenant silently affects no row.
             other = connection.execute(text(
@@ -271,6 +309,10 @@ def test_tenant_rls_denies_missing_context_and_cross_user_reads_or_writes() -> N
             ))
             for table in _SCOPED_TABLES:
                 assert connection.execute(text("SELECT count(*) FROM public." + table)).scalar_one() == 1
+            second_keys = visible_keys()
+            assert second_keys["users"] == ("test-tenant-two",)
+            for table in _SCOPED_TABLES:
+                assert first_keys[table] != second_keys[table], table
             assert connection.execute(text(
                 "SELECT id FROM public.conversations"
             )).scalar_one() == "conversation-test-tenant-two"

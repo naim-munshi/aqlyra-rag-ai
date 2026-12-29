@@ -34,3 +34,59 @@ V1_GUARD_SQL = text(
     "pg_catalog.set_config('role','aqlyra_tenant_runtime',true) ELSE NULL END "
     "FROM checked"
 )
+
+# Run on physical connection admission. This checks coverage, not expression
+# equivalence. The independent catalog fingerprint audit remains required.
+TENANT_COVERAGE_SQL = """
+WITH scoped AS (
+    SELECT c.oid, c.relrowsecurity, c.relforcerowsecurity
+    FROM pg_catalog.pg_class c
+    JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
+    WHERE n.nspname = 'public' AND c.relkind = 'r'
+      AND c.relname IN (
+        'users', 'documents', 'conversations',
+        'projects', 'memories', 'cloud_upload_intents',
+        'study_cases', 'document_units', 'document_chunks',
+        'embedding_records', 'memory_embeddings', 'messages',
+        'conversation_documents', 'message_attachments', 'study_case_documents',
+        'study_research_reports', 'study_universities', 'agent_runs',
+        'agent_steps', 'agent_daily_usage'
+      )
+), tenant AS (
+    SELECT oid FROM pg_catalog.pg_roles WHERE rolname = 'aqlyra_tenant_runtime'
+)
+SELECT count(*) = 20 AND bool_and(
+    s.relrowsecurity AND s.relforcerowsecurity
+    AND p.polcmd = '*' AND p.polpermissive
+    AND p.polroles = ARRAY[t.oid]
+    AND p.polqual IS NOT NULL AND p.polwithcheck IS NOT NULL
+    AND EXISTS (
+        SELECT 1 FROM pg_catalog.pg_depend d
+        WHERE d.classid = 'pg_catalog.pg_policy'::pg_catalog.regclass
+          AND d.objid = p.oid AND d.refclassid = 'pg_catalog.pg_proc'::pg_catalog.regclass
+          AND d.refobjid = pg_catalog.to_regprocedure('aqlyra_identity.current_tenant()')
+    )
+    AND NOT EXISTS (
+        SELECT 1 FROM pg_catalog.pg_policy extra
+        WHERE extra.polrelid = s.oid AND extra.oid <> p.oid AND extra.polpermissive
+          AND (0 = ANY(extra.polroles) OR t.oid = ANY(extra.polroles))
+    )
+) AS safe
+FROM scoped s CROSS JOIN tenant t
+JOIN pg_catalog.pg_policy p ON p.polname = 'aqlyra_tenant_scope'
+WHERE p.polrelid = s.oid
+"""
+
+NEON_PROVIDER_SQL = """
+SELECT count(*) = 3
+FROM pg_catalog.pg_depend d
+JOIN pg_catalog.pg_extension e ON e.oid = d.refobjid
+WHERE d.classid = 'pg_catalog.pg_proc'::pg_catalog.regclass
+  AND d.refclassid = 'pg_catalog.pg_extension'::pg_catalog.regclass
+  AND d.deptype = 'e' AND e.extname = 'pg_session_jwt'
+  AND d.objid IN (
+      pg_catalog.to_regprocedure('auth.init()'),
+      pg_catalog.to_regprocedure('auth.jwt_session_init(text)'),
+      pg_catalog.to_regprocedure('auth.user_id()')
+  )
+"""

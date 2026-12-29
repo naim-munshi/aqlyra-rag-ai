@@ -178,3 +178,17 @@ def test_tenant_role_guard_rejects_ddl_and_object_ownership_privileges():
     assert "n.nspowner" in sql
     assert "c.relowner" in sql
     assert "p.proowner" in sql
+
+
+@pytest.mark.parametrize("coverage, provider", [(False, True), (None, True), (True, False), (True, None)])
+def test_connection_refuses_partial_rls_or_untrusted_provider(coverage, provider):
+    from unittest.mock import MagicMock
+
+    db = MagicMock()
+    cursor = db.cursor.return_value.__enter__.return_value
+    cursor.fetchone.side_effect = [(coverage,), (provider,)]
+    with pytest.raises(RuntimeError, match="tenant RLS|native Neon"):
+        initialize_neon_jwt_backend(db)
+    db.close.assert_called_once_with()
+    db.commit.assert_not_called()
+    assert all(call.args[0] != "SELECT auth.init()" for call in cursor.execute.call_args_list)

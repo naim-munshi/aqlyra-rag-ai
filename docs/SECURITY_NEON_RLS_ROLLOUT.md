@@ -88,3 +88,16 @@ A green general CI run does not replace provider acceptance, the original latenc
 - No live Neon DDL, role creation, password changes, or private-key provisioning.
 - No production environment flag changes or deployment.
 - No merging until PG16/18 tests, actual disposable-Neon acceptance, p95 gate, migration ownership and rollback proof, and independent security review are all complete.
+
+### Physical connection admission
+
+With Neon JWT mode enabled, the API rejects a new database connection unless all
+20 named tables have enabled and forced RLS, their tenant policies have both
+expressions and depend on current_tenant(), and there is no competing permissive
+PUBLIC or tenant policy. All three auth routines must belong to pg_session_jwt.
+The old assertion rehearsal and local SQL shims cannot satisfy this provider gate.
+
+This check runs when a physical connection opens. Drain the pool before any
+policy migration and reopen only after the full policy fingerprint audit passes.
+The connection check cannot detect every expression change or later DDL on
+an already open connection. Keep the independent review and latency gates.

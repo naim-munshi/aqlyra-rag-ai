@@ -8,7 +8,7 @@ from sqlalchemy.orm import Session, sessionmaker
 
 from app.config.settings import settings
 from app.database.tenant_jwt import create_tenant_db_jwt, neon_jwk_startup_options
-from app.database.role_guard import V1_GUARD_SQL
+from app.database.role_guard import NEON_PROVIDER_SQL, TENANT_COVERAGE_SQL, V1_GUARD_SQL
 
 
 def connection_pool_kwargs() -> dict:
@@ -50,6 +50,12 @@ def initialize_neon_jwt_backend(dbapi_connection, connection_record=None) -> Non
     del connection_record
     try:
         with dbapi_connection.cursor() as cursor:
+            cursor.execute(TENANT_COVERAGE_SQL)
+            if cursor.fetchone()[0] is not True:
+                raise RuntimeError("Incomplete tenant RLS coverage")
+            cursor.execute(NEON_PROVIDER_SQL)
+            if cursor.fetchone()[0] is not True:
+                raise RuntimeError("Missing native Neon JWT routines")
             cursor.execute("SELECT auth.init()")
             cursor.fetchone()
         dbapi_connection.commit()
