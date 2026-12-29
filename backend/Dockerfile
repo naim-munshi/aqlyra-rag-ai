@@ -46,7 +46,12 @@ openssl rsa -in /sign/build.rsa -pubout -out /packages/build.rsa.pub
 version=3.56.0_pre20261228-r0
 for name in sqlite-libs sqlite sqlite-dev; do
     cd "/pkg/$name"
-    tar --format=ustar --owner=0 --group=0 --numeric-owner -cf - usr | abuild-tar --hash | gzip -n > /tmp/data.tar.gz
+    echo "Packing $name"
+    tar --format=posix --pax-option=exthdr.name=%d/PaxHeaders/%f,atime:=0,ctime:=0 \
+        --owner=0 --group=0 --numeric-owner -cf /tmp/files.tar usr
+    abuild-tar --hash --cut < /tmp/files.tar > /tmp/hashed.tar
+    dd if=/dev/zero bs=512 count=2 >> /tmp/hashed.tar
+    gzip -n -c /tmp/hashed.tar > /tmp/data.tar.gz
     {
         echo "pkgname = $name"
         echo "pkgver = $version"
@@ -65,9 +70,12 @@ for name in sqlite-libs sqlite sqlite-dev; do
         esac
         echo "datahash = $(sha256sum /tmp/data.tar.gz | cut -d' ' -f1)"
     } > .PKGINFO
-    tar --format=ustar --owner=0 --group=0 --numeric-owner -cf - .PKGINFO | abuild-tar --cut | gzip -n > control.tar.gz
-    abuild-sign -k /sign/build.rsa -p /packages/build.rsa.pub -t RSA256 control.tar.gz
-    cat control.tar.gz /tmp/data.tar.gz > "/packages/$name-$version.apk"
+    tar --format=ustar --owner=0 --group=0 --numeric-owner -cf /tmp/meta.tar .PKGINFO
+    abuild-tar --cut < /tmp/meta.tar | gzip -n > control.tar.gz
+    openssl dgst -sha256 -sign /sign/build.rsa -out .SIGN.RSA256.build.rsa.pub control.tar.gz
+    tar --format=ustar --owner=0 --group=0 --numeric-owner -cf /tmp/signature.tar .SIGN.RSA256.build.rsa.pub
+    abuild-tar --cut < /tmp/signature.tar | gzip -n > signature.tar.gz
+    cat signature.tar.gz control.tar.gz /tmp/data.tar.gz > "/packages/$name-$version.apk"
 done
 PACK
 
