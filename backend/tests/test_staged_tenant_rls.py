@@ -99,6 +99,16 @@ def test_tenant_rls_denies_missing_context_and_cross_user_reads_or_writes() -> N
                 return connection.exec_driver_sql(TENANT_COVERAGE_SQL).scalar_one()
 
             assert coverage() is True
+            # Connection admission runs before the tenant role switch.
+            connection.exec_driver_sql("CREATE ROLE aqlyra_api_login LOGIN NOINHERIT NOBYPASSRLS")
+            connection.exec_driver_sql("GRANT aqlyra_api_login TO CURRENT_USER")
+            with connection.begin_nested() as probe:
+                connection.exec_driver_sql("SET LOCAL ROLE aqlyra_api_login")
+                assert connection.exec_driver_sql(
+                    "SELECT has_schema_privilege(current_user, 'aqlyra_identity', 'USAGE')"
+                ).scalar_one() is False
+                assert coverage() is True
+                probe.rollback()
             for table in _SCOPED_TABLES:
                 for drift in (
                     f"ALTER TABLE public.{table} NO FORCE ROW LEVEL SECURITY",

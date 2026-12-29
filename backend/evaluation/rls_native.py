@@ -95,7 +95,8 @@ def verify(engine, subjects):
                         try:
                             db.execute(install, {"token": invalid})
                         except DBAPIError as exc:
-                            require(not exc.connection_invalidated, "lost connection")
+                            require(not exc.connection_invalidated and exc.orig.sqlstate == "23514",
+                                    "unexpected database error for " + reason)
                             sp.rollback()
                         else:
                             raise RuntimeError(reason + " accepted")

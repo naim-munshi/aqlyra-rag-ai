@@ -64,7 +64,15 @@ SELECT count(*) = 20 AND bool_and(
         SELECT 1 FROM pg_catalog.pg_depend d
         WHERE d.classid = 'pg_catalog.pg_policy'::pg_catalog.regclass
           AND d.objid = p.oid AND d.refclassid = 'pg_catalog.pg_proc'::pg_catalog.regclass
-          AND d.refobjid = pg_catalog.to_regprocedure('aqlyra_identity.current_tenant()')
+          -- API login has no USAGE on aqlyra_identity before SET LOCAL ROLE.
+          -- Resolve the exact zero-argument function via metadata only.
+          AND d.refobjid = (
+              SELECT f.oid FROM pg_catalog.pg_proc f
+              JOIN pg_catalog.pg_namespace ns ON ns.oid = f.pronamespace
+              WHERE ns.nspname = 'aqlyra_identity' AND f.proname = 'current_tenant'
+                AND f.pronargs = 0 AND f.prokind = 'f'
+                AND f.prorettype = 'pg_catalog.text'::pg_catalog.regtype
+          )
     )
     AND NOT EXISTS (
         SELECT 1 FROM pg_catalog.pg_policy extra
