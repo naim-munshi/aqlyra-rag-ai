@@ -53,6 +53,9 @@ jobs:
       - name: Verify pinned Pillow source and prepare auditable manifests
         run: |
           python - <<'PY'
+          import hashlib
+          import subprocess
+          import tempfile
           from io import BytesIO
           from pathlib import Path
           import re
@@ -65,7 +68,33 @@ jobs:
           )
           with urllib.request.urlopen(archive_url, timeout=45) as response:
               archive_bytes = response.read()
+          # Compare every archive file with the independently fetched pinned Git tree.
+          revision = archive_url.rsplit("/", 1)[1].removesuffix(".tar.gz")
+          with tempfile.TemporaryDirectory() as checkout:
+              subprocess.run(["git", "init", "-q", checkout], check=True)
+              subprocess.run(["git", "-C", checkout, "fetch", "-q", "--depth=1",
+                              "--filter=blob:none", "https://github.com/python-pillow/Pillow.git",
+                              revision], check=True, timeout=120)
+              tree = subprocess.check_output(["git", "-C", checkout, "ls-tree", "-rz", revision])
+          expected = {}
+          for entry in tree.split(b"\0"):
+              if entry:
+                  meta, name = entry.split(b"\t", 1)
+                  expected[name.decode()] = meta.split()[2].decode()
           with tarfile.open(fileobj=BytesIO(archive_bytes), mode="r:gz") as archive:
+              for item in archive:
+                  if item.isdir():
+                      continue
+                  if not item.isfile() or not item.name.startswith(f"Pillow-{revision}/"):
+                      raise SystemExit(f"Unexpected archive member: {item.name!r}")
+                  name = item.name.split("/", 1)[1]
+                  data = archive.extractfile(item).read()
+                  oid = hashlib.sha1(f"blob {len(data)}\0".encode() + data, usedforsecurity=False)
+                  if expected.pop(name, None) != oid.hexdigest():
+                      raise SystemExit(f"Archive differs from pinned Git tree: {name!r}")
+              if expected:
+                  raise SystemExit(f"Missing archive files: {list(expected)[:3]}")
+              print("Verified Pillow archive SHA256:", hashlib.sha256(archive_bytes).hexdigest())
               version_files = [
                   member for member in archive.getmembers()
                   if member.name.endswith("/src/PIL/_version.py")
