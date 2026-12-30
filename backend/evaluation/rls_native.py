@@ -122,6 +122,11 @@ def verify(engine, subjects):
             require(session.execute(text("SELECT id FROM public.users")).scalars().all() == [uid], "users")
             require(session.execute(text("SELECT count(*) FROM public.document_chunks")).scalar_one() == 500,
                     "chunks")
+            require(session.execute(text(
+                "SELECT count(*) FROM pg_catalog.pg_prepared_statements "
+                "WHERE NOT from_sql AND (statement LIKE 'WITH allowed AS MATERIALIZED%' "
+                "OR statement LIKE 'SELECT aqlyra_identity.install_jwt(%')"
+            )).scalar_one() == 0, "unexpected named transaction setup")
     print("NATIVE_JWT_PASS valid wrong-key expiry older-jti commit rollback same-backend isolation prepared-owner", flush=True)
 
 

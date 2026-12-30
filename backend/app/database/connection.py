@@ -353,13 +353,16 @@ def _bind_native_transaction(connection, user_id: str) -> None:
     # statements. The outer SQLAlchemy session still owns commit and rollback.
     try:
         with driver.cursor() as cursor:
+            # On a read-only rollback psycopg discards named statements.
+            # Use unnamed executions for these two single-use setup commands.
+            # Parameters are still bound separately from the SQL text.
             with driver.pipeline():
-                cursor.execute(_GUARD_STATEMENT, prepare=True)
+                cursor.execute(_GUARD_STATEMENT, prepare=False)
                 token = create_tenant_db_jwt(user_id)
             guard = cursor.fetchone()
             if guard is None or guard[0] is not True or guard[1] != _TENANT_ROLE:
                 raise RuntimeError("Neon JWT tenant RLS requires the isolated API login")
-            cursor.execute(_INSTALL_STATEMENT, (token,), prepare=True)
+            cursor.execute(_INSTALL_STATEMENT, (token,), prepare=False)
             subject = cursor.fetchone()
             if subject is None or subject[0] != user_id:
                 raise RuntimeError("Database rejected the Neon tenant JWT identity")

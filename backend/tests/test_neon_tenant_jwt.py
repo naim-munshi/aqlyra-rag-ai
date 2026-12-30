@@ -252,7 +252,7 @@ def test_native_guard_denial_never_sends_assertion(monkeypatch, guard):
     monkeypatch.setattr(database, "create_tenant_db_jwt", lambda _: "synthetic-token")
     with pytest.raises(RuntimeError, match="rejected"):
         database._bind_native_transaction(db, _TENANT_ONE)
-    cursor.execute.assert_called_once_with(database._GUARD_STATEMENT, prepare=True)
+    cursor.execute.assert_called_once_with(database._GUARD_STATEMENT, prepare=False)
     db.invalidate.assert_called_once_with()
 
 
@@ -269,3 +269,21 @@ def test_native_subject_mismatch_discards_switched_connection(monkeypatch):
     with pytest.raises(RuntimeError, match="rejected"):
         database._bind_native_transaction(db, _TENANT_ONE)
     db.invalidate.assert_called_once_with()
+
+
+def test_live_binding_keeps_driver_parameters_and_avoids_named_setup(monkeypatch):
+    from unittest.mock import MagicMock, call
+    from app.database import connection as database
+
+    db = MagicMock()
+    driver = db.connection.driver_connection
+    driver.autocommit = False
+    cursor = driver.cursor.return_value.__enter__.return_value
+    cursor.fetchone.side_effect = [(True, "aqlyra_tenant_runtime"), (_TENANT_ONE,)]
+    monkeypatch.setattr(database, "create_tenant_db_jwt", lambda _: "synthetic-token")
+    database._bind_native_transaction(db, _TENANT_ONE)
+    assert cursor.execute.call_args_list == [
+        call(database._GUARD_STATEMENT, prepare=False),
+        call(database._INSTALL_STATEMENT, ("synthetic-token",), prepare=False),
+    ]
+    db.invalidate.assert_not_called()
