@@ -258,13 +258,17 @@ def main():
         report.update(hosted_neon=not args.local, production_approved=False)
         print("RLS_NATIVE_LATENCY", json.dumps(report, sort_keys=True), flush=True)
         if args.local:
-            from evaluation.rls_one_call import local_trial
+            from evaluation.rls_one_call import local_trial, planned_trial
 
             single = local_trial(owner, tenant, subjects)
             print("ONE_CALL_LATENCY", json.dumps(single, sort_keys=True), flush=True)
+            planned = planned_trial(owner, tenant, subjects, verify)
+            print("PLANNED_GUARD_LATENCY", json.dumps(planned, sort_keys=True), flush=True)
             local_owner_index(owner, tenant, subjects)
             variant = measure_count_latency(owner, tenant, subjects, bind_authenticated_tenant)
             print("OWNER_INDEX_LATENCY", json.dumps(variant, sort_keys=True), flush=True)
+            combined = planned_trial(owner, tenant, subjects, verify)
+            print("PLANNED_INDEX_LATENCY", json.dumps(combined, sort_keys=True), flush=True)
             if not variant["performance_gate_met"]:
                 return 2
         return 0 if report["performance_gate_met"] else 2
