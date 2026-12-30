@@ -258,6 +258,10 @@ def main():
         report.update(hosted_neon=not args.local, production_approved=False)
         print("RLS_NATIVE_LATENCY", json.dumps(report, sort_keys=True), flush=True)
         if args.local:
+            from evaluation.rls_one_call import local_trial
+
+            single = local_trial(owner, tenant, subjects)
+            print("ONE_CALL_LATENCY", json.dumps(single, sort_keys=True), flush=True)
             local_owner_index(owner, tenant, subjects)
             variant = measure_count_latency(owner, tenant, subjects, bind_authenticated_tenant)
             print("OWNER_INDEX_LATENCY", json.dumps(variant, sort_keys=True), flush=True)
