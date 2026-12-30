@@ -237,3 +237,35 @@ def test_signer_rotation_uses_new_key_and_fresh_assertions(monkeypatch):
         assert _configured_signer.cache_info().currsize == 1
     finally:
         _configured_signer.cache_clear()
+
+
+@pytest.mark.parametrize("guard", [None, (False, None), (True, "wrong_role"), (None, "aqlyra_tenant_runtime")])
+def test_native_guard_denial_never_sends_assertion(monkeypatch, guard):
+    from unittest.mock import MagicMock
+    from app.database import connection as database
+
+    db = MagicMock()
+    driver = db.connection.driver_connection
+    driver.autocommit = False
+    cursor = driver.cursor.return_value.__enter__.return_value
+    cursor.fetchone.return_value = guard
+    monkeypatch.setattr(database, "create_tenant_db_jwt", lambda _: "synthetic-token")
+    with pytest.raises(RuntimeError, match="rejected"):
+        database._bind_native_transaction(db, _TENANT_ONE)
+    cursor.execute.assert_called_once_with(database._GUARD_STATEMENT, prepare=True)
+    db.invalidate.assert_called_once_with()
+
+
+def test_native_subject_mismatch_discards_switched_connection(monkeypatch):
+    from unittest.mock import MagicMock
+    from app.database import connection as database
+
+    db = MagicMock()
+    driver = db.connection.driver_connection
+    driver.autocommit = False
+    cursor = driver.cursor.return_value.__enter__.return_value
+    cursor.fetchone.side_effect = [(True, "aqlyra_tenant_runtime"), (_TENANT_TWO,)]
+    monkeypatch.setattr(database, "create_tenant_db_jwt", lambda _: "synthetic-token")
+    with pytest.raises(RuntimeError, match="rejected"):
+        database._bind_native_transaction(db, _TENANT_ONE)
+    db.invalidate.assert_called_once_with()

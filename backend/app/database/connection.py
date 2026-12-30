@@ -340,6 +340,35 @@ def require_bound_tenant(session: Session, user_id: str) -> None:
         raise PermissionError("Retrieval requires the authenticated tenant scope")
 
 
+_GUARD_STATEMENT = str(TRANSACTION_GUARD_SQL)
+_INSTALL_STATEMENT = "SELECT aqlyra_identity.install_jwt(%s)"
+
+
+def _bind_native_transaction(connection, user_id: str) -> None:
+    """Batch the implicit BEGIN with the live guard. Never queue an unchecked JWT."""
+    driver = connection.connection.driver_connection
+    if driver.autocommit:
+        raise RuntimeError("Tenant identity requires a transaction")
+    # psycopg's native cursors avoid ORM result construction for two fixed
+    # statements. The outer SQLAlchemy session still owns commit and rollback.
+    try:
+        with driver.cursor() as cursor:
+            with driver.pipeline():
+                cursor.execute(_GUARD_STATEMENT, prepare=True)
+                token = create_tenant_db_jwt(user_id)
+            guard = cursor.fetchone()
+            if guard is None or guard[0] is not True or guard[1] != _TENANT_ROLE:
+                raise RuntimeError("Neon JWT tenant RLS requires the isolated API login")
+            cursor.execute(_INSTALL_STATEMENT, (token,), prepare=True)
+            subject = cursor.fetchone()
+            if subject is None or subject[0] != user_id:
+                raise RuntimeError("Database rejected the Neon tenant JWT identity")
+    except Exception:
+        # No retry or fallback on a partial role switch, driver or token error.
+        connection.invalidate()
+        raise RuntimeError("Database rejected the tenant transaction") from None
+
+
 @event.listens_for(Session, "after_begin")
 def _install_scoped_tenant_role(
     session: Session, transaction, connection,
@@ -382,19 +411,7 @@ def _install_scoped_tenant_role(
                 raise RuntimeError("Nested transaction tenant verification failed")
             return
 
-        # Recheck the login and role membership for every top-level transaction.
-        # The guard performs the transaction-local role switch only on success.
-        guard = connection.execute(TRANSACTION_GUARD_SQL).one()
-        if guard[0] is not True or guard[1] != _TENANT_ROLE:
-            raise RuntimeError("Neon JWT tenant RLS requires the isolated API login")
-
-        token = create_tenant_db_jwt(user_id)
-        verified = connection.execute(
-            text("SELECT aqlyra_identity.install_jwt(:token)"),
-            {"token": token},
-        ).scalar_one_or_none()
-        if verified != user_id:
-            raise RuntimeError("Database rejected the Neon tenant JWT identity")
+        _bind_native_transaction(connection, user_id)
         return
 
     # Compatibility path for the old, staging-only mutable-GUC experiment.

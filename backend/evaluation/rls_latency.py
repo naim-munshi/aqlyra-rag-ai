@@ -61,6 +61,7 @@ def measure_count_latency(owner_engine, tenant_engine, subjects, bind_tenant):
         raise ValueError("Two distinct synthetic tenants required")
     samples = {"baseline_ms": [], "signed_ms": []}
     phase_samples = {"signed_setup_ms": [], "signed_statement_ms": []}
+    remaining_ns = []
     for i in range(35):
         subject = subjects[i % 2]
         for label, db_engine in (("baseline_ms",owner_engine),("signed_ms",tenant_engine)):
@@ -81,10 +82,16 @@ def measure_count_latency(owner_engine, tenant_engine, subjects, bind_tenant):
                         phase_samples["signed_setup_ms"].append((ready-start)/1_000_000)
                         phase_samples["signed_statement_ms"].append((finished-ready)/1_000_000)
             if i >= 5:
-                samples[label].append(perf_counter_ns()-start)
+                elapsed = perf_counter_ns()-start
+                samples[label].append(elapsed)
+                if label == "signed_ms":
+                    remaining_ns.append(elapsed - (ready - start))
     report = summarize_count_samples(samples)
     report["phase_diagnostics"] = {
         label: {"p50":percentile(values,.5), "p95":percentile(values,.95)}
         for label,values in phase_samples.items()
     }
+    # Subtract within each sample, never subtract independent percentiles.
+    # Diagnostic only. The pass condition above uses both complete arms.
+    report["after_setup_p95_ns"] = sorted(remaining_ns)[28]
     return report
