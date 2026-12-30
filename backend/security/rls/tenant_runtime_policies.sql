@@ -14,7 +14,7 @@ ALTER TABLE public.users FORCE ROW LEVEL SECURITY;
 
 GRANT SELECT, INSERT, UPDATE, DELETE ON TABLE public.documents TO aqlyra_tenant_runtime;
 
-CREATE POLICY aqlyra_tenant_scope ON public.documents FOR ALL TO aqlyra_tenant_runtime USING (user_id = aqlyra_identity.current_tenant()) WITH CHECK (user_id = aqlyra_identity.current_tenant());
+CREATE POLICY aqlyra_tenant_scope ON public.documents FOR ALL TO aqlyra_tenant_runtime USING (user_id = (SELECT aqlyra_identity.current_tenant())) WITH CHECK (user_id = (SELECT aqlyra_identity.current_tenant()));
 
 ALTER TABLE public.documents ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.documents FORCE ROW LEVEL SECURITY;
@@ -56,14 +56,14 @@ ALTER TABLE public.study_cases FORCE ROW LEVEL SECURITY;
 
 GRANT SELECT, INSERT, UPDATE, DELETE ON TABLE public.document_units TO aqlyra_tenant_runtime;
 
-CREATE POLICY aqlyra_tenant_scope ON public.document_units FOR ALL TO aqlyra_tenant_runtime USING (EXISTS (SELECT 1 FROM public.documents d WHERE d.id = document_id AND d.user_id = aqlyra_identity.current_tenant())) WITH CHECK (EXISTS (SELECT 1 FROM public.documents d WHERE d.id = document_id AND d.user_id = aqlyra_identity.current_tenant()));
+CREATE POLICY aqlyra_tenant_scope ON public.document_units FOR ALL TO aqlyra_tenant_runtime USING (EXISTS (SELECT 1 FROM public.documents d WHERE d.id = document_id AND d.user_id = (SELECT aqlyra_identity.current_tenant()))) WITH CHECK (EXISTS (SELECT 1 FROM public.documents d WHERE d.id = document_id AND d.user_id = (SELECT aqlyra_identity.current_tenant())));
 
 ALTER TABLE public.document_units ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.document_units FORCE ROW LEVEL SECURITY;
 
 GRANT SELECT, INSERT, UPDATE, DELETE ON TABLE public.document_chunks TO aqlyra_tenant_runtime;
 
-CREATE POLICY aqlyra_tenant_scope ON public.document_chunks FOR ALL TO aqlyra_tenant_runtime USING (EXISTS (SELECT 1 FROM public.documents d WHERE d.id = document_chunks.document_id AND d.user_id = aqlyra_identity.current_tenant()) AND (document_unit_id IS NULL OR EXISTS (SELECT 1 FROM public.document_units u WHERE u.id = document_chunks.document_unit_id AND u.document_id = document_chunks.document_id))) WITH CHECK (EXISTS (SELECT 1 FROM public.documents d WHERE d.id = document_chunks.document_id AND d.user_id = aqlyra_identity.current_tenant()) AND (document_unit_id IS NULL OR EXISTS (SELECT 1 FROM public.document_units u WHERE u.id = document_chunks.document_unit_id AND u.document_id = document_chunks.document_id)));
+CREATE POLICY aqlyra_tenant_scope ON public.document_chunks FOR ALL TO aqlyra_tenant_runtime USING (EXISTS (SELECT 1 FROM public.documents d WHERE d.id = document_chunks.document_id AND d.user_id = (SELECT aqlyra_identity.current_tenant())) AND (document_unit_id IS NULL OR EXISTS (SELECT 1 FROM public.document_units u WHERE u.id = document_chunks.document_unit_id AND u.document_id = document_chunks.document_id))) WITH CHECK (EXISTS (SELECT 1 FROM public.documents d WHERE d.id = document_chunks.document_id AND d.user_id = (SELECT aqlyra_identity.current_tenant())) AND (document_unit_id IS NULL OR EXISTS (SELECT 1 FROM public.document_units u WHERE u.id = document_chunks.document_unit_id AND u.document_id = document_chunks.document_id)));
 
 ALTER TABLE public.document_chunks ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.document_chunks FORCE ROW LEVEL SECURITY;

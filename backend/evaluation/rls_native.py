@@ -83,6 +83,17 @@ def verify(engine, subjects):
             require(db.execute(current).scalar_one() is None, "stale identity")
             token = create_tenant_db_jwt(uid)
             require(db.execute(install, {"token": token}).scalar_one() == uid, "subject")
+            # Check owners on a reused plan, even when both counts match.
+            if index == 0:
+                db.exec_driver_sql(
+                    "PREPARE aqlyra_check_owners AS "
+                    "SELECT d.user_id, count(*) FROM public.document_chunks c "
+                    "JOIN public.documents d ON d.id=c.document_id GROUP BY d.user_id"
+                )
+            require(db.exec_driver_sql("EXECUTE aqlyra_check_owners").all()
+                    == [(uid, 500)], "prepared statement crossed subjects")
+            if index == 2:
+                db.exec_driver_sql("DEALLOCATE aqlyra_check_owners")
             if index == 0:
                 first = token
             if index == 1:
@@ -111,7 +122,7 @@ def verify(engine, subjects):
             require(session.execute(text("SELECT id FROM public.users")).scalars().all() == [uid], "users")
             require(session.execute(text("SELECT count(*) FROM public.document_chunks")).scalar_one() == 500,
                     "chunks")
-    print("NATIVE_JWT_PASS valid wrong-key expiry older-jti commit rollback same-backend isolation", flush=True)
+    print("NATIVE_JWT_PASS valid wrong-key expiry older-jti commit rollback same-backend isolation prepared-owner", flush=True)
 
 
 def main():
