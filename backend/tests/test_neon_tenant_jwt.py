@@ -192,3 +192,48 @@ def test_connection_refuses_partial_rls_or_untrusted_provider(coverage, provider
     db.close.assert_called_once_with()
     db.commit.assert_not_called()
     assert all(call.args[0] != "SELECT auth.init()" for call in cursor.execute.call_args_list)
+
+
+@pytest.mark.parametrize("fail", [False, True])
+def test_jwt_reset_is_standalone_and_failure_closes_connection(fail):
+    from unittest.mock import MagicMock
+
+    db = MagicMock()
+    db.autocommit = False
+    cursor = db.cursor.return_value.__enter__.return_value
+
+    def reset(sql):
+        assert db.autocommit is True
+        assert sql == "RESET pg_session_jwt.jwt"
+        if fail:
+            raise RuntimeError("reset failed")
+
+    cursor.execute.side_effect = reset
+    clear_neon_jwt_backend(db)
+    db.rollback.assert_called_once_with()
+    cursor.execute.assert_called_once_with("RESET pg_session_jwt.jwt")
+    assert db.autocommit is False
+    assert db.close.call_count == int(fail)
+
+
+def test_signer_rotation_uses_new_key_and_fresh_assertions(monkeypatch):
+    from pydantic import SecretStr
+    from app.config.settings import settings
+    from app.database.tenant_jwt import _configured_signer
+
+    _configured_signer.cache_clear()
+    try:
+        tokens = []
+        for seed in (_TEST_SEED, bytes(reversed(range(32))).hex()):
+            monkeypatch.setattr(settings, "TENANT_RLS_NEON_JWT_PRIVATE_KEY_HEX", SecretStr(seed))
+            raw = base64.urlsafe_b64decode(public_jwk(seed)["x"] + "=")
+            key = Ed25519PublicKey.from_public_bytes(raw)
+            for subject in (_TENANT_ONE, _TENANT_TWO):
+                token = create_tenant_db_jwt(subject)
+                claims = jwt.decode(token, key, algorithms=["EdDSA"], options={"verify_jti": False})
+                assert claims["sub"] == subject
+                tokens.append(claims["jti"])
+        assert tokens == sorted(set(tokens))
+        assert _configured_signer.cache_info().currsize == 1
+    finally:
+        _configured_signer.cache_clear()

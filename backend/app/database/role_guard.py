@@ -1,7 +1,7 @@
 """Fail-closed guard for the restricted Neon tenant database login."""
 from sqlalchemy import text
 
-GUARD_CTE = (
+_ROLE_CHECKS = (
     "WITH allowed AS MATERIALIZED (SELECT oid,rolname,rolsuper,rolbypassrls,"
     "rolcreaterole,rolcreatedb,rolreplication,rolcanlogin,rolinherit FROM pg_catalog.pg_roles "
     "WHERE rolname IN ('aqlyra_api_login','aqlyra_tenant_runtime')), "
@@ -17,6 +17,20 @@ GUARD_CTE = (
     "AND NOT pg_catalog.has_database_privilege(session_user,pg_catalog.current_database(),'CREATE') "
     "AND NOT EXISTS (SELECT 1 FROM pg_catalog.pg_namespace n WHERE n.nspname='public' "
     "AND pg_catalog.has_schema_privilege(session_user,n.oid,'CREATE')) "
+)
+
+# At admission verify the concrete catalogs as well as ownership dependencies.
+# In every transaction PostgreSQL maintains owner edges for non-pinned roles.
+# Reject *any* ownership across databases, including objects outside public.
+# No role decision or JWT is reused across transactions.
+_OWNER_CHECK = (
+    "AND NOT EXISTS (SELECT 1 FROM allowed WHERE oid < 16384) "
+    "AND NOT EXISTS (SELECT 1 FROM pg_catalog.pg_shdepend dep "
+    "JOIN allowed a ON dep.refobjid=a.oid "
+    "WHERE dep.refclassid='pg_catalog.pg_authid'::pg_catalog.regclass AND dep.deptype='o') "
+)
+
+GUARD_CTE = _ROLE_CHECKS + _OWNER_CHECK + (
     "AND NOT EXISTS (SELECT 1 FROM pg_catalog.pg_namespace n JOIN allowed a ON a.oid=n.nspowner "
     "WHERE pg_catalog.left(n.nspname,3)<>'pg_' AND n.nspname<>'information_schema') "
     "AND NOT EXISTS (SELECT 1 FROM pg_catalog.pg_class c JOIN pg_catalog.pg_namespace n ON n.oid=c.relnamespace "
@@ -29,11 +43,15 @@ GUARD_CTE = (
 # One round trip checks the unswitched login, its complete reachable role
 # boundary, ownership and privilege flags, then sets the transaction-local role.
 # No xid allocation, signing coordinates, or authorization cache is involved.
-V1_GUARD_SQL = text(
-    GUARD_CTE + "SELECT safe,CASE WHEN safe THEN "
+_SWITCH = (
+    "SELECT safe,CASE WHEN safe THEN "
     "pg_catalog.set_config('role','aqlyra_tenant_runtime',true) ELSE NULL END "
     "FROM checked"
 )
+
+V1_GUARD_SQL = text(GUARD_CTE + _SWITCH)
+ADMISSION_SQL = GUARD_CTE + "SELECT safe FROM checked"
+TRANSACTION_GUARD_SQL = text(_ROLE_CHECKS + _OWNER_CHECK + "AS safe) " + _SWITCH)
 
 # Run on physical connection admission. This checks coverage, not expression
 # equivalence. The independent catalog fingerprint audit remains required.

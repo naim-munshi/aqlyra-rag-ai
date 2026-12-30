@@ -8,7 +8,9 @@ from sqlalchemy.orm import Session, sessionmaker
 
 from app.config.settings import settings
 from app.database.tenant_jwt import create_tenant_db_jwt, neon_jwk_startup_options
-from app.database.role_guard import NEON_PROVIDER_SQL, TENANT_COVERAGE_SQL, V1_GUARD_SQL
+from app.database.role_guard import (
+    ADMISSION_SQL, NEON_PROVIDER_SQL, TENANT_COVERAGE_SQL, TRANSACTION_GUARD_SQL,
+)
 
 
 def connection_pool_kwargs() -> dict:
@@ -56,6 +58,9 @@ def initialize_neon_jwt_backend(dbapi_connection, connection_record=None) -> Non
             cursor.execute(NEON_PROVIDER_SQL)
             if cursor.fetchone()[0] is not True:
                 raise RuntimeError("Missing native Neon JWT routines")
+            cursor.execute(ADMISSION_SQL)
+            if cursor.fetchone()[0] is not True:
+                raise RuntimeError("Unsafe Neon API login")
             cursor.execute("SELECT auth.init()")
             cursor.fetchone()
         dbapi_connection.commit()
@@ -71,9 +76,15 @@ def clear_neon_jwt_backend(dbapi_connection, connection_record=None) -> None:
         return
     try:
         dbapi_connection.rollback()
-        with dbapi_connection.cursor() as cursor:
-            cursor.execute("RESET pg_session_jwt.jwt")
-        dbapi_connection.commit()
+        # RESET must persist outside the completed transaction. Send it as
+        # one standalone statement and restore the driver's original mode.
+        previous = dbapi_connection.autocommit
+        dbapi_connection.autocommit = True
+        try:
+            with dbapi_connection.cursor() as cursor:
+                cursor.execute("RESET pg_session_jwt.jwt")
+        finally:
+            dbapi_connection.autocommit = previous
     except Exception:
         # A connection whose JWT could not be reset must never be reused.
         dbapi_connection.close()
@@ -373,7 +384,7 @@ def _install_scoped_tenant_role(
 
         # Recheck the login and role membership for every top-level transaction.
         # The guard performs the transaction-local role switch only on success.
-        guard = connection.execute(V1_GUARD_SQL).one()
+        guard = connection.execute(TRANSACTION_GUARD_SQL).one()
         if guard[0] is not True or guard[1] != _TENANT_ROLE:
             raise RuntimeError("Neon JWT tenant RLS requires the isolated API login")
 

@@ -11,6 +11,7 @@ from uuid import uuid4
 from sqlalchemy import text
 
 from conftest import test_engine
+from app.database.role_guard import TRANSACTION_GUARD_SQL, V1_GUARD_SQL
 
 RLS = Path(__file__).resolve().parents[1] / "security" / "rls"
 
@@ -80,9 +81,29 @@ def test_tenant_runtime_uses_neon_identity_and_least_privilege_service_roles(mon
                     VALUES (:id,:email,:id,'synthetic',true,0,now(),now())
                 """), {"id": owner, "email": owner + "@example.invalid"})
 
+            # Drift after admission must be seen on the very next transaction.
+            # Compare both guard paths for both principals, including DDL in
+            # a schema that is not on the normal application search path.
+            connection.exec_driver_sql("CREATE SCHEMA ownership_probe")
+            connection.exec_driver_sql("CREATE TABLE ownership_probe.t (id int)")
+            connection.exec_driver_sql(
+                "CREATE FUNCTION ownership_probe.f() RETURNS int LANGUAGE sql AS 'SELECT 1'"
+            )
+            for role in ("aqlyra_api_login", "aqlyra_tenant_runtime"):
+                for obj in ("SCHEMA ownership_probe", "TABLE ownership_probe.t",
+                            "FUNCTION ownership_probe.f()"):
+                    with connection.begin_nested() as probe:
+                        connection.exec_driver_sql(f"ALTER {obj} OWNER TO {role}")
+                        connection.exec_driver_sql("SET LOCAL SESSION AUTHORIZATION aqlyra_api_login")
+                        for guard in (V1_GUARD_SQL, TRANSACTION_GUARD_SQL):
+                            assert tuple(connection.execute(guard).one()) == (False, None), (role, obj)
+                        probe.rollback()
+
             # Emulate the DB login only after the synthetic fixtures are inserted.
             connection.exec_driver_sql("SET LOCAL SESSION AUTHORIZATION aqlyra_api_login")
-            connection.exec_driver_sql("SET LOCAL ROLE aqlyra_tenant_runtime")
+            assert tuple(connection.execute(TRANSACTION_GUARD_SQL).one()) == (
+                True, "aqlyra_tenant_runtime"
+            )
             assert connection.execute(text(
                 "SELECT session_user='aqlyra_api_login' AND current_user='aqlyra_tenant_runtime'"
             )).scalar_one() is True

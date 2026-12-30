@@ -11,6 +11,7 @@ import json
 import re
 import threading
 import time
+from functools import lru_cache
 from uuid import UUID
 
 import jwt
@@ -71,6 +72,12 @@ def _next_jti() -> int:
         return _LAST_JTI
 
 
+@lru_cache(maxsize=1)
+def _configured_signer(seed: bytes) -> Ed25519PrivateKey:
+    """Reuse only the configured signing key. A new seed replaces the old key."""
+    return Ed25519PrivateKey.from_private_bytes(seed)
+
+
 def create_tenant_db_jwt(
     tenant_id: str,
     *,
@@ -97,7 +104,11 @@ def create_tenant_db_jwt(
     if type(ttl) is not int or not 60 <= ttl <= 300:
         raise ValueError("Neon tenant JWT TTL must be between 60 and 300 seconds")
 
-    private_key = Ed25519PrivateKey.from_private_bytes(_private_seed(key_hex))
+    seed = _private_seed(key_hex)
+    private_key = (
+        _configured_signer(seed) if key_hex is None
+        else Ed25519PrivateKey.from_private_bytes(seed)
+    )
     return jwt.encode(
         {
             "sub": canonical_id,
