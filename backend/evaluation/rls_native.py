@@ -125,6 +125,87 @@ def verify(engine, subjects):
     print("NATIVE_JWT_PASS valid wrong-key expiry older-jti commit rollback same-backend isolation prepared-owner", flush=True)
 
 
+def local_owner_index(owner, tenant, subjects):
+    """CI-only comparison on the disposable fixture, never installed on Neon."""
+    require(os.getenv("GITHUB_ACTIONS") == "true" and owner.url == make_url(LOCAL),
+            "unexpected local index target")
+    tenant.dispose()
+    with owner.begin() as db:
+        require(db.exec_driver_sql(
+            "SELECT current_database()='native_rls_test' AND session_user='postgres' "
+            "AND inet_server_addr()='127.0.0.1'::inet AND inet_server_port()=55432"
+        ).scalar_one(), "non-local experiment")
+        ddl = """
+            ALTER TABLE public.document_chunks ADD COLUMN tenant_id varchar;
+            UPDATE public.document_chunks c SET tenant_id=d.user_id
+                FROM public.documents d WHERE d.id=c.document_id;
+            ALTER TABLE public.documents ADD CONSTRAINT ci_document_owner UNIQUE (user_id,id);
+            ALTER TABLE public.document_chunks
+                ALTER COLUMN tenant_id SET NOT NULL,
+                ALTER COLUMN tenant_id SET DEFAULT aqlyra_identity.current_tenant(),
+                ADD CONSTRAINT ci_chunk_owner FOREIGN KEY (tenant_id,document_id)
+                    REFERENCES public.documents(user_id,id) ON DELETE CASCADE;
+            CREATE INDEX ci_chunks_by_owner ON public.document_chunks(tenant_id,document_id)
+                INCLUDE (document_unit_id);
+            ALTER POLICY aqlyra_tenant_scope ON public.document_chunks
+            USING (
+                tenant_id = (SELECT aqlyra_identity.current_tenant())
+                AND (document_unit_id IS NULL OR EXISTS (
+                    SELECT 1 FROM public.document_units u
+                    WHERE u.id=document_chunks.document_unit_id
+                      AND u.document_id=document_chunks.document_id))
+            )
+            WITH CHECK (
+                tenant_id = (SELECT aqlyra_identity.current_tenant())
+                AND document_id IN (SELECT d.id FROM public.documents d
+                                    WHERE d.user_id=(SELECT aqlyra_identity.current_tenant()))
+                AND (document_unit_id IS NULL OR EXISTS (
+                    SELECT 1 FROM public.document_units u
+                    WHERE u.id=document_chunks.document_unit_id
+                      AND u.document_id=document_chunks.document_id))
+            );
+            ANALYZE public.documents;
+            ANALYZE public.document_chunks
+        """
+        with db.connection.driver_connection.cursor() as cursor:
+            cursor.execute(ddl, prepare=False)
+        require(db.exec_driver_sql(
+            "SELECT count(*) FROM public.document_chunks WHERE tenant_id IS NOT NULL"
+        ).scalar_one() == 1000, "missing owner")
+        for uid in subjects:
+            other = next(x for x in subjects if x != uid)
+            try:
+                with db.begin_nested():
+                    db.execute(text(
+                        "UPDATE public.document_chunks SET tenant_id=:other "
+                        "WHERE id=(SELECT id FROM public.document_chunks WHERE tenant_id=:uid LIMIT 1)"
+                    ), {"uid": uid, "other": other})
+            except DBAPIError as exc:
+                require(exc.orig.sqlstate == "23503" and exc.orig.diag.constraint_name == "ci_chunk_owner",
+                        "unexpected foreign key failure")
+            else:
+                raise RuntimeError("inconsistent chunk owner accepted")
+    verify(tenant, subjects)
+    for uid in subjects:
+        other = next(x for x in subjects if x != uid)
+        with Session(tenant) as session:
+            bind_authenticated_tenant(session, uid)
+            require(session.execute(text(
+                "SELECT DISTINCT tenant_id FROM public.document_chunks"
+            )).scalars().all() == [uid], "wrong visible tenant")
+            try:
+                with session.begin_nested():
+                    session.execute(text(
+                        "UPDATE public.document_chunks SET tenant_id=:other WHERE id="
+                        "(SELECT id FROM public.document_chunks LIMIT 1)"
+                    ), {"other": other})
+            except DBAPIError as exc:
+                require(exc.orig.sqlstate == "42501", "unexpected owner reassignment failure")
+            else:
+                raise RuntimeError("tenant changed a chunk owner")
+    print("CHUNK_OWNER_CHECKS_PASS foreign-key owner-write prepared-plan", flush=True)
+
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--local", action="store_true")
@@ -171,6 +252,12 @@ def main():
         report = measure_count_latency(owner, tenant, subjects, bind_authenticated_tenant)
         report.update(hosted_neon=not args.local, production_approved=False)
         print("RLS_NATIVE_LATENCY", json.dumps(report, sort_keys=True), flush=True)
+        if args.local:
+            local_owner_index(owner, tenant, subjects)
+            variant = measure_count_latency(owner, tenant, subjects, bind_authenticated_tenant)
+            print("OWNER_INDEX_LATENCY", json.dumps(variant, sort_keys=True), flush=True)
+            if not variant["performance_gate_met"]:
+                return 2
         return 0 if report["performance_gate_met"] else 2
     finally:
         tenant.dispose()

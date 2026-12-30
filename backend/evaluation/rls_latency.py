@@ -62,14 +62,39 @@ def measure_count_latency(owner_engine, tenant_engine, subjects, bind_tenant):
     samples = {"baseline_ms": [], "signed_ms": []}
     phase_samples = {"signed_setup_ms": [], "signed_statement_ms": []}
     remaining_ns = []
+    # Observe SQLAlchemy pool checkout after its pre-ping and before binding.
+    # Same observer on both arms. Never change pool, transaction or query settings.
+    from sqlalchemy import event
+    checkout = []
+
+    def stamp(*_):
+        checkout.append(perf_counter_ns())
+
+    for engine in (owner_engine, tenant_engine):
+        event.listen(engine, "checkout", stamp)
+    try:
+        return _sample(owner_engine, tenant_engine, subjects, bind_tenant,
+                       samples, phase_samples, remaining_ns, checkout)
+    finally:
+        for engine in (owner_engine, tenant_engine):
+            event.remove(engine, "checkout", stamp)
+
+
+def _sample(owner_engine, tenant_engine, subjects, bind_tenant,
+            samples, phase_samples, remaining_ns, checkout):
+    for name in ("baseline_checkout", "baseline_cleanup", "signed_checkout",
+                 "signed_bind", "signed_cleanup"):
+        phase_samples[name + "_ms"] = []
     for i in range(35):
         subject = subjects[i % 2]
         for label, db_engine in (("baseline_ms",owner_engine),("signed_ms",tenant_engine)):
+            checkout.clear()
             start = perf_counter_ns()
             if label == "baseline_ms":
                 with db_engine.connect() as raw:
                     if raw.execute(COUNT_QUERY,{"subject":subject}).scalar_one() != 500:
                         raise RuntimeError("Unexpected synthetic baseline row count")
+                    finished = perf_counter_ns()
             else:
                 with Session(db_engine) as session:
                     bind_tenant(session,subject)
@@ -78,13 +103,19 @@ def measure_count_latency(owner_engine, tenant_engine, subjects, bind_tenant):
                     if session.execute(COUNT_QUERY,{"subject":subject}).scalar_one() != 500:
                         raise RuntimeError("Unexpected synthetic signed row count")
                     finished = perf_counter_ns()
-                    if i >= 5:
-                        phase_samples["signed_setup_ms"].append((ready-start)/1_000_000)
-                        phase_samples["signed_statement_ms"].append((finished-ready)/1_000_000)
+            end = perf_counter_ns()
+            if len(checkout) != 1:
+                raise RuntimeError("Expected one physical checkout per transaction")
             if i >= 5:
-                elapsed = perf_counter_ns()-start
+                elapsed = end-start
+                arm = label.removesuffix("_ms")
+                phase_samples[arm+"_checkout_ms"].append((checkout[0]-start)/1_000_000)
+                phase_samples[arm+"_cleanup_ms"].append((end-finished)/1_000_000)
                 samples[label].append(elapsed)
                 if label == "signed_ms":
+                    phase_samples["signed_setup_ms"].append((ready-start)/1_000_000)
+                    phase_samples["signed_statement_ms"].append((finished-ready)/1_000_000)
+                    phase_samples["signed_bind_ms"].append((ready-checkout[0])/1_000_000)
                     remaining_ns.append(elapsed - (ready - start))
     report = summarize_count_samples(samples)
     report["phase_diagnostics"] = {
