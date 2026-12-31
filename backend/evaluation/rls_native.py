@@ -292,6 +292,82 @@ def check_pinned_identity(tenant, subjects):
     print("PINNED_IDENTITY_PASS absent-key alternate-key reader-isolation commit rollback", flush=True)
 
 
+def local_unit_pairs(owner, tenant, subjects):
+    """Test a set-based unit lookup on the disposable, pinned owner-index fixture."""
+    from evaluation.rls_one_call import planned_trial
+
+    require(os.getenv("GITHUB_ACTIONS") == "true" and owner.url == make_url(LOCAL),
+            "unexpected pair trial target")
+    tenant.dispose()
+    with owner.begin() as db:
+        require(db.exec_driver_sql(
+            "SELECT current_database()='native_rls_test' AND session_user='postgres' "
+            "AND inet_server_addr()='127.0.0.1'::inet AND inet_server_port()=55432"
+        ).scalar_one(), "non-local pair trial")
+        # Only replace USING. Keep the original explicit WITH CHECK intact.
+        db.exec_driver_sql("""
+            ALTER POLICY aqlyra_tenant_scope ON public.document_chunks USING (
+                tenant_id = (SELECT aqlyra_identity.current_tenant())
+                AND (document_unit_id IS NULL OR
+                     (document_unit_id, document_id) IN
+                     (SELECT u.id, u.document_id FROM public.document_units u))
+            )
+        """)
+    report = planned_trial(owner, tenant, subjects, verify)
+    # Only after measuring the unchanged fixture, exercise non-null references.
+    with owner.begin() as db:
+        units = []
+        for uid in subjects:
+            doc = db.execute(text(
+                "SELECT id FROM public.documents WHERE user_id=:uid ORDER BY id LIMIT 1"
+            ), {"uid": uid}).scalar_one()
+            unit = str(uuid4())
+            units.append((doc, unit))
+            db.execute(text("""
+                INSERT INTO public.document_units
+                    (id,document_id,unit_index,unit_type,source_label,content,content_hash,
+                     char_count,word_count,created_at,updated_at,unit_metadata)
+                VALUES (:unit,:doc,1,'text','synthetic','test',:digest,4,1,now(),now(),'{}')
+            """), {"unit": unit, "doc": doc, "digest": sha256(unit.encode()).hexdigest()})
+        doc, unit = units[0]
+        rows = db.execute(text("""
+            SELECT id FROM public.document_chunks WHERE document_id=:doc ORDER BY id LIMIT 3
+        """), {"doc": doc}).scalars().all()
+        other_doc = db.execute(text("""
+            SELECT id FROM public.document_chunks WHERE tenant_id=:uid AND document_id<>:doc
+            ORDER BY id LIMIT 1
+        """), {"uid": subjects[0], "doc": doc}).scalar_one()
+        update = text("UPDATE public.document_chunks SET document_unit_id=:ref WHERE id=:id")
+        db.execute(update, {"ref": unit, "id": rows[0]})
+        for chunk, ref in ((rows[1], units[1][1]), (other_doc, unit)):
+            try:
+                with db.begin_nested():
+                    db.execute(update, {"ref": ref, "id": chunk})
+            except DBAPIError as exc:
+                require(exc.orig.sqlstate == "23503", "unexpected unit FK error")
+            else:
+                raise RuntimeError("mismatched document unit accepted")
+    for i, uid in enumerate(subjects):
+        with Session(tenant) as session:
+            bind_authenticated_tenant(session, uid)
+            visible = set(session.execute(text("SELECT id FROM public.document_chunks")).scalars())
+            require(len(visible) == 500, "unexpected pair coverage")
+            require(visible.intersection([*rows, other_doc]) == (set(rows + [other_doc]) if i == 0 else set()),
+                    "unit or tenant mismatch")
+            if i == 0:
+                try:
+                    with session.begin_nested():
+                        session.execute(text(
+                            "UPDATE public.document_chunks SET document_unit_id=:ref WHERE id=:id"
+                        ), {"ref": units[1][1], "id": rows[2]})
+                except DBAPIError as exc:
+                    require(exc.orig.sqlstate == "42501", "unexpected pair denial")
+                else:
+                    raise RuntimeError("cross-tenant unit write accepted")
+    print("UNIT_PAIR_PASS valid null wrong-document wrong-tenant denied-write", flush=True)
+    return report
+
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--local", action="store_true")
@@ -366,7 +442,9 @@ def main():
             print("PLANNED_INDEX_LATENCY", json.dumps(combined, sort_keys=True), flush=True)
             pinned = pinned_identity_trial(owner, tenant, subjects, key)
             print("PINNED_IDENTITY_LATENCY", json.dumps(pinned, sort_keys=True), flush=True)
-            if not variant["performance_gate_met"] or not pinned["performance_gate_met"]:
+            pairs = local_unit_pairs(owner, tenant, subjects)
+            print("UNIT_PAIR_LATENCY", json.dumps(pairs, sort_keys=True), flush=True)
+            if not all(item["performance_gate_met"] for item in (variant, pinned, pairs)):
                 return 2
         return 0 if report["performance_gate_met"] else 2
     finally:
