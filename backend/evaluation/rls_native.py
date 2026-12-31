@@ -211,6 +211,87 @@ def local_owner_index(owner, tenant, subjects):
     print("CHUNK_OWNER_CHECKS_PASS foreign-key owner-write prepared-plan", flush=True)
 
 
+def pinned_identity_trial(owner, tenant, subjects, key):
+    """Disposable only. Anchor the public key in the DB, never in caller claims."""
+    from psycopg import sql
+    from evaluation.rls_one_call import planned_trial
+
+    require(os.getenv("GITHUB_ACTIONS") == "true" and owner.url == make_url(LOCAL),
+            "unexpected key binding target")
+    tenant.dispose()
+    public_key = neon_jwk_startup_options(key).partition("=")[2]
+    require(set(json.loads(public_key)) == {"kty", "crv", "x"}, "public JWK only")
+    # Same function OIDs, owners, grants and policies. No signing seed or private
+    # material enters SQL. The extension still validates every fresh assertion.
+    with owner.begin() as db:
+        require(db.exec_driver_sql(
+            "SELECT current_database()='native_rls_test' AND session_user='postgres' "
+            "AND inet_server_addr()='127.0.0.1'::inet AND inet_server_port()=55432"
+        ).scalar_one(), "unexpected key binding database")
+        with db.connection.driver_connection.cursor() as cursor:
+            cursor.execute(sql.SQL("""
+                CREATE OR REPLACE FUNCTION aqlyra_identity.current_tenant()
+                RETURNS text LANGUAGE sql STABLE SECURITY INVOKER
+                SET search_path = pg_catalog, auth, pg_temp AS $tenant$
+                    SELECT CASE WHEN current_setting('pg_session_jwt.jwk',true) = {jwk}
+                           THEN auth.user_id() ELSE NULL END
+                $tenant$;
+                CREATE OR REPLACE FUNCTION aqlyra_identity.install_jwt(token text)
+                RETURNS text LANGUAGE plpgsql VOLATILE SECURITY INVOKER
+                SET search_path = pg_catalog, auth, pg_temp AS $install$
+                DECLARE verified text;
+                BEGIN
+                    IF session_user <> 'aqlyra_api_login' OR current_user <> 'aqlyra_tenant_runtime'
+                       OR current_setting('pg_session_jwt.jwk',true) IS DISTINCT FROM {jwk}
+                    THEN RETURN NULL; END IF;
+                    PERFORM auth.jwt_session_init(token);
+                    verified := auth.user_id();
+                    RESET pg_session_jwt.jwt;
+                    PERFORM set_config('pg_session_jwt.jwt', token, true);
+                    IF verified IS NULL OR aqlyra_identity.current_tenant() IS DISTINCT FROM verified
+                    THEN RAISE EXCEPTION 'identity mismatch' USING ERRCODE='28000'; END IF;
+                    RETURN verified;
+                END;
+                $install$;
+            """).format(jwk=sql.Literal(public_key)), prepare=False)
+
+    for alternate in (None, secrets.token_hex(32)):
+        opts = {"options": neon_jwk_startup_options(alternate)} if alternate else {}
+        probe = create_engine(tenant.url, connect_args=opts, hide_parameters=True)
+        try:
+            with probe.connect() as db:
+                if alternate:
+                    db.exec_driver_sql("SELECT auth.init()")
+                require(tuple(db.execute(V1_GUARD_SQL).one()) == (True, "aqlyra_tenant_runtime"),
+                        "probe role failed")
+                require(db.execute(text("SELECT aqlyra_identity.install_jwt(:token)"),
+                                   {"token": create_tenant_db_jwt(subjects[0], key_hex=alternate)}
+                                   ).scalar_one() is None, "unexpected key accepted")
+                require(db.exec_driver_sql(
+                    "SELECT aqlyra_identity.current_tenant(), (SELECT count(*) FROM public.users), "
+                    "(SELECT count(*) FROM public.document_chunks)"
+                ).one() == (None, 0, 0), "untrusted startup saw tenant rows")
+        finally:
+            probe.dispose()
+
+    with tenant.connect() as db:
+        for commit in (True, False):
+            require(tuple(db.execute(V1_GUARD_SQL).one()) == (True, "aqlyra_tenant_runtime"),
+                    "unexpected role")
+            require(db.execute(text("SELECT aqlyra_identity.install_jwt(:token)"),
+                               {"token": create_tenant_db_jwt(subjects[0])}).scalar_one()
+                    == subjects[0], "pinned subject")
+            if commit:
+                db.commit()
+            else:
+                db.rollback()
+            require(db.exec_driver_sql("SELECT current_user, auth.user_id()").one()
+                    == ("aqlyra_api_login", None), "identity retained before checkin")
+            db.rollback()
+    print("PINNED_IDENTITY_PASS absent-key alternate-key commit rollback", flush=True)
+    return planned_trial(owner, tenant, subjects, verify)
+
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--local", action="store_true")
@@ -269,7 +350,9 @@ def main():
             print("OWNER_INDEX_LATENCY", json.dumps(variant, sort_keys=True), flush=True)
             combined = planned_trial(owner, tenant, subjects, verify)
             print("PLANNED_INDEX_LATENCY", json.dumps(combined, sort_keys=True), flush=True)
-            if not variant["performance_gate_met"]:
+            pinned = pinned_identity_trial(owner, tenant, subjects, key)
+            print("PINNED_IDENTITY_LATENCY", json.dumps(pinned, sort_keys=True), flush=True)
+            if not variant["performance_gate_met"] or not pinned["performance_gate_met"]:
                 return 2
         return 0 if report["performance_gate_met"] else 2
     finally:
