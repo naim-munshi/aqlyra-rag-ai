@@ -33,7 +33,16 @@ def require(condition, stage):
         raise RuntimeError(stage)
 
 
-def seed(owner, password):
+def install_pin(cursor, key):
+    from psycopg import sql
+
+    public_key = neon_jwk_startup_options(key).partition("=")[2]
+    require(set(json.loads(public_key)) == {"kty", "crv", "x"}, "public JWK only")
+    template = (RLS / "pinned_identity.sql").read_text(encoding="utf8")
+    cursor.execute(sql.SQL(template).format(jwk=sql.Literal(public_key)), prepare=False)
+
+
+def seed(owner, password, *, pin_key=None, rehearsal=False):
     from psycopg import sql
 
     with owner.begin() as db:
@@ -45,7 +54,13 @@ def seed(owner, password):
         with db.connection.driver_connection.cursor() as cursor:
             for filename in ("trusted_tenant_identity.sql", "tenant_runtime_policies.sql"):
                 cursor.execute((RLS / filename).read_text(encoding="utf8"), prepare=False)
+            if pin_key is not None:
+                install_pin(cursor, pin_key)
             cursor.execute(sql.SQL("ALTER ROLE aqlyra_api_login PASSWORD {}").format(sql.Literal(password)))
+        if rehearsal:
+            require(pin_key is not None, "pin required")
+            db.rollback()
+            return
         tables = Base.metadata.tables
         for _ in range(2):
             uid = str(uuid4())
@@ -213,14 +228,11 @@ def local_owner_index(owner, tenant, subjects):
 
 def pinned_identity_trial(owner, tenant, subjects, key):
     """Disposable only. Anchor the public key in the DB, never in caller claims."""
-    from psycopg import sql
     from evaluation.rls_one_call import planned_trial
 
     require(os.getenv("GITHUB_ACTIONS") == "true" and owner.url == make_url(LOCAL),
             "unexpected key binding target")
     tenant.dispose()
-    public_key = neon_jwk_startup_options(key).partition("=")[2]
-    require(set(json.loads(public_key)) == {"kty", "crv", "x"}, "public JWK only")
     # Same function OIDs, owners, grants and policies. No signing seed or private
     # material enters SQL. The extension still validates every fresh assertion.
     with owner.begin() as db:
@@ -229,9 +241,13 @@ def pinned_identity_trial(owner, tenant, subjects, key):
             "AND inet_server_addr()='127.0.0.1'::inet AND inet_server_port()=55432"
         ).scalar_one(), "unexpected key binding database")
         with db.connection.driver_connection.cursor() as cursor:
-            template = (RLS / "pinned_identity.sql").read_text(encoding="utf8")
-            cursor.execute(sql.SQL(template).format(jwk=sql.Literal(public_key)), prepare=False)
+            install_pin(cursor, key)
 
+    check_pinned_identity(tenant, subjects)
+    return planned_trial(owner, tenant, subjects, verify)
+
+
+def check_pinned_identity(tenant, subjects):
     for alternate in (None, secrets.token_hex(32)):
         opts = {"options": neon_jwk_startup_options(alternate)} if alternate else {}
         probe = create_engine(tenant.url, connect_args=opts, hide_parameters=True)
@@ -274,13 +290,14 @@ def pinned_identity_trial(owner, tenant, subjects, key):
                     == ("aqlyra_api_login", None), "identity retained before checkin")
             db.rollback()
     print("PINNED_IDENTITY_PASS absent-key alternate-key reader-isolation commit rollback", flush=True)
-    return planned_trial(owner, tenant, subjects, verify)
 
 
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--local", action="store_true")
+    parser.add_argument("--atomic-only", action="store_true")
     args = parser.parse_args()
+    require(not args.atomic_only or args.local, "atomic rehearsal is CI only")
     if args.local:
         require(os.getenv("GITHUB_ACTIONS") == "true" and os.environ["DATABASE_URL"] == LOCAL,
                 "only disposable CI loopback permitted")
@@ -308,7 +325,15 @@ def main():
     event.listen(tenant, "checkin", clear_neon_jwt_backend)
     try:
         if args.local:
-            seed(owner, password)
+            if args.atomic_only:
+                seed(owner, password, pin_key=key, rehearsal=True)
+                with owner.connect() as db:
+                    require(db.exec_driver_sql(
+                        "SELECT to_regrole('aqlyra_api_login') IS NULL AND "
+                        "to_regnamespace('aqlyra_identity') IS NULL AND NOT EXISTS "
+                        "(SELECT FROM pg_policy WHERE polname='aqlyra_tenant_scope')"
+                    ).scalar_one(), "partial provisioning after rollback")
+            seed(owner, password, pin_key=key if args.atomic_only else None)
         with owner.connect() as db:
             subjects = tuple(db.exec_driver_sql(
                 "SELECT id FROM public.users WHERE email=id||'@example.com' ORDER BY id").scalars())
@@ -320,6 +345,10 @@ def main():
         settings.TENANT_RLS_NEON_JWT_ENABLED = True
         settings.TENANT_RLS_NEON_JWT_PRIVATE_KEY_HEX = SecretStr(key)
         verify(tenant, subjects)
+        if args.atomic_only:
+            check_pinned_identity(tenant, subjects)
+            print("ATOMIC_PIN_PASS rollback fresh-commit restricted-login isolation", flush=True)
+            return 0
         report = measure_count_latency(owner, tenant, subjects, bind_authenticated_tenant)
         report.update(hosted_neon=not args.local, production_approved=False)
         print("RLS_NATIVE_LATENCY", json.dumps(report, sort_keys=True), flush=True)
