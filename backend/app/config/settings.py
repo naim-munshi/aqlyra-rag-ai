@@ -6,6 +6,7 @@ from typing import Self, Literal
 
 from pydantic import (
     Field,
+    SecretStr,
     field_validator,
     model_validator,
 )
@@ -89,6 +90,22 @@ class Settings(BaseSettings):
     DATABASE_URL: str
     # Staging experiment only. Production requires separate runtime/auth/worker roles.
     TENANT_RLS_ENABLED: bool = False
+    # Staging-only signed binding. Never use a JWT key as the assertion key.
+    TENANT_RLS_NEON_JWT_ENABLED: bool = False
+    # Retired experimental settings: true is rejected, not silently ignored.
+    TENANT_RLS_SESSION_TICKETS: bool = False
+    TENANT_RLS_SESSION_TICKET_PIPELINE: bool = False
+    TENANT_RLS_NEON_JWT_PRIVATE_KEY_HEX: SecretStr = SecretStr("")
+    TENANT_RLS_NEON_JWT_TTL_SECONDS: int = Field(default=180, ge=60, le=300)
+    TENANT_RLS_MIGRATION_DATABASE_URL: SecretStr = SecretStr("")
+    # Optional dedicated staging auth login. Never log this URL or reuse owner credentials.
+    TENANT_RLS_AUTH_DATABASE_URL: SecretStr = SecretStr("")
+    TENANT_RLS_RECOVERY_DATABASE_URL: SecretStr = SecretStr("")
+    TENANT_RLS_ENROLLMENT_DATABASE_URL: SecretStr = SecretStr("")
+    TENANT_RLS_GOOGLE_DATABASE_URL: SecretStr = SecretStr("")
+    TENANT_RLS_ADMIN_DATABASE_URL: SecretStr = SecretStr("")
+    TENANT_RLS_WORKER_DATABASE_URL: SecretStr = SecretStr("")
+    TENANT_RLS_QUOTA_DATABASE_URL: SecretStr = SecretStr("")
     DATABASE_POOL_SIZE: int = Field(default=5, ge=1, le=32)
     DATABASE_MAX_OVERFLOW: int = Field(default=10, ge=0, le=32)
     DATABASE_POOL_TIMEOUT_SECONDS: float = Field(default=30, gt=0, le=60)
@@ -627,8 +644,82 @@ class Settings(BaseSettings):
     def validate_provider_configuration(
         self,
     ) -> Self:
-        if self.TENANT_RLS_ENABLED and self.APP_ENV.strip().lower() == "production":
+        if (self.TENANT_RLS_ENABLED or self.TENANT_RLS_NEON_JWT_ENABLED) and self.APP_ENV.strip().lower() == "production":
             raise ValueError("Tenant RLS is staged only; production activation is blocked")
+        if self.TENANT_RLS_NEON_JWT_ENABLED:
+            if not self.TENANT_RLS_ENABLED:
+                raise ValueError("Neon tenant JWT identity requires TENANT_RLS_ENABLED")
+            key = self.TENANT_RLS_NEON_JWT_PRIVATE_KEY_HEX.get_secret_value()
+            if (not re.fullmatch(r"[0-9a-fA-F]{64}", key)
+                    or key.casefold() == self.SECRET_KEY.casefold()
+                    or bytes.fromhex(key) == self.SECRET_KEY.encode("utf-8")):
+                raise ValueError("Neon tenant JWT identity requires an independent 32-byte Ed25519 seed")
+            try:
+                api_url = make_url(self.DATABASE_URL)
+                direct_api = (
+                    api_url.get_backend_name() == "postgresql"
+                    and api_url.drivername == "postgresql+psycopg"
+                    and api_url.username == "aqlyra_api_login"
+                    and bool(api_url.password)
+                    and bool(api_url.host)
+                    and api_url.host.casefold().endswith(".neon.tech")
+                    and "pooler" not in api_url.host.casefold()
+                )
+            except Exception:
+                direct_api = False
+            if not direct_api:
+                raise ValueError("Neon tenant JWT requires a direct, unpooled PostgreSQL URL using aqlyra_api_login")
+            required_service_urls = (
+                ("TENANT_RLS_AUTH_DATABASE_URL", self.TENANT_RLS_AUTH_DATABASE_URL.get_secret_value()),
+                ("TENANT_RLS_RECOVERY_DATABASE_URL", self.TENANT_RLS_RECOVERY_DATABASE_URL.get_secret_value()),
+                ("TENANT_RLS_ENROLLMENT_DATABASE_URL", self.TENANT_RLS_ENROLLMENT_DATABASE_URL.get_secret_value()),
+                ("TENANT_RLS_GOOGLE_DATABASE_URL", self.TENANT_RLS_GOOGLE_DATABASE_URL.get_secret_value()),
+                ("TENANT_RLS_ADMIN_DATABASE_URL", self.TENANT_RLS_ADMIN_DATABASE_URL.get_secret_value()),
+                ("TENANT_RLS_WORKER_DATABASE_URL", self.TENANT_RLS_WORKER_DATABASE_URL.get_secret_value()),
+                ("TENANT_RLS_QUOTA_DATABASE_URL", self.TENANT_RLS_QUOTA_DATABASE_URL.get_secret_value()),
+                ("TENANT_RLS_MIGRATION_DATABASE_URL", self.TENANT_RLS_MIGRATION_DATABASE_URL.get_secret_value()),
+            )
+            missing = [name for name, value in required_service_urls if not value]
+            if missing:
+                raise ValueError("Dedicated least-privilege database URLs are required: " + ", ".join(missing))
+
+        # Reject stale experimental configuration instead of silently
+        # falling back to another identity protocol.
+        if self.TENANT_RLS_SESSION_TICKETS or self.TENANT_RLS_SESSION_TICKET_PIPELINE:
+            raise ValueError("Rejected session ticket protocol cannot be enabled")
+
+        for auth_url, expected_login in (
+            (self.TENANT_RLS_AUTH_DATABASE_URL.get_secret_value(), "aqlyra_auth_login"),
+            (self.TENANT_RLS_RECOVERY_DATABASE_URL.get_secret_value(), "aqlyra_recovery_login"),
+            (self.TENANT_RLS_ENROLLMENT_DATABASE_URL.get_secret_value(), "aqlyra_enrollment_login"),
+            (self.TENANT_RLS_GOOGLE_DATABASE_URL.get_secret_value(), "aqlyra_google_login"),
+            (self.TENANT_RLS_ADMIN_DATABASE_URL.get_secret_value(), "aqlyra_admin_login"),
+            (self.TENANT_RLS_WORKER_DATABASE_URL.get_secret_value(), "aqlyra_worker_login"),
+            (self.TENANT_RLS_QUOTA_DATABASE_URL.get_secret_value(), "aqlyra_quota_login"),
+            (self.TENANT_RLS_MIGRATION_DATABASE_URL.get_secret_value(), "aqlyra_migration_login"),
+        ):
+            if not auth_url:
+                continue
+            if not self.TENANT_RLS_NEON_JWT_ENABLED:
+                raise ValueError("Dedicated auth URL requires staged Neon JWT RLS")
+            try:
+                auth_db = make_url(auth_url)
+                tenant_db = make_url(self.DATABASE_URL)
+                valid_auth = (auth_db.get_backend_name() == "postgresql"
+                              and auth_db.drivername == "postgresql+psycopg"
+                              and auth_db.username == expected_login
+                              and bool(auth_db.password)
+                              and bool(auth_db.host)
+                              and auth_db.host.casefold().endswith(".neon.tech")
+                              and "pooler" not in auth_db.host.casefold()
+                              and tenant_db.username == "aqlyra_api_login"
+                              and auth_db.database == tenant_db.database
+                              and auth_db.host == tenant_db.host
+                              and auth_db.port == tenant_db.port)
+            except Exception:
+                valid_auth = False
+            if not valid_auth:
+                raise ValueError("Dedicated auth URL must use the designated service login on the staged tenant database")
 
         # Only disposable local SMTP sinks may use plain SMTP.
         # Production always requires an encrypted SMTP transport.

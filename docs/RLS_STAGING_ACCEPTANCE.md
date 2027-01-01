@@ -1,5 +1,15 @@
 # Tenant RLS: staging acceptance, not a launch claim
 
+> **Superseding status (2026-12-25):** The historical procedure below predates the Neon-native identity implementation. The current candidate is on branch `security/neon-session-jwt-tenant-identity`. See [SECURITY_NEON_RLS_ROLLOUT.md](SECURITY_NEON_RLS_ROLLOUT.md) for the active architecture, role matrix, SQL ordering, environment contract and mandatory release gates. The old mutable-`aqlyra.tenant_user_id` GUC experiment is not the trusted identity path.
+
+The new candidate adds an Ed25519 JWT verified by Neon `pg_session_jwt`, a direct-connection JWK startup option, a transaction-local restricted-role guard, and separate credentials for account lifecycle, admin, queue, quota and migration services. The 20 canonical tenant policies now reference `aqlyra_identity.current_tenant()` and use ENABLE plus FORCE ROW LEVEL SECURITY.
+
+**No production database was changed.** The new SQL remains disposable acceptance SQL, Neon provider integration is opt-in, and production activation remains blocked by the settings validator. The candidate has not yet demonstrated the original PostgreSQL 16/18 p95 regression gate or independent review. Do not execute either SQL file against the live database.
+
+---
+
+## Historical Harness / pre-Neon acceptance notes
+
 The [Harness staging proposal](https://github.com/naim-munshi/aqlyra-rag-ai/pull/263)
 adds policies for Research Harness runs, steps and daily usage. The separate
 historical `security/tenant-rls-20261116` branch supplies candidate policies for

@@ -6,11 +6,12 @@ back, including CREATE ROLE and policy changes. No production connection.
 from pathlib import Path
 
 import pytest
-from sqlalchemy import text
+from sqlalchemy import select, text
 from sqlalchemy.exc import DBAPIError
 
 from conftest import test_engine
 from app.database.base import Base
+from app.database.role_guard import NEON_PROVIDER_SQL, TENANT_COVERAGE_SQL
 from datetime import date, datetime, timezone
 
 
@@ -50,6 +51,8 @@ def test_tenant_rls_denies_missing_context_and_cross_user_reads_or_writes() -> N
     script = _POLICY_PATH.read_text(encoding="utf-8")
     assert script.count("CREATE POLICY aqlyra_tenant_scope") == 20
     assert "GRANT ALL" not in script
+    assert "aqlyra.tenant_user_id" not in script
+    assert script.count("aqlyra_identity.current_tenant()") >= 20
     assert "GRANT USAGE ON SCHEMA public TO aqlyra_tenant_runtime" in script
     executable_sql = "\n".join(
         line for line in script.splitlines()
@@ -57,13 +60,69 @@ def test_tenant_rls_denies_missing_context_and_cross_user_reads_or_writes() -> N
     )
     assert "BYPASSRLS" not in executable_sql.replace("NOBYPASSRLS", "")
 
-    # Disposable test_engine belongs to the isolated CI PostgreSQL database.
+    # Local policy tests provide a deliberately untrusted auth.user_id() shim.
+    # This validates policy wiring only; native Ed25519/JWK verification is
+    # covered by the opt-in direct-Neon provider test, never by this GUC shim.
     with test_engine.connect() as connection:
         transaction = connection.begin()
         try:
+            connection.exec_driver_sql("CREATE ROLE aqlyra_tenant_runtime NOLOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOINHERIT NOBYPASSRLS")
+            connection.exec_driver_sql("CREATE SCHEMA auth")
+            connection.exec_driver_sql("""
+                CREATE FUNCTION auth.user_id() RETURNS text
+                LANGUAGE sql STABLE
+                AS $$ SELECT NULLIF(current_setting('aqlyra.test_tenant_user_id', true), '') $$
+            """)
+            connection.exec_driver_sql("""
+                CREATE FUNCTION auth.jwt_session_init(token text) RETURNS void
+                LANGUAGE plpgsql VOLATILE
+                AS $$ BEGIN PERFORM pg_catalog.set_config('aqlyra.test_tenant_user_id', token, true); END; $$
+            """)
+            connection.exec_driver_sql("CREATE SCHEMA aqlyra_identity")
+            connection.exec_driver_sql("GRANT USAGE ON SCHEMA auth, aqlyra_identity TO aqlyra_tenant_runtime")
+            connection.exec_driver_sql("GRANT EXECUTE ON FUNCTION auth.user_id(), auth.jwt_session_init(text) TO aqlyra_tenant_runtime")
+            connection.exec_driver_sql("""
+                CREATE FUNCTION aqlyra_identity.current_tenant() RETURNS text
+                LANGUAGE sql STABLE SECURITY INVOKER
+                SET search_path=pg_catalog,auth,pg_temp
+                AS $$ SELECT auth.user_id() $$
+            """)
+            connection.exec_driver_sql("GRANT EXECUTE ON FUNCTION aqlyra_identity.current_tenant() TO aqlyra_tenant_runtime")
             for statement in script.split(";"):
                 if statement.strip():
                     connection.exec_driver_sql(statement)
+
+            # The policy shim must never qualify as the native provider.
+            assert connection.exec_driver_sql(NEON_PROVIDER_SQL).scalar_one() is False
+
+            def coverage():
+                return connection.exec_driver_sql(TENANT_COVERAGE_SQL).scalar_one()
+
+            assert coverage() is True
+            # Connection admission runs before the tenant role switch.
+            connection.exec_driver_sql("CREATE ROLE aqlyra_api_login LOGIN NOINHERIT NOBYPASSRLS")
+            connection.exec_driver_sql("GRANT aqlyra_api_login TO CURRENT_USER")
+            with connection.begin_nested() as probe:
+                connection.exec_driver_sql("SET LOCAL ROLE aqlyra_api_login")
+                assert connection.exec_driver_sql(
+                    "SELECT has_schema_privilege(current_user, 'aqlyra_identity', 'USAGE')"
+                ).scalar_one() is False
+                assert coverage() is True
+                probe.rollback()
+            for table in _SCOPED_TABLES:
+                for drift in (
+                    f"ALTER TABLE public.{table} NO FORCE ROW LEVEL SECURITY",
+                    f"ALTER TABLE public.{table} DISABLE ROW LEVEL SECURITY",
+                    f"DROP POLICY aqlyra_tenant_scope ON public.{table}",
+                    f"CREATE POLICY extra ON public.{table} FOR SELECT TO PUBLIC USING (true)",
+                    f"CREATE POLICY extra ON public.{table} TO aqlyra_tenant_runtime USING (true)",
+                    f"ALTER POLICY aqlyra_tenant_scope ON public.{table} USING (true) WITH CHECK (true)",
+                ):
+                    with connection.begin_nested() as probe:
+                        connection.exec_driver_sql(drift)
+                        assert coverage() is False, drift
+                        probe.rollback()
+            assert coverage() is True
 
             for who in ("test-tenant-one", "test-tenant-two"):
                 connection.execute(
@@ -161,6 +220,9 @@ def test_tenant_rls_denies_missing_context_and_cross_user_reads_or_writes() -> N
                 ):
                     connection.execute(Base.metadata.tables[table].insert().values(**values))
 
+            # The test database operator grants its role temporarily; the deployable
+            # SQL never grants the tenant role to the migration/database owner.
+            connection.exec_driver_sql("GRANT aqlyra_tenant_runtime TO CURRENT_USER")
             # Exercise the actual non-owner role; owner/BYPASSRLS tests are invalid.
             connection.exec_driver_sql(
                 "SET LOCAL ROLE aqlyra_tenant_runtime"
@@ -169,9 +231,11 @@ def test_tenant_rls_denies_missing_context_and_cross_user_reads_or_writes() -> N
                 "SELECT rolbypassrls FROM pg_roles WHERE rolname = current_user"
             )).scalar_one() is False
 
+            assert coverage() is True
+
             # No authenticated actor context -> fail closed.
             connection.execute(text(
-                "SELECT set_config('aqlyra.tenant_user_id', '', true)"
+                "SELECT set_config('aqlyra.test_tenant_user_id', '', true)"
             ))
             for table in _SCOPED_TABLES:
                 assert connection.execute(
@@ -184,13 +248,26 @@ def test_tenant_rls_denies_missing_context_and_cross_user_reads_or_writes() -> N
 
             # Tenant one sees only their records, including child messages.
             connection.execute(text(
-                "SELECT set_config('aqlyra.tenant_user_id', "
+                "SELECT set_config('aqlyra.test_tenant_user_id', "
                 "'test-tenant-one', true)"
             ))
             for table in _SCOPED_TABLES:
                 assert connection.execute(
                     text("SELECT count(*) FROM public." + table)
                 ).scalar_one() == 1
+
+            # Compare primary keys, since count=1 also passes for a swapped owner.
+            def visible_keys():
+                result = {}
+                for table in _SCOPED_TABLES:
+                    model = Base.metadata.tables[table]
+                    result[table] = tuple(connection.execute(
+                        select(*model.primary_key.columns)
+                    ).one())
+                return result
+
+            first_keys = visible_keys()
+            assert first_keys["users"] == ("test-tenant-one",)
 
             # An explicit attempt to UPDATE the other tenant silently affects no row.
             other = connection.execute(text(
@@ -237,11 +314,15 @@ def test_tenant_rls_denies_missing_context_and_cross_user_reads_or_writes() -> N
 
             # Change the transaction-local actor only for test assertion.
             connection.execute(text(
-                "SELECT set_config('aqlyra.tenant_user_id', "
+                "SELECT set_config('aqlyra.test_tenant_user_id', "
                 "'test-tenant-two', true)"
             ))
             for table in _SCOPED_TABLES:
                 assert connection.execute(text("SELECT count(*) FROM public." + table)).scalar_one() == 1
+            second_keys = visible_keys()
+            assert second_keys["users"] == ("test-tenant-two",)
+            for table in _SCOPED_TABLES:
+                assert first_keys[table] != second_keys[table], table
             assert connection.execute(text(
                 "SELECT id FROM public.conversations"
             )).scalar_one() == "conversation-test-tenant-two"

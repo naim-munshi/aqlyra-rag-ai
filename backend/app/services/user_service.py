@@ -4,7 +4,7 @@ import secrets
 
 from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
-from sqlalchemy.orm import Session
+from sqlalchemy.orm import Session, load_only
 
 from app.auth.security import (
     hash_password,
@@ -35,6 +35,20 @@ def get_user_by_id(
     return db.scalar(statement)
 
 
+def get_tenant_user_by_id(db: Session, user_id: str) -> User | None:
+    """Staged tenant projection matches the verifier's restricted column grants.
+
+    Auth lifecycle must use its own service credentials, never this projection
+    for password verification or credential mutations.
+    """
+    statement = select(User).options(load_only(
+        User.id, User.email, User.username, User.email_verified_at,
+        User.auth_epoch, User.is_active, User.created_at, User.updated_at,
+        raiseload=True,
+    )).where(User.id == user_id)
+    return db.scalar(statement)
+
+
 def get_user_by_email(
     db: Session,
     email: str,
@@ -44,6 +58,47 @@ def get_user_by_email(
     )
 
     return db.scalar(statement)
+
+
+def get_enrollment_user_by_email(db: Session, email: str) -> User | None:
+    """Return only non-secret fields needed by the enrollment lifecycle."""
+    statement = select(User).options(load_only(
+        User.id, User.email, User.username, User.email_verified_at,
+        User.auth_epoch, User.is_active, User.created_at, User.updated_at,
+        raiseload=True,
+    )).where(User.email == email)
+    return db.scalar(statement)
+
+
+def verify_pending_user_password(
+    db: Session, *, user_id: str, password: str,
+) -> int | None:
+    """Verify a pending account password using the isolated auth credential.
+
+    Return the auth_epoch observed with the password hash. Enrollment compares
+    this value while holding the pending user row lock, preventing a password
+    reset racing between password proof and OTP consumption.
+    """
+    try:
+        row = db.execute(
+            select(
+                User.hashed_password, User.auth_epoch,
+                User.is_active, User.email_verified_at,
+            ).where(User.id == user_id)
+        ).one_or_none()
+        if (
+            row is None
+            or not row.is_active
+            or row.email_verified_at is not None
+            or not verify_password(password, row.hashed_password)
+        ):
+            return None
+        return int(row.auth_epoch)
+    finally:
+        # Do not retain the auth transaction while the enrollment transaction
+        # updates the account. The auth query is intentionally non-locking;
+        # enrollment checks the observed epoch under its own row lock.
+        db.rollback()
 
 
 def get_user_by_username(
@@ -77,19 +132,18 @@ def create_user(
     normalized_email = str(user_data.email).strip().lower()
     normalized_username = user_data.username.strip().lower()
 
-    existing_email_user = get_user_by_email(
-        db,
-        normalized_email,
+    # Enrollment needs only existence checks, never the credential projection.
+    existing_email = db.scalar(
+        select(User.id).where(User.email == normalized_email)
     )
-
-    if existing_email_user is not None:
+    if existing_email is not None:
         # A pending email registration has NOT proven mailbox control.
         # Allowing an unauthenticated second registration to replace its
         # password would enable verification-code races and account
         # pre-hijacking. Recovery requires a separate mailbox-verified flow.
         raise DuplicateUserError("email")
 
-    if get_user_by_username(db, normalized_username):
+    if db.scalar(select(User.id).where(User.username == normalized_username)) is not None:
         raise DuplicateUserError("username")
 
     user = User(
@@ -109,7 +163,10 @@ def create_user(
 
     try:
         db.commit()
-        db.refresh(user)
+        db.refresh(user, attribute_names=[
+            "id", "email", "username", "email_verified_at", "auth_epoch",
+            "is_active", "created_at", "updated_at",
+        ])
     except IntegrityError as exc:
         db.rollback()
 
@@ -190,7 +247,7 @@ def _google_username(
             + ending
         )
 
-        if get_user_by_username(db, candidate) is None:
+        if db.scalar(select(User.id).where(User.username == candidate)) is None:
             return candidate
 
     raise RuntimeError(
@@ -277,6 +334,64 @@ def get_or_create_google_user(
     return user
 
 
+def get_or_create_staged_google_user(
+    db: Session, *, google_subject: str, email: str, email_authoritative: bool,
+) -> User:
+    """Use immutable provider subject; never silently link a verified account.
+
+    Requires the dedicated staged Google session (expire_on_commit=False).
+    The projection cannot read existing password hashes.
+    """
+    columns = (User.id, User.email, User.username, User.email_verified_at,
+               User.google_subject, User.auth_epoch, User.is_active,
+               User.created_at, User.updated_at)
+    lookup = select(User).options(load_only(*columns, raiseload=True))
+    linked = db.scalar(lookup.where(User.google_subject == google_subject))
+    if linked is not None:
+        if linked.email_verified_at is None:
+            raise DuplicateUserError("Google account")
+        return linked
+
+    # New enrollment or a pending-account claim needs authoritative email
+    # proof. Existing verified account linking needs its own authenticated flow.
+    if not email_authoritative:
+        raise DuplicateUserError("Google email; additional verification required")
+    existing = db.scalar(lookup.where(User.email == email))
+    if existing is not None:
+        if (existing.email_verified_at is not None or existing.google_subject is not None
+                or not existing.is_active):
+            raise DuplicateUserError("Google account; sign in with your existing method")
+        # Lock the still-pending account. Concurrent verification/linking must
+        # not be overwritten, including a stale object in the identity map.
+        user = db.scalar(lookup.where(
+            User.id == existing.id, User.email_verified_at.is_(None),
+            User.google_subject.is_(None), User.is_active.is_(True),
+        ).with_for_update().execution_options(populate_existing=True))
+        if user is None:
+            raise DuplicateUserError("Google account")
+        user.username = _google_username(db, email=email, subject=google_subject)
+        user.hashed_password = hash_password(secrets.token_urlsafe(48))
+        user.auth_epoch += 1
+        user.google_subject = google_subject
+        user.email_verified_at = utc_now_naive()
+    else:
+        user = User(
+            username=_google_username(db, email=email, subject=google_subject),
+            email=email, hashed_password=hash_password(secrets.token_urlsafe(48)),
+            email_verified_at=utc_now_naive(), google_subject=google_subject,
+        )
+        db.add(user)
+    try:
+        db.flush()
+        # Refresh just the public response and identity fields before commit.
+        db.refresh(user, attribute_names=[column.key for column in columns])
+        db.commit()
+    except IntegrityError as exc:
+        db.rollback()
+        raise DuplicateUserError("Google account") from exc
+    return user
+
+
 def authenticate_user(
     db: Session,
     email: str,
@@ -284,9 +399,14 @@ def authenticate_user(
 ) -> User | None:
     normalized_email = email.strip().lower()
 
-    user = get_user_by_email(
-        db,
-        normalized_email,
+    # The auth runtime may read the password hash for credential proof,
+    # but it has no permission to read the Google provider subject.
+    user = db.scalar(
+        select(User).options(load_only(
+            User.id, User.email, User.username, User.hashed_password,
+            User.email_verified_at, User.auth_epoch, User.is_active,
+            User.created_at, User.updated_at, raiseload=True,
+        )).where(User.email == normalized_email)
     )
 
     if user is None:

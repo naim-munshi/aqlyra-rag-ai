@@ -61,7 +61,7 @@ def test_auth_scopes_role_before_query_and_rejects_identity_switch(monkeypatch):
         ("sql", "SET LOCAL ROLE aqlyra_tenant_runtime"),
         (
             "params",
-            "SELECT set_config('aqlyra.tenant_user_id', :id, true)",
+            "SELECT pg_catalog.set_config('aqlyra.tenant_user_id', :id, true)",
             {"id": "user-1"},
         ),
     ]
@@ -117,5 +117,14 @@ def test_rls_cannot_use_a_bypass_or_unknown_database_login(monkeypatch, privileg
 
 def test_production_configuration_rejects_staged_rls():
     candidate = settings.model_copy(update={"APP_ENV": "production", "TENANT_RLS_ENABLED": True})
+    with pytest.raises(ValueError, match="production activation is blocked"):
+        candidate.validate_provider_configuration()
+
+
+def test_production_configuration_rejects_neon_jwt_rls():
+    candidate = settings.model_copy(update={
+        "APP_ENV": "production",
+        "TENANT_RLS_NEON_JWT_ENABLED": True,
+    })
     with pytest.raises(ValueError, match="production activation is blocked"):
         candidate.validate_provider_configuration()

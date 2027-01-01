@@ -157,7 +157,11 @@ def start_knowledge_index_worker() -> None:
             "voice_api_startup_missing_keys=%s",
             ",".join(missing_voice_configuration_keys()) or "other",
         )
-    if settings.KNOWLEDGE_BACKFILL_ON_STARTUP:
+    if settings.KNOWLEDGE_BACKFILL_ON_STARTUP and settings.TENANT_RLS_NEON_JWT_ENABLED:
+        logging.getLogger(__name__).warning(
+            "knowledge_legacy_cloud_backfill status=SKIP reason=dedicated_operator_recovery_not_configured"
+        )
+    elif settings.KNOWLEDGE_BACKFILL_ON_STARTUP:
         # Bounded, owner-linked recovery of legacy 'uploaded' cloud docs.
         # Errors do not take down the chat backend.
         try:
@@ -173,7 +177,11 @@ def start_knowledge_index_worker() -> None:
                 type(exc).__name__,
             )
     _knowledge_worker.start()
-    if settings.KNOWLEDGE_SEMANTIC_BACKFILL_ON_STARTUP:
+    if settings.KNOWLEDGE_SEMANTIC_BACKFILL_ON_STARTUP and settings.TENANT_RLS_NEON_JWT_ENABLED:
+        logging.getLogger(__name__).warning(
+            "knowledge_semantic_backfill status=SKIP reason=dedicated_operator_recovery_not_configured"
+        )
+    elif settings.KNOWLEDGE_SEMANTIC_BACKFILL_ON_STARTUP:
         # One-shot operator-only backfill; never block HTTP readiness.
         from threading import Thread
         def run_semantic_backfill() -> None:

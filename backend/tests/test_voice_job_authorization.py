@@ -107,3 +107,23 @@ def test_worker_checks_at_start_and_before_each_rag_or_persist_turn():
     assert "await asyncio.to_thread(authorize_initial_job)" in worker_source
     assert worker_source.count("authorize_voice_job(db, self._job_data)") == 2
     assert '"user_id": job_data.user_id' not in worker_source
+
+
+def test_neon_worker_binds_server_dispatched_subject_before_tenant_lookup(monkeypatch):
+    job = make_job()
+    db = FakeDb()
+    db.user = SimpleNamespace(
+        is_active=True, email_verified_at=datetime(2026, 1, 1),
+        auth_epoch=job.auth_epoch,
+    )
+    seen = []
+    monkeypatch.setattr(settings, "TENANT_RLS_ENABLED", True)
+    monkeypatch.setattr(settings, "TENANT_RLS_NEON_JWT_ENABLED", True)
+    monkeypatch.setattr(auth, "bind_authenticated_tenant", lambda session, subject: seen.append(subject))
+    monkeypatch.setattr(auth, "get_tenant_user_by_id", lambda **kwargs: db.user)
+    monkeypatch.setattr(auth, "get_conversation_for_user", lambda **kwargs: SimpleNamespace(mode=job.mode))
+    monkeypatch.setattr(auth, "get_user_document", lambda **kwargs: SimpleNamespace(status="ready"))
+
+    auth.authorize_voice_job(db, job)
+
+    assert seen == [job.user_id]

@@ -20,6 +20,8 @@ def main() -> None:
     args = parser.parse_args()
     if args.apply and args.confirm != "EXPIRED_STAGING_ONLY":
         parser.error("--apply requires --confirm EXPIRED_STAGING_ONLY")
+    if settings.TENANT_RLS_NEON_JWT_ENABLED:
+        parser.error("Cloud stage cleanup requires a separately reviewed operator database role in Neon RLS mode")
     if not settings.PRIVATE_OBJECT_STORAGE_ENABLED:
         parser.error("Private object storage is disabled")
     with SessionLocal() as db:
