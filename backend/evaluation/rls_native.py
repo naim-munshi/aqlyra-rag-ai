@@ -365,7 +365,68 @@ def local_unit_pairs(owner, tenant, subjects):
                 else:
                     raise RuntimeError("cross-tenant unit write accepted")
     print("UNIT_PAIR_PASS valid null wrong-document wrong-tenant denied-write", flush=True)
-    return report
+    # Preserve the original fixture and all earlier gates. Only this final
+    # loopback run uses a fully populated unit relation.
+    with owner.begin() as db:
+        db.exec_driver_sql("""
+            INSERT INTO public.document_units
+                (id,document_id,unit_index,unit_type,source_label,content,content_hash,
+                 char_count,word_count,created_at,updated_at,unit_metadata)
+            SELECT gen_random_uuid()::text,d.id,1,'text','synthetic','test',
+                   repeat('a',64),4,1,now(),now(),'{}'
+            FROM public.documents d WHERE NOT EXISTS (
+                SELECT FROM public.document_units u WHERE u.document_id=d.id)
+        """)
+        db.exec_driver_sql("""
+            UPDATE public.document_chunks c SET document_unit_id=u.id
+            FROM public.document_units u WHERE u.document_id=c.document_id
+              AND c.document_unit_id IS NULL
+        """)
+        require(db.exec_driver_sql("""
+            SELECT count(*), count(DISTINCT u.id) FROM public.document_chunks c
+            JOIN public.document_units u ON (u.id,u.document_id)=(c.document_unit_id,c.document_id)
+        """).one() == (1000, 40), "incomplete unit fixture")
+        db.exec_driver_sql("ANALYZE public.document_units")
+        db.exec_driver_sql("ANALYZE public.document_chunks")
+    for uid in subjects:
+        with Session(tenant) as session:
+            bind_authenticated_tenant(session, uid)
+            require(session.execute(text("""
+                SELECT count(*), count(DISTINCT u.id) FROM public.document_chunks c
+                JOIN public.document_units u ON (u.id,u.document_id)=(c.document_unit_id,c.document_id)
+                JOIN public.documents d ON d.id=c.document_id WHERE d.user_id=:uid
+            """), {"uid": uid}).one() == (500, 20), "populated tenant isolation")
+    populated = planned_trial(owner, tenant, subjects, verify)
+    print("POPULATED_LATENCY", json.dumps(populated, sort_keys=True), flush=True)
+    profile_count(owner, tenant, subjects, "populated")
+    # Standard maintenance after bulk updates allows index-only scans when
+    # chosen by the planner. Same physical tables for both arms.
+    with owner.connect().execution_options(isolation_level="AUTOCOMMIT") as db:
+        db.exec_driver_sql("VACUUM (ANALYZE) public.document_chunks, public.documents, public.document_units")
+    maintained = planned_trial(owner, tenant, subjects, verify)
+    print("MAINTAINED_LATENCY", json.dumps(maintained, sort_keys=True), flush=True)
+    profile_count(owner, tenant, subjects, "maintained")
+    return report, populated, maintained
+
+
+def profile_count(owner, tenant, subjects, phase):
+    """Out-of-band plan diagnostics. Never log plans, parameters or identities."""
+    from statistics import median
+    from evaluation.rls_latency import COUNT_QUERY
+
+    explain = text("EXPLAIN (ANALYZE, TIMING OFF, FORMAT JSON) " + str(COUNT_QUERY))
+    times = {"baseline": [], "signed": []}
+    for uid in subjects * 5:
+        with owner.connect() as db:
+            times["baseline"].append(db.execute(explain, {"subject": uid}).scalar_one()[0])
+        with Session(tenant) as session:
+            bind_authenticated_tenant(session, uid)
+            times["signed"].append(session.execute(explain, {"subject": uid}).scalar_one()[0])
+    print("COUNT_PROFILE", phase, json.dumps({
+        arm: {field: median(row[field] for row in rows)
+              for field in ("Planning Time", "Execution Time")}
+        for arm, rows in times.items()
+    }), flush=True)
 
 
 def main():
@@ -442,9 +503,9 @@ def main():
             print("PLANNED_INDEX_LATENCY", json.dumps(combined, sort_keys=True), flush=True)
             pinned = pinned_identity_trial(owner, tenant, subjects, key)
             print("PINNED_IDENTITY_LATENCY", json.dumps(pinned, sort_keys=True), flush=True)
-            pairs = local_unit_pairs(owner, tenant, subjects)
+            pairs, populated, maintained = local_unit_pairs(owner, tenant, subjects)
             print("UNIT_PAIR_LATENCY", json.dumps(pairs, sort_keys=True), flush=True)
-            if not all(item["performance_gate_met"] for item in (variant, pinned, pairs)):
+            if not all(item["performance_gate_met"] for item in (variant, pinned, pairs, populated, maintained)):
                 return 2
         return 0 if report["performance_gate_met"] else 2
     finally:
