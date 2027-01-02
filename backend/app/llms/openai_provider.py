@@ -4,6 +4,7 @@ from typing import Any
 
 from openai import OpenAI
 
+from app.llms.request_deadline import scoped_generation_client
 from app.llms.types import (
     LLMGeneration,
     LLMProviderInfo,
@@ -29,6 +30,13 @@ def _read_value(
         name,
         default,
     )
+
+
+def _response_completed(response: Any) -> bool | None:
+    status = _read_value(response, "status")
+    if not isinstance(status, str) or not status:
+        return None
+    return status == "completed"
 
 
 def _optional_integer(
@@ -267,6 +275,7 @@ class OpenAILLMProvider:
             ),
         )
 
+        self._timeout_seconds = timeout_seconds
         if client is not None:
             self._client = client
         else:
@@ -430,6 +439,7 @@ class OpenAILLMProvider:
 
         generation = LLMGeneration(
             text=text,
+            is_complete=_response_completed(final_response),
             provider_name=(
                 self.info.provider_name
             ),
@@ -515,12 +525,9 @@ class OpenAILLMProvider:
                 "format": self._text_format,
             }
 
+        client = scoped_generation_client(self._client, self._timeout_seconds)
         try:
-            response = (
-                self._client
-                .responses
-                .create(**request)
-            )
+            response = client.responses.create(**request)
         except Exception as exc:
             raise _classified_request_error(
                 exc, self._provider_label, "response generation"
@@ -549,6 +556,7 @@ class OpenAILLMProvider:
 
         return LLMGeneration(
             text=text,
+            is_complete=_response_completed(response),
             provider_name=(
                 self.info.provider_name
             ),
