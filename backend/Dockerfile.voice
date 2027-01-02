@@ -9,6 +9,9 @@ ENV PATH="/opt/venv/bin:$PATH"
 RUN apt-get update \
     && apt-get install --yes --no-install-recommends \
         build-essential \
+        libjpeg62-turbo-dev \
+        zlib1g-dev \
+        libfreetype6-dev \
     && rm -rf /var/lib/apt/lists/*
 
 RUN python -m venv "$VIRTUAL_ENV"
@@ -24,7 +27,8 @@ RUN python -m pip install \
     && python -m pip install \
         --no-cache-dir \
         -r requirements-voice.txt \
-    && python -m pip check
+    && python -m pip check \
+    && python -c "import importlib.util as u, importlib.metadata as m, sys; sys.exit('Unpatched orjson must not be installed') if u.find_spec('orjson') is not None or any(d.metadata.get('Name', '').lower() == 'orjson' for d in m.distributions()) else None"
 
 
 FROM python:3.13-slim AS runtime
@@ -38,6 +42,9 @@ ENV PATH="/opt/venv/bin:$PATH"
 RUN apt-get update \
     && apt-get install --yes --no-install-recommends \
         libgomp1 \
+        libjpeg62-turbo \
+        zlib1g \
+        libfreetype6 \
         tesseract-ocr \
         tesseract-ocr-eng \
         tesseract-ocr-jpn \
